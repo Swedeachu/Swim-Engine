@@ -68,7 +68,7 @@ namespace Swim::Replay::Internal
 				{
 					const std::string preset = args["preset"].AsString();
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEaseOr(args, Ease::Smooth);
+					const EaseSpec ease = ReadEaseOr(args, Ease::Smooth);
 					const auto& names = LightingPresets();
 
 					if (std::find(names.begin(), names.end(), preset) == names.end())
@@ -107,7 +107,7 @@ namespace Swim::Replay::Internal
 				[c, edit](const Json& args)
 				{
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEase(args);
+					const EaseSpec ease = ReadEase(args);
 					std::size_t keyed = 0;
 					edit(
 						[&](ReplayProject& project)

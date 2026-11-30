@@ -12,12 +12,15 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace Engine
 {
+
+	struct ColorLut; // ScreenGrade.h.
 
 	// How the frame is anti-aliased. Fxaa and Smaa1x run on the display-referred frame after
 	// tone mapping (no history, no jitter, nothing smears); Taa resolves jittered history.
@@ -151,6 +154,112 @@ namespace Engine
 		};
 
 		ScreenBlurSettings Blur{};
+
+		// Effects on the finished frame for edits and transitions, after the screen blur when it
+		// runs before the UI (else before the UI): one pass, skipped when all are off.
+		struct ScreenEffectSettings
+		{
+			float MotionBlur = 0.0f;							 // Directional streak length, pixels at 1080p (scaled with the height).
+			float MotionBlurAngle = 0.0f;						 // Degrees: 0 = horizontal, 90 = vertical.
+			float ZoomBlur = 0.0f;								 // Radial streaks 0..1, as a fraction of the way to ZoomCenter.
+			std::array<float, 2> ZoomCenter{ 0.5f, 0.5f };		 // Normalized frame point, (0, 0) top left.
+			float ChromaticAberration = 0.0f;					 // Red/blue split at the corners, fraction of the width (0..0.1).
+			float Exposure = 0.0f;								 // Stops.
+			float Flash = 0.0f;									 // 0..1 toward FlashColor (a screen blend).
+			std::array<float, 3> FlashColor{ 1.0f, 1.0f, 1.0f }; // Linear RGB.
+			float Fade = 0.0f;									 // 0..1 covered by FadeColor.
+			std::array<float, 3> FadeColor{ 0.0f, 0.0f, 0.0f };
+			float Vignette = 0.0f;		   // 0..1 darkening toward the corners.
+			float Letterbox = 0.0f;		   // 0..1 of the black bars that frame LetterboxAspect.
+			float LetterboxAspect = 2.39f; // Width / height inside the bars (pillarbox when wider than the frame).
+
+			bool Active() const
+			{
+				return MotionBlur > 0.0f || ZoomBlur > 0.0f || ChromaticAberration > 0.0f || Exposure != 0.0f || Flash > 0.0f ||
+					Fade > 0.0f || Vignette > 0.0f || Letterbox > 0.0f;
+			}
+		};
+
+		ScreenEffectSettings Effects{};
+
+		// A colour grade on the finished frame, in the screen effects pass (linear light,
+		// display-referred: after tone mapping, so it shapes the picture the viewer sees).
+		// Skipped when neutral (IsNeutral), and the pass is skipped when nothing else is on.
+		struct ColorGradeSettings
+		{
+			std::array<float, 3> Lift{ 0.0f, 0.0f, 0.0f }; // Raises the blacks: c + lift * (1 - c).
+			float LiftMaster = 0.0f;
+			std::array<float, 3> Gamma{ 1.0f, 1.0f, 1.0f }; // Mid-tones: c^(1 / gamma); above 1 brightens.
+			float GammaMaster = 1.0f;
+			std::array<float, 3> Gain{ 1.0f, 1.0f, 1.0f }; // Multiplies.
+			float GainMaster = 1.0f;
+			float Temperature = 0.0f; // -100 (cool) .. 100 (warm).
+			float Tint = 0.0f;		  // -100 (green) .. 100 (magenta).
+			float Saturation = 1.0f;  // 0 = grey.
+			float Vibrance = 0.0f;	  // Saturates muted colours more than saturated ones (-1..1).
+			float Contrast = 1.0f;	  // Around Pivot: pivot * (c / pivot)^contrast.
+			float Pivot = 0.18f;
+			// Split toning: linear RGB added to the shadows, mid-tones and highlights (small
+			// values such as 0.02 .. 0.06; weights by luminance).
+			std::array<float, 3> ShadowTint{ 0.0f, 0.0f, 0.0f };
+			std::array<float, 3> MidTint{ 0.0f, 0.0f, 0.0f };
+			std::array<float, 3> HighlightTint{ 0.0f, 0.0f, 0.0f };
+			// Highlight roll-off 0..1 (0 = off): values above 1 - Shoulder are compressed toward
+			// white by their brightest channel (hue kept), so they never clip.
+			float Shoulder = 0.0f;
+			// A 3D LUT (ColorLut, ScreenGrade.h; display-encoded in and out) mixed in by LutBlend.
+			std::shared_ptr<const ColorLut> Lut;
+			float LutBlend = 0.0f;
+			float Grain = 0.0f;			 // Film grain 0..1 (subtle at 0.1 .. 0.3).
+			std::uint32_t GrainSeed = 0; // The grain pattern (change per frame for moving grain).
+			float Sharpen = 0.0f;		 // Unsharp mask 0..1.
+
+			bool IsNeutral() const;
+		};
+
+		ColorGradeSettings Grade{};
+
+		// Screen-space hit effects for this frame, drawn in the screen effects pass. A world
+		// position is projected through the frame's camera (so it sticks to a spot); else
+		// Screen is a normalized frame point, (0, 0) top left.
+		struct ScreenShockwave
+		{
+			std::optional<std::array<float, 3>> World;
+			std::array<float, 2> Screen{ 0.5f, 0.5f };
+			float Radius = 0.2f;	 // Ring radius in frame heights.
+			float Thickness = 0.05f; // Ring width in frame heights.
+			float Strength = 1.0f;	 // Refraction 0..1 (1 = the ring pushes by its thickness).
+		};
+
+		// Additive streaks thrown from a point; every particle follows from Seed and Age, so
+		// a frame is the same however it was reached.
+		struct ScreenSparkBurst
+		{
+			std::optional<std::array<float, 3>> World;
+			std::array<float, 2> Screen{ 0.5f, 0.5f };
+			float Age = 0.0f;									 // Seconds since the burst.
+			float Lifetime = 0.5f;								 // Seconds a spark lives (each varies by up to half).
+			std::uint32_t Count = 24;							 // At most 128 per burst.
+			float Speed = 0.9f;									 // Frame heights per second.
+			float Gravity = 1.2f;								 // Frame heights per second squared, downward.
+			float Direction = 90.0f;							 // Degrees, 90 = up the screen.
+			float Spread = 360.0f;								 // Degrees around Direction.
+			float Width = 2.0f;									 // Pixels at 1080p.
+			std::array<float, 3> ColorStart{ 1.0f, 0.9f, 0.6f }; // Linear, at birth.
+			std::array<float, 3> ColorEnd{ 1.0f, 0.35f, 0.05f }; // At death.
+			float Strength = 1.0f;								 // Brightness.
+			std::uint32_t Seed = 1;
+		};
+
+		struct ScreenFxSettings
+		{
+			std::vector<ScreenShockwave> Shockwaves; // At most 8 are drawn.
+			std::vector<ScreenSparkBurst> Sparks;	 // At most 512 sparks in all are drawn.
+
+			bool Active() const { return !Shockwaves.empty() || !Sparks.empty(); }
+		};
+
+		ScreenFxSettings Fx{};
 		Swim::Render::TemporalSettings Temporal{};
 		Swim::Render::ScreenSpaceSettings ScreenSpace{};
 		Swim::Render::PostProcessSettings Post{};
@@ -202,6 +311,7 @@ namespace Engine
 		std::uint64_t SkippedFrames = 0; // Minimized, out-of-date swapchain.
 		std::uint32_t MsaaSamples = 1;	 // Samples the scene geometry used this frame (RenderSettings::MsaaSamples, as supported).
 		bool SkyCubemap = false;		 // The sky background drew the FrameRenderer::SetSkyCubemap cube this frame.
+		bool ScreenEffects = false;		 // The screen effects pass (RenderSettings::Effects) ran this frame.
 		std::uint32_t BlurLevels = 0;	 // Screen blur (RenderSettings::Blur) half-size levels this frame, 0 = off.
 
 		struct PassTiming

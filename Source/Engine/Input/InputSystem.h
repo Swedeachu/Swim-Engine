@@ -65,6 +65,13 @@ namespace Swim::Input
 
 		bool HasFocus() const { return hasFocus; }
 
+		// The pointer shape the application wants over the window; the engine applies it once
+		// per frame after the update (Window::SetCursorShape skips repeats). Set it every frame
+		// while hovering something with a shape, Arrow otherwise.
+		void SetCursorShape(Platform::CursorShape shape) { cursorShape = shape; }
+
+		Platform::CursorShape GetCursorShape() const { return cursorShape; }
+
 		Platform::Extent2D GetWindowSize() const { return windowSize; }
 
 		const std::vector<std::string>& GetTextInput() const { return textInput; }
@@ -110,6 +117,8 @@ namespace Swim::Input
 			Platform::InputDeviceId gamepadDevice = 0) const;
 
 	private:
+	  Platform::CursorShape cursorShape = Platform::CursorShape::Arrow;
+
 	  void ProcessKeyEvent(const Platform::InputEvent& event);
 
 	  struct ButtonState

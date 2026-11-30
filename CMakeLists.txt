@@ -619,6 +619,8 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(ScreenBlurDown SOURCE Source/Shaders/Slang/PostProcess/ScreenBlur.slang DEFINES SCREEN_BLUR_PASS=0)
 	swim_add_runtime_shader(ScreenBlurUp SOURCE Source/Shaders/Slang/PostProcess/ScreenBlur.slang DEFINES SCREEN_BLUR_PASS=1)
 	swim_add_runtime_shader(ScreenBlurComposite SOURCE Source/Shaders/Slang/PostProcess/ScreenBlur.slang DEFINES SCREEN_BLUR_PASS=2)
+	# Edit and transition effects on the finished frame (RenderSettings::Effects).
+	swim_add_runtime_shader(ScreenEffects SOURCE Source/Shaders/Slang/PostProcess/ScreenEffects.slang)
 	# Back-face depth (screen-space reflection thickness) from the Forward+ source.
 	swim_add_runtime_shader(ForwardBackDepth SOURCE Source/Shaders/Slang/ForwardPlus/ClusteredForward.slang DEFINES FORWARD_DEPTH_ONLY=1 FORWARD_BACK_DEPTH=1)
 	# Multisampled Forward+ (RenderSettings::MsaaSamples): the alpha-to-coverage depth prepass

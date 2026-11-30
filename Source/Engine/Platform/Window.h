@@ -1,5 +1,6 @@
 #pragma once
 
+#include "InputTypes.h"
 #include "PlatformTypes.h"
 #include <memory>
 #include <string>
@@ -112,6 +113,13 @@ namespace Swim::Platform
 		bool MoveToDisplay(uint32_t displayId);
 
 		void SetCursorVisible(bool visible);
+
+		// The pointer's shape while it is over the window; it stays through the platform's
+		// own cursor requests until changed. Setting the current shape again costs nothing, so
+		// a UI may set it every frame (the hovered splitter's shape, Arrow otherwise).
+		void SetCursorShape(CursorShape shape);
+
+		CursorShape GetCursorShape() const;
 
 		// Keeps the pointer inside the window while it has focus.
 		void SetCursorConfined(bool confined);

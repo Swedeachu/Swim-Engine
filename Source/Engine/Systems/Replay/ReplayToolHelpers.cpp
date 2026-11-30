@@ -35,16 +35,24 @@ namespace Swim::Replay::Internal
 		return id;
 	}
 
-	Ease ReadEase(const Json& args)
+	EaseSpec ReadEase(const Json& args)
 	{
 		Ease ease = Ease::Linear;
 
 		if (args.Contains("ease") && !ParseEase(args["ease"].AsString(), ease))
 		{
-			throw ToolError("ease must be step, linear, smooth, in, out or spline");
+			throw ToolError("ease must be step, linear, smooth, in, out, spline, bezier, or sine/quad/cubic/quart/quint/expo/circ/back "
+							"with _in, _out or _in_out (e.g. cubic_in_out)");
 		}
 
-		return ease;
+		const double overshoot = args["overshoot"].AsNumber(DefaultOvershoot);
+
+		if (!std::isfinite(overshoot) || overshoot < 0.0 || overshoot > 10.0)
+		{
+			throw ToolError("overshoot must be 0..10");
+		}
+
+		return EaseSpec(ease, static_cast<float>(overshoot));
 	}
 
 	double ReadTime(const Json& args, const ReplayPlayer& player)
@@ -128,8 +136,15 @@ namespace Swim::Replay::Internal
 
 	Json EaseSchema()
 	{
-		return Schema::Enum(
-			{ "step", "linear", "smooth", "in", "out", "spline", "bezier" }, "How this key moves to the next (default linear).");
+		std::vector<std::string> names;
+
+		for (const std::string_view name : EaseNames())
+		{
+			names.emplace_back(name);
+		}
+
+		return Schema::Enum(std::move(names),
+			"How this key moves to the next (default linear). back_* overshoot by 'overshoot' (default 1.70158, about 10%).");
 	}
 
 	Json NodeSchema(std::string_view what)
@@ -239,9 +254,9 @@ namespace Swim::Replay::Internal
 		return Schema::Enum({ "step", "linear", "smooth", "in", "out", "spline", "bezier" }, "Easing (default smooth).");
 	}
 
-	Ease ReadEaseOr(const Json& args, Ease fallback)
+	EaseSpec ReadEaseOr(const Json& args, Ease fallback)
 	{
-		return args.Contains("ease") ? ReadEase(args) : fallback;
+		return args.Contains("ease") ? ReadEase(args) : EaseSpec(fallback);
 	}
 
 	MusicCache& LoadMusic(Context& c, MusicCache& cache)

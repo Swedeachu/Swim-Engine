@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
 
 namespace Engine
 {
@@ -220,11 +221,11 @@ namespace Engine
 		++meshesVersion;
 		auto& slot = meshes[path];
 
-		// A resident asset is never re-uploaded, so every registration publishes its own asset
-		// and a replaced one is retired once the GPU is done with it.
+		// A resident asset is never re-uploaded, so every registration publishes its own asset;
+		// the replaced one keeps drawing until this one is resident and is then retired.
 		if (slot.IsValid())
 		{
-			released.push_back(slot);
+			retiringMeshes.push_back({ slot, path });
 			replaced[slot.GetId().Value] = path;
 			++meshReplacements;
 			++replacements;
@@ -264,23 +265,76 @@ namespace Engine
 
 	void MeshLibrary::FlushReleases(Swim::Rhi::TimelinePoint lastUse)
 	{
-		for (const auto& handle : released)
+		const auto retire = [&](const auto& handle)
 		{
 			names.erase(handle.GetId().Value);
-			residency.ReleaseMesh(handle, lastUse);
+
+			if constexpr (std::is_same_v<std::decay_t<decltype(handle)>, MeshHandle>)
+			{
+				residency.ReleaseMesh(handle, lastUse);
+			}
+			else
+			{
+				residency.ReleaseTexture(handle, lastUse);
+			}
+
 			assets.Forget(handle);
+		};
+
+		for (const auto& handle : released)
+		{
+			retire(handle);
 		}
 
 		released.clear();
 
 		for (const auto& handle : releasedTextures)
 		{
-			names.erase(handle.GetId().Value);
-			residency.ReleaseTexture(handle, lastUse);
-			assets.Forget(handle);
+			retire(handle);
 		}
 
 		releasedTextures.clear();
+
+		// Replaced assets: one that is not resident is never drawn (Resolve skips it) and goes
+		// now, as does one whose name was dropped. The others stay while their replacement is
+		// not resident, switch once it is, and go at the flush after the switch, when nothing
+		// drawn since still points at them.
+		bool switched = false;
+		const auto settle = [&](auto& retiring, const auto& current)
+		{
+			std::erase_if(retiring,
+				[&](auto& entry)
+				{
+					const auto found = current.find(entry.Path);
+
+					if (found == current.end() || residency.GetState(entry.Asset) != Swim::Render::AssetResidencyState::Resident)
+					{
+						retire(entry.Asset);
+						return true;
+					}
+
+					const bool ready = residency.GetState(found->second) == Swim::Render::AssetResidencyState::Resident;
+
+					if (ready && entry.Swapping)
+					{
+						retire(entry.Asset);
+						return true;
+					}
+
+					switched = switched || (ready && !entry.Swapping);
+					entry.Swapping = ready;
+					return false;
+				});
+		};
+
+		settle(retiringMeshes, meshes);
+
+		if (switched)
+		{
+			++meshReplacements;
+		}
+
+		settle(retiringTextures, textures);
 	}
 
 	MeshLibrary::MeshHandle MeshLibrary::Find(std::string_view name) const
@@ -322,7 +376,7 @@ namespace Engine
 		// it until they are updated and the GPU is done with it.
 		if (slot.IsValid())
 		{
-			releasedTextures.push_back(slot);
+			retiringTextures.push_back({ slot, path });
 			replaced[slot.GetId().Value] = path;
 			++replacements;
 		}
@@ -411,6 +465,51 @@ namespace Engine
 		}
 	}
 
+	namespace
+	{
+
+		// The library path of a handle, replaced or current (null when unknown).
+		const std::string* PathOf(std::uint64_t id, const std::unordered_map<std::uint64_t, std::string>& replaced,
+			const std::unordered_map<std::uint64_t, std::string>& names)
+		{
+			const auto old = replaced.find(id);
+
+			if (old != replaced.end())
+			{
+				return &old->second;
+			}
+
+			const auto name = names.find(id);
+			return name == names.end() ? nullptr : &name->second;
+		}
+
+		// The name's current asset, or while that is not resident yet the newest replaced one
+		// that is.
+		template <typename Handle, typename Map, typename Retiring>
+		Handle Standing(Handle handle, const std::string& path, const Map& current, const std::vector<Retiring>& retiring,
+			const Swim::Render::AssetResidencyService& residency)
+		{
+			const auto found = current.find(path);
+			const Handle latest = found == current.end() ? handle : found->second;
+
+			if (retiring.empty() || residency.GetState(latest) == Swim::Render::AssetResidencyState::Resident)
+			{
+				return latest;
+			}
+
+			for (auto entry = retiring.rbegin(); entry != retiring.rend(); ++entry)
+			{
+				if (entry->Path == path && residency.GetState(entry->Asset) == Swim::Render::AssetResidencyState::Resident)
+				{
+					return entry->Asset;
+				}
+			}
+
+			return latest;
+		}
+
+	} // namespace
+
 	MeshLibrary::MeshHandle MeshLibrary::Resolve(MeshHandle mesh) const
 	{
 		if (replaced.empty() || !mesh.IsValid())
@@ -418,15 +517,8 @@ namespace Engine
 			return mesh;
 		}
 
-		const auto path = replaced.find(mesh.GetId().Value);
-
-		if (path == replaced.end())
-		{
-			return mesh;
-		}
-
-		const auto current = meshes.find(path->second);
-		return current == meshes.end() ? mesh : current->second;
+		const std::string* path = PathOf(mesh.GetId().Value, replaced, names);
+		return path ? Standing(mesh, *path, meshes, retiringMeshes, residency) : mesh;
 	}
 
 	MeshLibrary::TextureHandle MeshLibrary::Resolve(TextureHandle texture) const
@@ -436,15 +528,8 @@ namespace Engine
 			return texture;
 		}
 
-		const auto path = replaced.find(texture.GetId().Value);
-
-		if (path == replaced.end())
-		{
-			return texture;
-		}
-
-		const auto current = textures.find(path->second);
-		return current == textures.end() ? texture : current->second;
+		const std::string* path = PathOf(texture.GetId().Value, replaced, names);
+		return path ? Standing(texture, *path, textures, retiringTextures, residency) : texture;
 	}
 
 	MeshLibrary::Stats MeshLibrary::GetStats() const
@@ -454,7 +539,8 @@ namespace Engine
 		stats.Textures = static_cast<std::uint32_t>(textures.size());
 		stats.ResidentMeshes = GetResidentMeshCount();
 		stats.ResidentTextures = GetResidentTextureCount();
-		stats.PendingReleases = static_cast<std::uint32_t>(released.size() + releasedTextures.size());
+		stats.PendingReleases =
+			static_cast<std::uint32_t>(released.size() + releasedTextures.size() + retiringMeshes.size() + retiringTextures.size());
 		stats.Replacements = replacements;
 		return stats;
 	}

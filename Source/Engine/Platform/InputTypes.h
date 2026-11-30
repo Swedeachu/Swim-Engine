@@ -106,6 +106,20 @@ namespace Swim::Platform
 		Count
 	};
 
+	// The pointer's shape over a window (Window::SetCursorShape).
+	enum class CursorShape : uint8_t
+	{
+		Arrow,
+		IBeam,			  // Text.
+		Hand,			  // A link or something to press.
+		Move,			  // Four arrows.
+		ResizeHorizontal, // West-east: a vertical splitter.
+		ResizeVertical,	  // North-south: a horizontal splitter.
+		Crosshair,
+		NotAllowed,
+		Count
+	};
+
 	enum class MouseButton : uint8_t
 	{
 		Unknown,

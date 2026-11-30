@@ -77,7 +77,22 @@ namespace Swim::Platform
 			return;
 		}
 
-	#if defined(_WIN32)
+		// The cursor is global: hand the default back before destroying ours.
+		if (impl->Shape != CursorShape::Arrow)
+		{
+			SDL_SetCursor(SDL_GetDefaultCursor());
+		}
+
+		for (SDL_Cursor*& cursor : impl->Cursors)
+		{
+			if (cursor)
+			{
+				SDL_DestroyCursor(cursor);
+				cursor = nullptr;
+			}
+		}
+
+#if defined(_WIN32)
 
 		if (impl->ExternalParent)
 		{
@@ -351,6 +366,35 @@ namespace Swim::Platform
 		}
 
 		return moved;
+	}
+
+	void Window::SetCursorShape(CursorShape shape)
+	{
+		if (!impl || !impl->Window || shape >= CursorShape::Count || shape == impl->Shape)
+		{
+			return;
+		}
+
+		static constexpr std::array<SDL_SystemCursor, static_cast<std::size_t>(CursorShape::Count)> System{ SDL_SYSTEM_CURSOR_DEFAULT,
+			SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_EW_RESIZE,
+			SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_NOT_ALLOWED };
+		SDL_Cursor*& cursor = impl->Cursors[static_cast<std::size_t>(shape)];
+
+		if (!cursor)
+		{
+			cursor = SDL_CreateSystemCursor(System[static_cast<std::size_t>(shape)]);
+		}
+
+		// SDL answers the platform's set-cursor requests with the cursor set here.
+		if (cursor && SDL_SetCursor(cursor))
+		{
+			impl->Shape = shape;
+		}
+	}
+
+	CursorShape Window::GetCursorShape() const
+	{
+		return impl ? impl->Shape : CursorShape::Arrow;
 	}
 
 	void Window::SetCursorVisible(bool visible)

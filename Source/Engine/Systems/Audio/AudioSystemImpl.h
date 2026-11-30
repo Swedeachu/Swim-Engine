@@ -186,6 +186,14 @@ namespace Engine
 		AudioDetail::SpscQueue<AudioDetail::Event, 4096> eventQueue;
 		std::thread thread;
 		std::atomic<bool> running{ false };
+		// Per slot, published by the audio thread: generation << 32 | cursor in microseconds.
+		std::array<std::atomic<std::uint64_t>, AudioDetail::MaxSlots> cursors{};
+
+		void PublishCursor(std::uint32_t slot, std::uint32_t generation, double seconds)
+		{
+			const auto micros = static_cast<std::uint64_t>(std::clamp(seconds, 0.0, 4294.0) * 1.0e6);
+			cursors[slot].store(std::uint64_t(generation) << 32 | micros, std::memory_order_release);
+		}
 
 #if SWIM_AUDIO_MINIAUDIO
 		// Audio thread state.

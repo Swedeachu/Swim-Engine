@@ -347,17 +347,141 @@ namespace Swim::Replay
 		return j;
 	}
 
+	namespace
+	{
+
+		void Unfocus(Context& c)
+		{
+			c.Player = c.Main;
+			c.Desc.ProjectPath = c.MainProjectPath;
+			c.Focus = -1;
+			c.FocusRecording.clear();
+			c.FocusProject.clear();
+		}
+
+		std::filesystem::path ItemPath(const Context& c, const std::string& path)
+		{
+			const std::filesystem::path f(path);
+			return f.is_relative() && !c.Desc.Root.empty() ? c.Desc.Root / f : f;
+		}
+
+		bool FocusOn(Context& c, std::size_t index)
+		{
+			SequencePlayer& s = *c.Desc.Sequence;
+			ReplayPlayer* player = s.GetPlayer(index);
+
+			if (!player)
+			{
+				return false;
+			}
+
+			const SequenceItem& item = s.GetSequence().Items[index];
+			c.Player = player;
+			c.Focus = static_cast<int>(index);
+			c.FocusRecording = item.Recording;
+			c.FocusProject = item.Project;
+			c.Desc.ProjectPath = item.Project.empty() ? std::filesystem::path() : ItemPath(c, item.Project);
+			return true;
+		}
+
+		// The focused item may have moved (or gone) since: follow it by what it opened.
+		void Refocus(Context& c)
+		{
+			if (c.Focus < 0)
+			{
+				return;
+			}
+
+			if (!c.Desc.Sequence)
+			{
+				Unfocus(c);
+				return;
+			}
+
+			const auto& items = c.Desc.Sequence->GetSequence().Items;
+			const auto matches = [&](std::size_t i)
+			{
+				return items[i].Recording == c.FocusRecording && items[i].Project == c.FocusProject;
+			};
+			std::size_t index = static_cast<std::size_t>(c.Focus);
+
+			if (index >= items.size() || !matches(index))
+			{
+				index = 0;
+
+				while (index < items.size() && !matches(index))
+				{
+					++index;
+				}
+			}
+
+			if (index >= items.size() || !FocusOn(c, index))
+			{
+				Unfocus(c);
+			}
+		}
+
+		void RegisterFocusTool(const std::shared_ptr<Context>& c, const AddTool& add)
+		{
+			add("sequence.focus",
+				"Points the replay tools (camera, nodes, time.scale, time.remap, project.save...) at a sequence item's own player and "
+				"project, so each clip gets its own camera rig, speed ramps and node edits; main: true points them back at the main "
+				"player. Edits stay undoable per project.",
+				Schema::Object({ { "index", Schema::Integer("Item index.") }, { "name", Schema::String("Item name.") },
+					{ "main", Schema::Boolean("Back to the main player.") } }),
+				[c](const Json& args)
+				{
+					Json r = Json::MakeObject();
+
+					if (args["main"].AsBool(false))
+					{
+						Unfocus(*c);
+						r["focus"] = "main";
+						return r;
+					}
+
+					SequencePlayer& s = *c->Desc.Sequence;
+					const std::size_t index = RequireSequenceItem(s, args);
+
+					if (!FocusOn(*c, index))
+					{
+						throw ToolError("item " + std::to_string(index) + " does not open: " + s.GetError(index));
+					}
+
+					r = Ok(*c->Player);
+					r["focus"] = static_cast<std::uint64_t>(index);
+					r["name"] = s.GetSequence().Items[index].Name;
+					r["project"] = c->Desc.ProjectPath.generic_string();
+
+					if (c->Desc.ProjectPath.empty())
+					{
+						r["note"] = "the item has no project file: set one with sequence.set_item before project.save";
+					}
+
+					return r;
+				});
+		}
+
+	} // namespace
+
 	void RegisterReplayTools(Tooling::ToolServer& server, ReplayPlayer& player, ReplayToolsDesc desc)
 	{
 		auto c = std::make_shared<Context>();
 		c->Server = &server;
 		c->Player = &player;
+		c->Main = &player;
 		c->Desc = std::move(desc);
+		c->MainProjectPath = c->Desc.ProjectPath;
 		const std::string p = c->Desc.Prefix;
 
+		// Every tool first finds the focused item's player again (items may have moved or gone).
 		const AddTool add = [&](std::string name, std::string description, Json schema, std::function<Json(const Json&)> handler)
 		{
-			server.Register({ p + name, std::move(description), std::move(schema), std::move(handler) });
+			server.Register({ p + name, std::move(description), std::move(schema), [c, handler = std::move(handler)](const Json& args)
+				{
+					Refocus(*c);
+					return handler(args);
+				} });
 		};
 
 		// Edits: one undo step, then the view is re-evaluated.
@@ -366,6 +490,11 @@ namespace Swim::Replay
 			c->Player->GetProject().Checkpoint();
 			change(c->Player->GetProject());
 			c->Player->Refresh();
+
+			if (c->Focus >= 0 && c->Desc.Sequence)
+			{
+				c->Desc.Sequence->Invalidate(); // The item's length may have changed.
+			}
 		};
 		RegisterSessionTools(c, add, edit);
 		RegisterNodeTools(c, add, edit);
@@ -375,6 +504,13 @@ namespace Swim::Replay
 		RegisterTimeTools(c, add, edit);
 		RegisterMusicTools(c, add, edit);
 		RegisterLightingTools(c, add, edit);
+		RegisterRigTools(c, add, edit);
+
+		if (c->Desc.Sequence)
+		{
+			RegisterFocusTool(c, add);
+		}
+
 		Internal::RegisterStudioTools(server, player, c->Desc);
 	}
 

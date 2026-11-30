@@ -5,6 +5,7 @@
 #include "Engine/Components/MeshRenderer.h"
 #include "Engine/Components/ParticleEmitter.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Logging/Log.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Features/CameraEffects.h"
@@ -17,6 +18,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -40,20 +43,6 @@ namespace Engine
 		glm::quat ToGlm(const Quat& q)
 		{
 			return glm::quat(q[3], q[0], q[1], q[2]);
-		}
-
-		std::string CacheKey(const AssetRecord& record)
-		{
-			char hash[24];
-			std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(record.Hash));
-			return std::string(ToString(record.Kind)) + "|" + hash + "|" + record.Key;
-		}
-
-		std::string HashName(const char* prefix, std::uint64_t hash)
-		{
-			char text[24];
-			std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
-			return std::string(prefix) + text;
 		}
 
 		float ScalarOf(const Value& value)
@@ -217,14 +206,30 @@ namespace Engine
 		std::unordered_map<NodeId, entt::entity> Entities;
 		std::unordered_map<std::string, IReplayPresenter*> Kinds;
 
-		// Resolved assets by kind, key and hash (stable across recordings).
-		std::unordered_map<std::string, MeshLibrary::MeshHandle> Meshes;
-		std::unordered_map<std::string, MeshLibrary::TextureHandle> Textures;
-		std::unordered_map<std::string, std::uint32_t> Materials;
-		std::unordered_map<std::string, std::optional<Swim::Render::ParticleEmitterDesc>> Emitters;
-		std::vector<std::string> RegisteredMeshes;
-		std::vector<std::string> RegisteredTextures;
-		std::vector<std::uint32_t> CreatedMaterials;
+		// Resolved assets (by kind, hash and key, stable across recordings): the shared cache,
+		// or a private one made on first use.
+		std::shared_ptr<ReplayAssetCache> Cache;
+		bool OwnCache = true;
+		// Entities created before their assets were resident, with their latest state.
+		std::unordered_map<NodeId, NodeState> Late;
+		// Nodes added but not created yet (AddBudgetMs), with their latest state.
+		std::unordered_map<NodeId, NodeState> Queued;
+		// The last camera pose presented (cut detection), and how many Updates remain in which
+		// late entities appearing re-snap the exposure measured without them at the cut.
+		std::optional<CameraPose> LastPose;
+		int ResnapUpdates = 0;
+
+		// A node whose material parameters differ from its material asset: a material of its
+		// own, made from the asset's (Base) and updated in place as the parameters change.
+		struct Variant
+		{
+			std::uint32_t Set = 0;
+			std::uint32_t Base = 0;
+			MaterialDesc Desc;
+		};
+
+		std::unordered_map<NodeId, Variant> Variants;
+		SceneReplayPresenterStats Stats;
 
 		struct SavedCamera
 		{
@@ -293,224 +298,52 @@ namespace Engine
 			return i ? *i : fallback;
 		}
 
-		MeshLibrary::MeshHandle ResolveMesh(AssetId id)
+		ReplayAssetCache& Assets()
 		{
-			const AssetRecord* record = Desc.Player->GetAsset(id);
-
-			if (!record)
+			if (!Cache)
 			{
-				return {};
+				ReplayAssetCacheDesc desc;
+				desc.Render = Desc.Render;
+				desc.ResolveMesh = Desc.ResolveMesh;
+				desc.ResolveMaterial = Desc.ResolveMaterial;
+				desc.StoredBytesFirst = Desc.StoredBytesFirst;
+				desc.Async = false;
+				Cache = std::make_shared<ReplayAssetCache>(std::move(desc));
 			}
 
-			const std::string key = CacheKey(*record);
-
-			if (const auto found = Meshes.find(key); found != Meshes.end())
-			{
-				return found->second;
-			}
-
-			MeshLibrary::MeshHandle mesh;
-
-			if (Desc.ResolveMesh)
-			{
-				mesh = Desc.ResolveMesh(*record);
-			}
-
-			if (!mesh.IsValid() && record->HasData)
-			{
-				ProceduralMeshes::MeshData data;
-
-				if (ReplayAssets::DecodeMesh(Desc.Player->LoadAssetData(id), data))
-				{
-					const std::string name = HashName("Replay/mesh/", record->Hash);
-					mesh = Desc.Render.Meshes->Find(name);
-
-					if (!mesh.IsValid())
-					{
-						mesh = Desc.Render.Meshes->Register(name, data);
-						RegisteredMeshes.push_back(name);
-					}
-				}
-			}
-
-			if (!mesh.IsValid() && !record->Key.empty())
-			{
-				mesh = Desc.Render.Meshes->Find(record->Key);
-
-				if (!mesh.IsValid() && !record->Key.starts_with("Procedural/"))
-				{
-					mesh = Desc.Render.Meshes->Load(record->Key);
-				}
-			}
-
-			Meshes.emplace(key, mesh);
-			return mesh;
+			return *Cache;
 		}
 
-		MeshLibrary::TextureHandle ResolveTexture(AssetId id)
-		{
-			const AssetRecord* record = Desc.Player->GetAsset(id);
+		std::uintptr_t Holder() const { return reinterpret_cast<std::uintptr_t>(this); }
 
-			if (!record)
-			{
-				return {};
-			}
+		const Swim::Render::ParticleEmitterDesc* ResolveEmitter(AssetId id) { return Assets().Emitter(*Desc.Player, id, Holder()); }
 
-			const std::string key = CacheKey(*record);
-
-			if (const auto found = Textures.find(key); found != Textures.end())
-			{
-				return found->second;
-			}
-
-			MeshLibrary::TextureHandle texture;
-			ReplayAssets::TextureData data;
-
-			if (record->HasData && ReplayAssets::DecodeTexture(Desc.Player->LoadAssetData(id), data))
-			{
-				const std::string name = HashName("Replay/texture/", record->Hash);
-				texture = Desc.Render.Meshes->FindTexture(name);
-
-				if (!texture.IsValid())
-				{
-					texture = Desc.Render.Meshes->RegisterTexture(name, data.Width, data.Height, data.Rgba8, data.Srgb, data.Mips);
-					RegisteredTextures.push_back(name);
-				}
-			}
-
-			if (!texture.IsValid() && !record->Key.empty())
-			{
-				texture = Desc.Render.Meshes->FindTexture(record->Key);
-			}
-
-			Textures.emplace(key, texture);
-			return texture;
-		}
-
-		std::uint32_t ResolveMaterial(AssetId id)
-		{
-			const AssetRecord* record = Desc.Player->GetAsset(id);
-
-			if (!record)
-			{
-				return Swim::Render::GpuInstanceRecord::InvalidIndex;
-			}
-
-			const std::string key = CacheKey(*record);
-
-			if (const auto found = Materials.find(key); found != Materials.end())
-			{
-				return found->second;
-			}
-
-			std::uint32_t set = Swim::Render::GpuInstanceRecord::InvalidIndex;
-
-			if (Desc.ResolveMaterial)
-			{
-				set = Desc.ResolveMaterial(*record);
-			}
-
-			if (set == Swim::Render::GpuInstanceRecord::InvalidIndex && record->HasData)
-			{
-				const auto bytes = Desc.Player->LoadAssetData(id);
-				const auto parsed = Json::TryParse(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-
-				if (parsed && parsed->IsObject())
-				{
-					const Json& j = *parsed;
-					MaterialDesc desc;
-					// Its own name: a live material of the recorded name may differ.
-					desc.Name = HashName("Replay/material/", record->Hash);
-
-					for (std::size_t i = 0; i < 4 && i < j["baseColor"].Size(); ++i)
-					{
-						desc.BaseColor[i] = j["baseColor"][i].AsFloat(desc.BaseColor[i]);
-					}
-
-					for (std::size_t i = 0; i < 3 && i < j["emissive"].Size(); ++i)
-					{
-						desc.Emissive[i] = j["emissive"][i].AsFloat(desc.Emissive[i]);
-					}
-
-					desc.Metallic = j["metallic"].AsFloat(desc.Metallic);
-					desc.Roughness = j["roughness"].AsFloat(desc.Roughness);
-					desc.Blend = static_cast<MaterialBlend>(j["blend"].AsInt(static_cast<int>(desc.Blend)));
-					desc.AlphaCutoff = j["alphaCutoff"].AsFloat(desc.AlphaCutoff);
-					desc.DoubleSided = j["doubleSided"].AsBool(desc.DoubleSided);
-					desc.PointSampled = j["pointSampled"].AsBool(desc.PointSampled);
-					desc.OcclusionStrength = j["occlusionStrength"].AsFloat(desc.OcclusionStrength);
-					desc.NormalScale = j["normalScale"].AsFloat(desc.NormalScale);
-					const std::pair<const char*, MeshLibrary::TextureHandle*> textures[] = { { "baseColorTexture", &desc.BaseColorTexture },
-						{ "metallicRoughnessTexture", &desc.MetallicRoughnessTexture }, { "normalTexture", &desc.NormalTexture },
-						{ "emissiveTexture", &desc.EmissiveTexture }, { "occlusionTexture", &desc.OcclusionTexture } };
-
-					for (const auto& [field, handle] : textures)
-					{
-						if (const Json* texture = j.Find(field); texture && texture->IsNumber())
-						{
-							*handle = ResolveTexture(static_cast<AssetId>(texture->AsInt()));
-						}
-					}
-
-					const std::uint32_t existing = Desc.Render.Materials->FindByName(desc.Name);
-					set = existing != 0 ? existing : Desc.Render.Materials->Create(desc);
-
-					if (existing == 0)
-					{
-						CreatedMaterials.push_back(set);
-					}
-				}
-			}
-
-			if (set == Swim::Render::GpuInstanceRecord::InvalidIndex && !record->Key.empty())
-			{
-				std::string_view name = record->Key;
-
-				if (name.starts_with("material:"))
-				{
-					name.remove_prefix(9);
-				}
-
-				set = Desc.Render.Materials->FindByName(name);
-			}
-
-			Materials.emplace(key, set);
-			return set;
-		}
-
-		const Swim::Render::ParticleEmitterDesc* ResolveEmitter(AssetId id)
-		{
-			const AssetRecord* record = Desc.Player->GetAsset(id);
-
-			if (!record)
-			{
-				return nullptr;
-			}
-
-			auto [found, added] = Emitters.try_emplace(CacheKey(*record));
-
-			if (added && record->HasData)
-			{
-				Swim::Render::ParticleEmitterDesc desc;
-
-				if (ReplayAssets::DecodeEmitter(Desc.Player->LoadAssetData(id), desc))
-				{
-					found->second = desc;
-				}
-			}
-
-			return found->second ? &*found->second : nullptr;
-		}
-
-		MeshRenderer Renderer(const NodeState& node)
+		// ready: false when a mesh or material is still on its way (asynchronous cache); the
+		// renderer then has no parts yet (callers keep an entity's current parts meanwhile).
+		MeshRenderer Renderer(const NodeState& node, bool* ready = nullptr)
 		{
 			MeshRenderer renderer;
 			MeshRendererPart part;
-			part.Mesh = node.Assets.size() > 0 ? ResolveMesh(node.Assets[0]) : MeshLibrary::MeshHandle{};
-			part.MaterialSet = node.Assets.size() > 1 ? ResolveMaterial(node.Assets[1]) : Swim::Render::GpuInstanceRecord::InvalidIndex;
+			ReplayAssetCache& assets = Assets();
+			const bool wait = !assets.IsAsync();
+			part.Mesh = node.Assets.size() > 0 ? assets.Mesh(*Desc.Player, node.Assets[0], wait, Holder()) : MeshLibrary::MeshHandle{};
+			part.MaterialSet = node.Assets.size() > 1 ? assets.Material(*Desc.Player, node.Assets[1], wait, Holder())
+													  : Swim::Render::GpuInstanceRecord::InvalidIndex;
+			const bool resident = (node.Assets.size() < 1 || assets.IsReady(*Desc.Player, node.Assets[0])) &&
+				(node.Assets.size() < 2 || assets.IsReady(*Desc.Player, node.Assets[1]));
 
-			if (part.Mesh.IsValid())
+			if (ready)
 			{
+				*ready = resident;
+			}
+
+			if (part.Mesh.IsValid() && resident)
+			{
+				if (node.Assets.size() > 1 && part.MaterialSet != Swim::Render::GpuInstanceRecord::InvalidIndex)
+				{
+					part.MaterialSet = MaterialFor(node, part.MaterialSet);
+				}
+
 				renderer.Parts.push_back(part);
 			}
 
@@ -527,6 +360,79 @@ namespace Engine
 			}
 
 			return renderer;
+		}
+
+		static bool SameMaterial(const MaterialDesc& a, const MaterialDesc& b)
+		{
+			return a.BaseColor == b.BaseColor && a.Emissive == b.Emissive && a.Metallic == b.Metallic && a.Roughness == b.Roughness &&
+				a.OcclusionStrength == b.OcclusionStrength && a.NormalScale == b.NormalScale && a.Blend == b.Blend &&
+				a.AlphaCutoff == b.AlphaCutoff && a.DoubleSided == b.DoubleSided && a.PointSampled == b.PointSampled &&
+				a.BaseColorTexture == b.BaseColorTexture && a.MetallicRoughnessTexture == b.MetallicRoughnessTexture &&
+				a.NormalTexture == b.NormalTexture && a.EmissiveTexture == b.EmissiveTexture && a.OcclusionTexture == b.OcclusionTexture;
+		}
+
+		// The material a node draws: its asset's (base), or with recorded parameters a
+		// material of its own over it, made once and then updated in place.
+		std::uint32_t MaterialFor(const NodeState& node, std::uint32_t base)
+		{
+			MaterialLibrary& materials = *Desc.Render.Materials;
+			const MaterialDesc* asset = materials.Find(base);
+			MaterialDesc desc = asset ? *asset : MaterialDesc{};
+
+			if (!asset || !ReplayAssets::ApplyMaterialParameters(node, Desc.Player->GetNames(), desc))
+			{
+				ReleaseVariant(node.Id);
+				return base;
+			}
+
+			auto found = Variants.find(node.Id);
+
+			if (found != Variants.end() && found->second.Base == base)
+			{
+				if (!SameMaterial(found->second.Desc, desc))
+				{
+					materials.Update(found->second.Set, desc);
+					found->second.Desc = desc;
+					++Stats.MaterialUpdatesInPlace;
+				}
+
+				return found->second.Set;
+			}
+
+			ReleaseVariant(node.Id);
+			MaterialDesc named = desc;
+			named.Name = asset->Name + "|node " + std::to_string(node.Id);
+			const std::uint32_t set = materials.Create(named);
+
+			if (set == materials.GetDefault())
+			{
+				return base; // The table is full (it warned): the asset's material as recorded.
+			}
+
+			Variants[node.Id] = { set, base, desc };
+			return set;
+		}
+
+		void ReleaseVariant(NodeId id)
+		{
+			if (const auto found = Variants.find(id); found != Variants.end())
+			{
+				Desc.Render.Materials->Release(found->second.Set);
+				Variants.erase(found);
+			}
+		}
+
+		void ReleaseVariants()
+		{
+			if (Desc.Render.Materials)
+			{
+				for (const auto& [id, variant] : Variants)
+				{
+					Desc.Render.Materials->Release(variant.Set);
+				}
+			}
+
+			Variants.clear();
 		}
 
 		Light MakeLight(const NodeState& node) const
@@ -599,11 +505,130 @@ namespace Engine
 				}
 			}
 		}
+
+		void RequestCut()
+		{
+			if (Desc.Cameras)
+			{
+				Desc.Cameras->RequestCameraCut();
+				++Stats.CameraCuts;
+			}
+		}
+
+		bool IsCut(const CameraPose& pose) const
+		{
+			if (!LastPose || pose.Shot != LastPose->Shot || pose.Camera != LastPose->Camera)
+			{
+				return true;
+			}
+
+			const glm::quat a = ToGlm(LastPose->Rotation);
+			const glm::quat b = ToGlm(pose.Rotation);
+			const float degrees = glm::degrees(2.0f * std::acos(std::min(std::abs(glm::dot(a, b)), 1.0f)));
+			return glm::distance(ToGlm(LastPose->Position), ToGlm(pose.Position)) > Desc.CutDistance || degrees > Desc.CutDegrees;
+		}
+
+		// The entity for a mesh, light or emitter node.
+		void Create(const NodeState& node)
+		{
+			const std::string& kind = KindName(node.Kind);
+			const bool mesh = kind == Names::Mesh;
+			const bool light = kind == Names::Light;
+			Scene& scene = *Desc.Scene;
+			const entt::entity entity = scene.CreateEntity();
+			Entities[node.Id] = entity;
+			scene.AddComponent(entity, Transform(ToGlm(node.Pose.Position), ToGlm(node.Pose.Scale), ToGlm(node.Pose.Rotation)));
+
+			++Stats.Added;
+
+			if (mesh)
+			{
+				bool ready = true;
+				scene.AddComponent(entity, Renderer(node, &ready));
+
+				if (!ready)
+				{
+					// Drawn once its assets are resident (Update); the frame never waits for them.
+					Late[node.Id] = node;
+					++Stats.NotReadyAtAdd;
+				}
+			}
+			else if (light)
+			{
+				scene.AddComponent(entity, MakeLight(node));
+			}
+			else
+			{
+				ParticleEmitter particles;
+
+				if (const auto* desc = node.Assets.empty() ? nullptr : ResolveEmitter(node.Assets[0]))
+				{
+					particles.Desc = *desc;
+				}
+
+				particles.Emitting = node.Visible && Bool(node, "emitting", true);
+				scene.AddComponent(entity, std::move(particles));
+			}
+		}
+
+		// Where queued nodes are measured from: the presented camera, else the scene camera.
+		glm::vec3 Eye() const
+		{
+			if (LastPose)
+			{
+				return ToGlm(LastPose->Position);
+			}
+
+			return Desc.Cameras ? Desc.Cameras->GetCamera().GetPosition() : glm::vec3(0.0f);
+		}
+
+		// Creates queued nodes, nearest first, until the budget is spent (at least one).
+		void DrainQueue()
+		{
+			if (Queued.empty())
+			{
+				return;
+			}
+
+			using Clock = std::chrono::steady_clock;
+			const auto start = Clock::now();
+			const glm::vec3 eye = Eye();
+			std::vector<std::pair<float, NodeId>> order;
+			order.reserve(Queued.size());
+
+			for (const auto& [id, node] : Queued)
+			{
+				const glm::vec3 offset = ToGlm(node.Pose.Position) - eye;
+				order.emplace_back(glm::dot(offset, offset), id);
+			}
+
+			std::sort(order.begin(), order.end());
+
+			for (const auto& [distance, id] : order)
+			{
+				const auto found = Queued.find(id);
+				Create(found->second);
+				Queued.erase(found);
+
+				if (std::chrono::duration<double, std::milli>(Clock::now() - start).count() >= Desc.AddBudgetMs)
+				{
+					break;
+				}
+			}
+
+			if (Logging::GetDebugLevel() >= 2 && !Queued.empty())
+			{
+				Logging::Write(
+					Logging::Level::Debug, "[SceneReplayPresenter] add budget spent, " + std::to_string(Queued.size()) + " nodes queued");
+			}
+		}
 	};
 
 	SceneReplayPresenter::SceneReplayPresenter(SceneReplayPresenterDesc desc) : state(std::make_unique<State>())
 	{
 		state->Desc = std::move(desc);
+		state->Cache = state->Desc.Cache;
+		state->OwnCache = !state->Cache;
 	}
 
 	SceneReplayPresenter::~SceneReplayPresenter()
@@ -616,34 +641,89 @@ namespace Engine
 		Clear();
 		State& s = *state;
 
-		if (s.Desc.Render.Meshes)
+		if (!s.Cache)
 		{
-			for (const std::string& name : s.RegisteredMeshes)
-			{
-				s.Desc.Render.Meshes->Unregister(name);
-			}
-
-			for (const std::string& name : s.RegisteredTextures)
-			{
-				s.Desc.Render.Meshes->UnregisterTexture(name);
-			}
+			return;
 		}
 
-		if (s.Desc.Render.Materials)
+		if (s.OwnCache)
 		{
-			for (const std::uint32_t set : s.CreatedMaterials)
-			{
-				s.Desc.Render.Materials->Release(set);
-			}
+			s.Cache->Release();
+		}
+		else
+		{
+			s.Cache->Drop(s.Holder());
+		}
+	}
+
+	void SceneReplayPresenter::Update()
+	{
+		State& s = *state;
+
+		// Every call, not only when the cache's generation moves: an entity can turn late after
+		// the generation it needed was already seen. The list is small.
+		// Late entities appearing within a second of a cut re-snap the exposure (below); later
+		// ones are adapted to as usual.
+		// Queued entities count as late here: the exposure re-snaps once they are all drawn.
+		const bool lateBefore = !s.Late.empty() || !s.Queued.empty();
+		s.ResnapUpdates = std::max(s.ResnapUpdates - 1, 0);
+
+		if (!s.Desc.Scene || !s.Desc.Player)
+		{
+			return;
 		}
 
-		s.RegisteredMeshes.clear();
-		s.RegisteredTextures.clear();
-		s.CreatedMaterials.clear();
-		s.Meshes.clear();
-		s.Textures.clear();
-		s.Materials.clear();
-		s.Emitters.clear();
+		s.DrainQueue();
+		entt::registry& registry = s.Desc.Scene->GetRegistry();
+
+		for (auto it = s.Late.begin(); s.Cache && it != s.Late.end();)
+		{
+			bool ready = false;
+			MeshRenderer renderer = s.Renderer(it->second, &ready);
+
+			if (!ready)
+			{
+				++it;
+				continue;
+			}
+
+			const auto found = s.Entities.find(it->first);
+
+			if (found != s.Entities.end() && registry.valid(found->second) && registry.all_of<MeshRenderer>(found->second))
+			{
+				registry.replace<MeshRenderer>(found->second, std::move(renderer));
+			}
+
+			++s.Stats.LateResolved;
+			it = s.Late.erase(it);
+		}
+
+		// A cut snapped the exposure to a view missing the entities that were late then; now
+		// that they are drawn, snap again rather than adapt for a second.
+		if (lateBefore && s.Late.empty() && s.Queued.empty() && s.ResnapUpdates > 0)
+		{
+			s.ResnapUpdates = 0;
+			s.RequestCut();
+		}
+	}
+
+	ReplayAssetCache& SceneReplayPresenter::GetCache()
+	{
+		return state->Assets();
+	}
+
+	SceneReplayPresenterStats SceneReplayPresenter::GetStats() const
+	{
+		SceneReplayPresenterStats stats = state->Stats;
+		stats.Late = state->Late.size();
+		stats.QueuedAdds = state->Queued.size();
+		stats.MaterialVariants = state->Variants.size();
+		return stats;
+	}
+
+	void SceneReplayPresenter::ResetStats()
+	{
+		state->Stats = {};
 	}
 
 	void SceneReplayPresenter::RegisterKind(std::string_view kind, IReplayPresenter& presenter)
@@ -674,6 +754,11 @@ namespace Engine
 		}
 
 		s.Entities.clear();
+		s.Late.clear();
+		s.Queued.clear();
+		s.ReleaseVariants();
+		s.LastPose.reset();
+		s.ResnapUpdates = 0;
 
 		if (s.Camera && s.Desc.Cameras)
 		{
@@ -717,40 +802,21 @@ namespace Engine
 		}
 
 		const std::string& kind = s.KindName(node.Kind);
-		const bool mesh = kind == Names::Mesh;
-		const bool light = kind == Names::Light;
-		const bool emitter = kind == Names::Emitter;
 
-		if (!mesh && !light && !emitter)
+		if (kind != Names::Mesh && kind != Names::Light && kind != Names::Emitter)
 		{
 			return;
 		}
 
-		Scene& scene = *s.Desc.Scene;
-		const entt::entity entity = scene.CreateEntity();
-		s.Entities[node.Id] = entity;
-		scene.AddComponent(entity, Transform(ToGlm(node.Pose.Position), ToGlm(node.Pose.Scale), ToGlm(node.Pose.Rotation)));
-
-		if (mesh)
+		if (s.Desc.AddBudgetMs > 0.0)
 		{
-			scene.AddComponent(entity, s.Renderer(node));
+			// Created by Update within the budget, nearest the camera first.
+			s.Queued[node.Id] = node;
+			++s.Stats.DeferredAdds;
+			return;
 		}
-		else if (light)
-		{
-			scene.AddComponent(entity, s.MakeLight(node));
-		}
-		else
-		{
-			ParticleEmitter particles;
 
-			if (const auto* desc = node.Assets.empty() ? nullptr : s.ResolveEmitter(node.Assets[0]))
-			{
-				particles.Desc = *desc;
-			}
-
-			particles.Emitting = node.Visible && s.Bool(node, "emitting", true);
-			scene.AddComponent(entity, std::move(particles));
-		}
+		s.Create(node);
 	}
 
 	void SceneReplayPresenter::OnUpdate(const NodeState& node, const NodeState& before)
@@ -767,6 +833,13 @@ namespace Engine
 		if (IReplayPresenter* presenter = s.Forward(node.Kind))
 		{
 			presenter->OnUpdate(node, before);
+			return;
+		}
+
+		// Not created yet: it will be with this state.
+		if (const auto queued = s.Queued.find(node.Id); queued != s.Queued.end())
+		{
+			queued->second = node;
 			return;
 		}
 
@@ -801,8 +874,46 @@ namespace Engine
 
 		if (registry.all_of<MeshRenderer>(entity))
 		{
-			MeshRenderer renderer = s.Renderer(node);
+			bool ready = true;
+			MeshRenderer renderer = s.Renderer(node, &ready);
 			const MeshRenderer& current = registry.get<MeshRenderer>(entity);
+
+			if (ready)
+			{
+				s.Late.erase(node.Id);
+			}
+			else
+			{
+				// Drawn parts are never swapped for missing ones: they stay until the new ones
+				// are resident (Update swaps them in) and only the flags follow the node now.
+				s.Late[node.Id] = node;
+
+				if (!current.Parts.empty())
+				{
+					renderer.Parts = current.Parts;
+					++s.Stats.KeptWhileLoading;
+
+					if (Logging::GetDebugLevel() >= 2)
+					{
+						Logging::Write(Logging::Level::Debug,
+							"[SceneReplayPresenter] node " + std::to_string(node.Id) + " keeps its parts: " +
+								(node.Assets != before.Assets ? "new assets still loading"
+															  : "its assets are not ready (re-keyed or released)"));
+					}
+				}
+			}
+
+			if (node.Visible && renderer.Parts.size() < current.Parts.size())
+			{
+				++s.Stats.DroppedParts;
+
+				if (Logging::GetDebugLevel() >= 2)
+				{
+					Logging::Write(Logging::Level::Debug,
+						"[SceneReplayPresenter] node " + std::to_string(node.Id) + " drops from " + std::to_string(current.Parts.size()) +
+							" to " + std::to_string(renderer.Parts.size()) + " parts while visible");
+				}
+			}
 
 			if (renderer.Parts != current.Parts || renderer.Flags != current.Flags)
 			{
@@ -844,6 +955,9 @@ namespace Engine
 		}
 
 		const auto found = s.Entities.find(node.Id);
+		s.Late.erase(node.Id);
+		s.Queued.erase(node.Id);
+		s.ReleaseVariant(node.Id);
 
 		if (found == s.Entities.end())
 		{
@@ -880,6 +994,8 @@ namespace Engine
 			return;
 		}
 
+		// A stored copy plays from the project's store; otherwise the key is the file.
+		const auto stored = s.Desc.Player->GetAssetFile(event.Asset);
 		NodeState props;
 		props.Props = event.Props;
 		PlayParams params;
@@ -891,7 +1007,7 @@ namespace Engine
 			params.Position = ToGlm(event.Position);
 		}
 
-		s.Desc.Audio->Play(record->Key, params);
+		s.Desc.Audio->Play(stored ? stored->string() : record->Key, params);
 	}
 
 	void SceneReplayPresenter::OnCamera(const CameraPose& pose)
@@ -909,6 +1025,21 @@ namespace Engine
 		{
 			s.Camera = State::SavedCamera{ camera.GetPosition(), camera.GetRotation(), camera.GetFieldOfView() };
 		}
+
+		if (s.IsCut(pose))
+		{
+			s.RequestCut();
+			s.ResnapUpdates = s.Late.empty() && s.Queued.empty() ? 0 : 60;
+
+			if (Logging::GetDebugLevel() >= 2)
+			{
+				Logging::Write(Logging::Level::Debug,
+					"[SceneReplayPresenter] camera cut" + (pose.Shot.empty() ? std::string() : " to shot " + pose.Shot) + ", " +
+						std::to_string(s.Late.size()) + " entities late");
+			}
+		}
+
+		s.LastPose = pose;
 
 		camera.SetPosition(ToGlm(pose.Position));
 		camera.SetRotation(ToGlm(pose.Rotation));

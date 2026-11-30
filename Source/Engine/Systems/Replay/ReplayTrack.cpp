@@ -6,32 +6,60 @@
 namespace Swim::Replay
 {
 
+	namespace
+	{
+
+		constexpr float HalfPi = 1.57079632679f;
+
+		// The in curve of a family (0 -> 1, accelerating); out and in_out are built from it.
+		float EaseInCurve(int family, float t, float overshoot)
+		{
+			switch (family)
+			{
+			case 0: // Sine.
+				return 1.0f - std::cos(t * HalfPi);
+			case 1:
+				return t * t;
+			case 2:
+				return t * t * t;
+			case 3:
+				return t * t * t * t;
+			case 4:
+				return t * t * t * t * t;
+			case 5:												// Expo.
+				return (std::exp2(10.0f * t) - 1.0f) / 1023.0f; // Rescaled to start at exactly 0.
+			case 6:												// Circ.
+				return 1.0f - std::sqrt(std::max(0.0f, 1.0f - t * t));
+			default: // Back.
+				return t * t * ((overshoot + 1.0f) * t - overshoot);
+			}
+		}
+
+	} // namespace
+
+	const std::vector<std::string_view>& EaseNames()
+	{
+		static const std::vector<std::string_view> names{ "step", "linear", "smooth", "in", "out", "spline", "bezier", "sine_in",
+			"sine_out", "sine_in_out", "quad_in", "quad_out", "quad_in_out", "cubic_in", "cubic_out", "cubic_in_out", "quart_in",
+			"quart_out", "quart_in_out", "quint_in", "quint_out", "quint_in_out", "expo_in", "expo_out", "expo_in_out", "circ_in",
+			"circ_out", "circ_in_out", "back_in", "back_out", "back_in_out" };
+		return names;
+	}
+
 	const char* ToString(Ease ease)
 	{
-		switch (ease)
-		{
-		case Ease::Step:
-			return "step";
-		case Ease::Smooth:
-			return "smooth";
-		case Ease::In:
-			return "in";
-		case Ease::Out:
-			return "out";
-		case Ease::Spline:
-			return "spline";
-		case Ease::Bezier:
-			return "bezier";
-		default:
-			return "linear";
-		}
+		const auto& names = EaseNames();
+		const std::size_t i = static_cast<std::size_t>(ease);
+		return i < names.size() ? names[i].data() : "linear";
 	}
 
 	bool ParseEase(std::string_view text, Ease& ease)
 	{
-		for (int i = 0; i <= static_cast<int>(Ease::Bezier); ++i)
+		const auto& names = EaseNames();
+
+		for (std::size_t i = 0; i < names.size(); ++i)
 		{
-			if (text == ToString(static_cast<Ease>(i)))
+			if (text == names[i])
 			{
 				ease = static_cast<Ease>(i);
 				return true;
@@ -41,9 +69,33 @@ namespace Swim::Replay
 		return false;
 	}
 
-	float ApplyEase(Ease ease, float t)
+	bool IsBackEase(Ease ease)
+	{
+		return ease == Ease::BackIn || ease == Ease::BackOut || ease == Ease::BackInOut;
+	}
+
+	float ApplyEase(Ease ease, float t, float overshoot)
 	{
 		t = std::clamp(t, 0.0f, 1.0f);
+
+		if (ease >= Ease::SineIn && ease <= Ease::BackInOut)
+		{
+			const int index = static_cast<int>(ease) - static_cast<int>(Ease::SineIn);
+			const int family = index / 3;
+			overshoot = std::isfinite(overshoot) ? std::clamp(overshoot, 0.0f, 10.0f) : DefaultOvershoot;
+
+			switch (index % 3)
+			{
+			case 0:
+				return EaseInCurve(family, t, overshoot);
+			case 1:
+				return 1.0f - EaseInCurve(family, 1.0f - t, overshoot);
+			default:
+				// Back in_out uses the customary 1.525x overshoot on each half.
+				return t < 0.5f ? 0.5f * EaseInCurve(family, 2.0f * t, family == 7 ? overshoot * 1.525f : overshoot)
+								: 1.0f - 0.5f * EaseInCurve(family, 2.0f - 2.0f * t, family == 7 ? overshoot * 1.525f : overshoot);
+			}
+		}
 
 		switch (ease)
 		{

@@ -1,5 +1,6 @@
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
 #include "Engine/Assets/SassetFormat.h"
+#include "Engine/Logging/Log.h"
 #include "Engine/Systems/Renderer/Geometry/GeometryHeap.h"
 #include "Engine/Systems/Renderer/RHI/RhiFormatInfo.h"
 #include "Engine/Systems/Renderer/Residency/MeshGeometryPayload.h"
@@ -550,9 +551,30 @@ namespace Swim::Render
 					desc.RetainCpuAssets ? textures.CreateTexture(*texture, label) : textures.CreateTexture(std::move(*texture), label);
 			}
 		}
-		catch (const std::length_error&)
+		catch (const std::length_error& error)
 		{
-			return false; // Capacity backpressure: retry on a later Update.
+			// Capacity backpressure: retry on a later Update. Never silent: the first time a
+			// pool fills it says which and how full, and the stats count the waits.
+			++totals.CapacityStalls;
+			bool& warned = request.Kind == Kind::Mesh ? warnedGeometryFull : warnedTexturesFull;
+
+			if (!warned)
+			{
+				warned = true;
+				std::uint32_t resident = 0;
+
+				for (const auto& [id, other] : requests)
+				{
+					resident += other.Kind == request.Kind && (other.State == State::Resident || other.State == State::Uploading) ? 1u : 0u;
+				}
+
+				Engine::Logging::Write(Engine::Logging::Level::Warning,
+					std::string("[Render] GPU ") + (request.Kind == Kind::Mesh ? "geometry" : "texture") + " pool is full (" +
+						error.what() + ", " + std::to_string(resident) + " " + (request.Kind == Kind::Mesh ? "meshes" : "textures") +
+						" in it): further uploads of that kind wait until space is released (logged once)");
+			}
+
+			return false;
 		}
 		catch (const std::invalid_argument& error)
 		{
@@ -598,6 +620,8 @@ namespace Swim::Render
 				return a->Urgent != b->Urgent ? a->Urgent : a->Sequence < b->Sequence;
 			});
 		std::uint64_t staged = 0;
+		bool full[2] = { false, false }; // Meshes, textures: a pool that refused one this Update.
+		totals.CapacityWaits = 0;
 
 		for (auto* request : waiting)
 		{
@@ -608,15 +632,26 @@ namespace Swim::Render
 				break;
 			}
 
+			// A full pool keeps FIFO order within its kind and holds back only that kind: a
+			// full geometry heap never stops textures (or the reverse).
+			bool& kindFull = full[request->Kind == Kind::Mesh ? 0 : 1];
+
+			if (kindFull && !request->Urgent)
+			{
+				++totals.CapacityWaits;
+				continue;
+			}
+
 			std::uint64_t bytes = 0;
 
 			if (StageOne(*request, bytes))
 			{
 				staged += std::max<std::uint64_t>(bytes, 1);
 			}
-			else if (request->State == State::WaitingForGpuUpload && !request->Urgent)
+			else if (request->State == State::WaitingForGpuUpload)
 			{
-				break; // Capacity backpressure keeps FIFO order.
+				kindFull = true;
+				++totals.CapacityWaits;
 			}
 		}
 
@@ -681,6 +716,13 @@ namespace Swim::Render
 			if (auto handle = desc.Bindless->TryRegisterTexture(*view))
 			{
 				request.Bindless = *handle;
+			}
+			else if (!warnedBindlessFull)
+			{
+				warnedBindlessFull = true;
+				Engine::Logging::Write(Engine::Logging::Level::Warning,
+					"[Render] The bindless texture table is full: resident textures sample the fallback until elements are released "
+					"(see AssetResidencyStats::BindlessPending; logged once)");
 			}
 		}
 		catch (const std::exception& error)

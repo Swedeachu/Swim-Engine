@@ -1,7 +1,11 @@
 #include "Engine/Systems/Replay/ReplayPlayer.h"
 
+#include "Engine/Systems/Replay/ReplayFx.h"
+
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <optional>
 #include <utility>
 
 namespace Swim::Replay
@@ -50,6 +54,318 @@ namespace Swim::Replay
 				finite(pose.FocusDistance) && finite(pose.Aperture);
 		}
 
+		using NodeWorld = std::function<std::optional<Transform>(NodeId)>;
+
+		struct RigSample
+		{
+			CameraPose Pose;
+			std::optional<Vec3> Target; // The point the rig looks at, when it aims at one.
+			float Roll = 0.0f;
+		};
+
+		// The integral of a track from its first key to time (constant before and after the keys;
+		// midpoint sums per segment, exact for step keys).
+		double TrackIntegral(const Track<float>& track, double time);
+
+		// Handheld sway on a rig's finished (damped) pose; an exact no-op when every amplitude
+		// is zero. turnRate (degrees per second) and travelRate (metres per second) are the
+		// rig's own motion for SwayReact.
+		void ApplySway(const CameraRig& r, double time, float turnRate, float travelRate, CameraPose& pose)
+		{
+			const auto finite = [](float v)
+			{
+				return std::isfinite(v) ? v : 0.0f;
+			};
+			Vec3 rotation = r.SwayRotation.Evaluate(time).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+			float position = std::max(finite(r.SwayPosition.Evaluate(time).value_or(0.0f)), 0.0f);
+			const float react = std::max(finite(r.SwayReact.Evaluate(time).value_or(0.0f)), 0.0f);
+
+			for (float& a : rotation)
+			{
+				a = std::max(finite(a), 0.0f) + react * turnRate / 90.0f;
+			}
+
+			position += react * travelRate * 0.01f;
+
+			if (rotation == Vec3{ 0.0f, 0.0f, 0.0f } && position == 0.0f)
+			{
+				return;
+			}
+
+			// Phase is the integral of the frequency, so keying it never jumps the noise.
+			const double phase = r.SwayFrequency.Empty() ? 0.5 * time : TrackIntegral(r.SwayFrequency, time);
+			const std::uint32_t seed = r.SwaySeed * 6u;
+			constexpr float ToRadians = 3.14159265f / 180.0f;
+			const Quat pitch = Animation::FromAxisAngle({ 1.0f, 0.0f, 0.0f }, rotation[0] * LayeredNoise(phase, seed + 0u, 3) * ToRadians);
+			const Quat yaw = Animation::FromAxisAngle({ 0.0f, 1.0f, 0.0f }, rotation[1] * LayeredNoise(phase, seed + 1u, 3) * ToRadians);
+			const Quat roll = Animation::FromAxisAngle({ 0.0f, 0.0f, -1.0f }, rotation[2] * LayeredNoise(phase, seed + 2u, 3) * ToRadians);
+			const Vec3 offset{ position * LayeredNoise(phase, seed + 3u, 3), position * LayeredNoise(phase, seed + 4u, 3),
+				position * LayeredNoise(phase, seed + 5u, 3) };
+			pose.Position = Animation::Add(pose.Position, Animation::Rotate(pose.Rotation, offset));
+			pose.Rotation =
+				Animation::Normalize(Animation::Multiply(pose.Rotation, Animation::Multiply(yaw, Animation::Multiply(pitch, roll))));
+		}
+
+		double TrackIntegral(const Track<float>& track, double time)
+		{
+			const auto& keys = track.Keys;
+
+			if (keys.empty() || !std::isfinite(time))
+			{
+				return 0.0;
+			}
+
+			if (time <= keys.front().Time)
+			{
+				return double(keys.front().Data) * (time - keys.front().Time);
+			}
+
+			constexpr int Steps = 32;
+			double sum = 0.0;
+
+			for (std::size_t i = 0; i + 1 < keys.size() && keys[i].Time < time; ++i)
+			{
+				const double a = keys[i].Time;
+				const double b = std::min(keys[i + 1].Time, time);
+				const double h = (b - a) / Steps;
+
+				for (int k = 0; k < Steps; ++k)
+				{
+					sum += double(track.Evaluate(a + (k + 0.5) * h).value_or(0.0f)) * h;
+				}
+			}
+
+			if (time > keys.back().Time)
+			{
+				sum += double(keys.back().Data) * (time - keys.back().Time);
+			}
+
+			return sum;
+		}
+
+		// A critically damped spring toward goal over dt with the half-life (0: at the goal).
+		void Spring(Vec3& x, Vec3& v, const Vec3& goal, float halfLife, double dt)
+		{
+			if (!(halfLife > 0.0f))
+			{
+				x = goal;
+				v = { 0.0f, 0.0f, 0.0f };
+				return;
+			}
+
+			const double y = 2.0 * 0.69314718056 / halfLife;
+			const double e = std::exp(-y * dt);
+
+			for (int i = 0; i < 3; ++i)
+			{
+				const double j0 = double(x[i]) - goal[i];
+				const double j1 = double(v[i]) + j0 * y;
+				x[i] = float(e * (j0 + j1 * dt) + goal[i]);
+				v[i] = float(e * (double(v[i]) - j1 * y * dt));
+			}
+		}
+
+		std::optional<Transform> WorldIn(const std::vector<NodeState>& nodes, NodeId id)
+		{
+			const NodeState* node = FindIn(nodes, id);
+
+			if (!node)
+			{
+				return std::nullopt;
+			}
+
+			Transform world = node->Pose;
+			NodeId parent = node->Parent;
+
+			for (int depth = 0; parent != NoNode && depth < 64; ++depth)
+			{
+				const NodeState* p = FindIn(nodes, parent);
+
+				if (!p)
+				{
+					break;
+				}
+
+				world = Compose(p->Pose, world);
+				parent = p->Parent;
+			}
+
+			return world;
+		}
+
+		// A camera rig (or a shot's path) at a timeline time, with node poses from world.
+		RigSample EvaluateRig(const ReplayProject& project, const CameraRig& r, const Shot* shot, const CameraPath* shotPath, double time,
+			float recordedFov, const NodeWorld& world)
+		{
+			RigSample out;
+			CameraPose& pose = out.Pose;
+			const float roll = r.Roll.Evaluate(time).value_or(0.0f);
+			Transform frame;
+
+			if (const auto relative = r.RelativeTo != NoNode ? world(r.RelativeTo) : std::nullopt)
+			{
+				frame = Rigid(*relative);
+
+				if (!r.FollowRotation)
+				{
+					frame.Rotation = Animation::IdentityQuat;
+				}
+			}
+
+			const auto pathOf = [&](const std::string& name) -> const CameraPath*
+			{
+				const auto found = name.empty() ? project.Paths.end() : project.Paths.find(name);
+				return found == project.Paths.end() || found->second.Points.empty() ? nullptr : &found->second;
+			};
+
+			Vec3 local = r.Position.Evaluate(time).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+			Vec3 travel{ 0.0f, 0.0f, -1.0f };
+
+			if (shotPath)
+			{
+				const float progress = shot->ProgressAt(time);
+				local = shotPath->Sample(progress);
+				travel = shotPath->Direction(progress);
+
+				if (shot->ProgressTo < shot->ProgressFrom)
+				{
+					travel = Animation::Scale(travel, -1.0f);
+				}
+			}
+			else if (const CameraPath* path = pathOf(r.Path))
+			{
+				const float progress = r.Progress.Evaluate(time).value_or(0.0f);
+				local = path->Sample(progress);
+				travel = path->Direction(progress);
+			}
+
+			pose.Position = Compose(frame, Transform{ local }).Position;
+			std::optional<Vec3> orbitTarget;
+
+			if (r.IsOrbit())
+			{
+				Vec3 center = r.OrbitCenter.Evaluate(time).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+
+				if (const auto node = r.OrbitNode != NoNode ? world(r.OrbitNode) : std::nullopt)
+				{
+					center = Animation::Add(node->Position, center);
+				}
+
+				const double angle =
+					(r.OrbitAngle.Evaluate(time).value_or(0.0f) + TrackIntegral(r.OrbitSpeed, time)) * 3.14159265358979 / 180.0;
+				const float radius = r.OrbitRadius.Evaluate(time).value_or(4.0f);
+				const float height = r.OrbitHeight.Evaluate(time).value_or(1.5f);
+				pose.Position = Animation::Add(center, Vec3{ float(std::sin(angle)) * radius, height, float(std::cos(angle)) * radius });
+				travel = Animation::Sub(center, pose.Position);
+				orbitTarget = Animation::Add(center, r.LookAtOffset);
+			}
+
+			CameraAim aim = r.Aim;
+
+			if (aim == CameraAim::Auto)
+			{
+				if (r.LookAtNode != NoNode)
+				{
+					aim = CameraAim::Node;
+				}
+				else if (!r.LookAt.Empty())
+				{
+					aim = CameraAim::Point;
+				}
+				else if (!r.LookPath.empty())
+				{
+					aim = CameraAim::Path;
+				}
+				else if (!r.LookDirection.Empty())
+				{
+					aim = CameraAim::Direction;
+				}
+				else
+				{
+					aim = !r.Rotation.Empty() || !shotPath ? CameraAim::Rotation : CameraAim::Direction;
+				}
+			}
+
+			std::optional<Vec3> target;
+			const bool lookAtOrbit = orbitTarget && r.Aim == CameraAim::Auto && aim != CameraAim::Node && aim != CameraAim::Point &&
+				aim != CameraAim::Path && r.LookDirection.Empty();
+
+			switch (lookAtOrbit ? CameraAim::Auto : aim)
+			{
+			case CameraAim::Auto:
+				target = orbitTarget;
+				break;
+			case CameraAim::Node:
+				if (const auto node = r.LookAtNode != NoNode ? world(r.LookAtNode) : std::nullopt)
+				{
+					target = Animation::Add(node->Position, r.LookAtOffset);
+				}
+
+				break;
+			case CameraAim::Point:
+				if (auto point = r.LookAt.Evaluate(time))
+				{
+					target = Compose(frame, Transform{ *point }).Position;
+				}
+
+				break;
+			case CameraAim::Path:
+				if (const CameraPath* look = pathOf(r.LookPath))
+				{
+					target = Compose(frame, Transform{ look->Sample(r.LookProgress.Evaluate(time).value_or(0.0f)) }).Position;
+				}
+
+				break;
+			case CameraAim::Direction:
+			{
+				// A keyed direction, or along the path of travel without one.
+				const Vec3 direction = r.LookDirection.Evaluate(time).value_or(travel);
+				target = Animation::Add(pose.Position, Animation::Rotate(frame.Rotation, direction));
+				break;
+			}
+			default:
+				break;
+			}
+
+			if (target)
+			{
+				pose.Rotation = LookRotation(pose.Position, *target, roll);
+				out.Target = target;
+			}
+			else
+			{
+				const Quat rotation = r.Rotation.Evaluate(time).value_or(Animation::IdentityQuat);
+				pose.Rotation = Animation::Normalize(Animation::Multiply(frame.Rotation, rotation));
+
+				if (roll != 0.0f)
+				{
+					pose.Rotation = Animation::Normalize(
+						Animation::Multiply(pose.Rotation, Animation::FromAxisAngle({ 0.0f, 0.0f, -1.0f }, roll * 3.14159265f / 180.0f)));
+				}
+			}
+
+			pose.Fov = r.Fov.Evaluate(time).value_or(recordedFov);
+			pose.Aperture = r.Aperture.Evaluate(time).value_or(0.0f);
+
+			if (const auto focus = r.FocusNode != NoNode ? world(r.FocusNode) : std::nullopt)
+			{
+				pose.FocusDistance = Animation::Length(Animation::Sub(focus->Position, pose.Position));
+			}
+			else
+			{
+				pose.FocusDistance = r.FocusDistance.Evaluate(time).value_or(0.0f);
+			}
+
+			out.Roll = roll;
+			return out;
+		}
+
+		// Where a sample looks: its target, or ahead along its view direction.
+		Vec3 AimPoint(const RigSample& s)
+		{
+			return s.Target.value_or(Animation::Add(s.Pose.Position, Animation::Rotate(s.Pose.Rotation, Vec3{ 0.0f, 0.0f, -10.0f })));
+		}
+
 	} // namespace
 
 	bool ReplayPlayer::Open(const std::filesystem::path& path, std::string* error)
@@ -74,6 +390,7 @@ namespace Swim::Replay
 		names = {};
 		projectAssets.clear();
 		projectAssetIds.clear();
+		storedRecords.clear();
 		time = 0.0;
 		playing = false;
 		frameA = SIZE_MAX;
@@ -185,6 +502,7 @@ namespace Swim::Replay
 
 	const ReplayView& ReplayPlayer::Refresh()
 	{
+		rigHistory = {}; // The project may have changed.
 		Evaluate(RecordingTimeAt(time), false);
 		return view;
 	}
@@ -461,135 +779,70 @@ namespace Swim::Replay
 		{
 			static const CameraRig none;
 			const CameraRig& r = rig != project.Cameras.end() ? rig->second : none;
-			const float roll = r.Roll.Evaluate(time).value_or(0.0f);
-			Transform frame;
-
-			if (r.RelativeTo != NoNode && FindNode(r.RelativeTo))
+			const NodeWorld current = [this](NodeId id) -> std::optional<Transform>
 			{
-				frame = Rigid(WorldPose(r.RelativeTo));
-
-				if (!r.FollowRotation)
-				{
-					frame.Rotation = Animation::IdentityQuat;
-				}
-			}
-
-			const auto pathOf = [&](const std::string& name) -> const CameraPath*
-			{
-				const auto found = name.empty() ? project.Paths.end() : project.Paths.find(name);
-				return found == project.Paths.end() || found->second.Points.empty() ? nullptr : &found->second;
+				return FindNode(id) ? std::optional<Transform>(WorldPose(id)) : std::nullopt;
 			};
+			RigSample sample = EvaluateRig(project, r, shot, shotPath, time, recordedFov, current);
+			pose = sample.Pose;
 
-			Vec3 local = r.Position.Evaluate(time).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
-			Vec3 travel{ 0.0f, 0.0f, -1.0f };
-
-			if (shotPath)
+			if (rig != project.Cameras.end() && r.IsSmoothed())
 			{
-				const float progress = shot->ProgressAt(time);
-				local = shotPath->Sample(progress);
-				travel = shotPath->Direction(progress);
+				Vec3 position = pose.Position;
+				Vec3 aim = AimPoint(sample);
+				SmoothRig(r, shot, shotPath, recordedFov, position, aim);
+				pose.Position = position;
 
-				if (shot->ProgressTo < shot->ProgressFrom)
+				if (r.RotationHalfLife > 0.0f || sample.Target)
 				{
-					travel = Animation::Scale(travel, -1.0f);
-				}
-			}
-			else if (const CameraPath* path = pathOf(r.Path))
-			{
-				const float progress = r.Progress.Evaluate(time).value_or(0.0f);
-				local = path->Sample(progress);
-				travel = path->Direction(progress);
-			}
-
-			pose.Position = Compose(frame, Transform{ local }).Position;
-			CameraAim aim = r.Aim;
-
-			if (aim == CameraAim::Auto)
-			{
-				if (r.LookAtNode != NoNode)
-				{
-					aim = CameraAim::Node;
-				}
-				else if (!r.LookAt.Empty())
-				{
-					aim = CameraAim::Point;
-				}
-				else if (!r.LookPath.empty())
-				{
-					aim = CameraAim::Path;
-				}
-				else if (!r.LookDirection.Empty())
-				{
-					aim = CameraAim::Direction;
-				}
-				else
-				{
-					aim = !r.Rotation.Empty() || !shotPath ? CameraAim::Rotation : CameraAim::Direction;
+					pose.Rotation = LookRotation(position, aim, sample.Roll);
 				}
 			}
 
-			std::optional<Vec3> target;
-
-			switch (aim)
+			// Handheld sway after the damping (it never feeds the springs).
+			if (rig != project.Cameras.end() && r.HasSway())
 			{
-			case CameraAim::Node:
-				if (r.LookAtNode != NoNode && FindNode(r.LookAtNode))
+				float turnRate = 0.0f;
+				float travelRate = 0.0f;
+
+				if (!r.SwayReact.Empty())
 				{
-					target = Animation::Add(WorldPose(r.LookAtNode).Position, r.LookAtOffset);
+					// The rig's own motion over the last 1/30 s, from the recording (no springs).
+					constexpr double Step = 1.0 / 30.0;
+					std::vector<NodeState> state;
+					std::vector<NodeState> next;
+					float alpha = 0.0f;
+					bool haveNext = false;
+
+					if (reader.GetFrameCount() > 0)
+					{
+						const double recordingTime = RecordingTimeAt(time - Step);
+						const std::size_t frame = reader.FindFrame(recordingTime);
+
+						if (reader.ReadState(frame, state) && frame + 1 < reader.GetFrameCount())
+						{
+							next = state;
+							haveNext = reader.ApplyFrame(frame + 1, next);
+							const double a = reader.GetFrameTime(frame);
+							const double b = reader.GetFrameTime(frame + 1);
+							alpha = haveNext && b > a ? static_cast<float>(std::clamp((recordingTime - a) / (b - a), 0.0, 1.0)) : 0.0f;
+						}
+					}
+
+					// Blended between the frames around that time, like the view.
+					const NodeWorld earlier = [&](NodeId id)
+					{
+						const auto a = WorldIn(state, id);
+						const auto b = a && haveNext && alpha > 0.0f ? WorldIn(next, id) : std::nullopt;
+						return b ? std::optional<Transform>(Blend(*a, *b, alpha)) : a;
+					};
+					const CameraPose before = EvaluateRig(project, r, shot, shotPath, time - Step, recordedFov, earlier).Pose;
+					const float dot = std::min(1.0f, std::abs(Animation::Dot(before.Rotation, sample.Pose.Rotation)));
+					turnRate = static_cast<float>(2.0 * std::acos(dot) * 180.0 / 3.14159265358979 / Step);
+					travelRate = static_cast<float>(Animation::Length(Animation::Sub(sample.Pose.Position, before.Position)) / Step);
 				}
 
-				break;
-			case CameraAim::Point:
-				if (auto point = r.LookAt.Evaluate(time))
-				{
-					target = Compose(frame, Transform{ *point }).Position;
-				}
-
-				break;
-			case CameraAim::Path:
-				if (const CameraPath* look = pathOf(r.LookPath))
-				{
-					target = Compose(frame, Transform{ look->Sample(r.LookProgress.Evaluate(time).value_or(0.0f)) }).Position;
-				}
-
-				break;
-			case CameraAim::Direction:
-			{
-				// A keyed direction, or along the path of travel without one.
-				const Vec3 direction = r.LookDirection.Evaluate(time).value_or(travel);
-				target = Animation::Add(pose.Position, Animation::Rotate(frame.Rotation, direction));
-				break;
-			}
-			default:
-				break;
-			}
-
-			if (target)
-			{
-				pose.Rotation = LookRotation(pose.Position, *target, roll);
-			}
-			else
-			{
-				const Quat rotation = r.Rotation.Evaluate(time).value_or(Animation::IdentityQuat);
-				pose.Rotation = Animation::Normalize(Animation::Multiply(frame.Rotation, rotation));
-
-				if (roll != 0.0f)
-				{
-					pose.Rotation = Animation::Normalize(
-						Animation::Multiply(pose.Rotation, Animation::FromAxisAngle({ 0.0f, 0.0f, -1.0f }, roll * 3.14159265f / 180.0f)));
-				}
-			}
-
-			pose.Fov = r.Fov.Evaluate(time).value_or(recordedFov);
-			pose.Aperture = r.Aperture.Evaluate(time).value_or(0.0f);
-
-			if (r.FocusNode != NoNode && FindNode(r.FocusNode))
-			{
-				pose.FocusDistance = Animation::Length(Animation::Sub(WorldPose(r.FocusNode).Position, pose.Position));
-			}
-			else
-			{
-				pose.FocusDistance = r.FocusDistance.Evaluate(time).value_or(0.0f);
+				ApplySway(r, time, turnRate, travelRate, pose);
 			}
 
 			pose.Camera = r.Name;
@@ -636,6 +889,107 @@ namespace Swim::Replay
 		}
 
 		view.Camera = pose;
+	}
+
+	void ReplayPlayer::SmoothRig(
+		const CameraRig& r, const Shot* shot, const CameraPath* shotPath, float recordedFov, Vec3& position, Vec3& aim)
+	{
+		constexpr double Step = 1.0 / 60.0;
+		// After six half-lives what came before is under 1% of the result.
+		const double window = std::min(6.0 * double(std::max(r.PositionHalfLife, r.RotationHalfLife)), 3.0);
+		const auto first = static_cast<std::int64_t>(std::floor(std::max(time - window, 0.0) / Step));
+		const auto last = static_cast<std::int64_t>(std::floor(time / Step));
+		RigHistory& h = rigHistory;
+
+		if (h.Rig != r.Name)
+		{
+			h.Samples.clear();
+			h.Rig = r.Name;
+		}
+
+		h.Samples.erase(h.Samples.begin(), h.Samples.lower_bound(first - 600));
+		h.Samples.erase(h.Samples.upper_bound(last + 600), h.Samples.end());
+		float alpha = 0.0f;
+		const NodeWorld recorded = [&](NodeId id)
+		{
+			// Blended between the frames around the time, like the view.
+			const auto a = WorldIn(h.State, id);
+			const auto b = a && h.HaveNext && alpha > 0.0f ? WorldIn(h.Next, id) : std::nullopt;
+			return b ? std::optional<Transform>(Blend(*a, *b, alpha)) : a;
+		};
+		const auto at = [&](std::int64_t k) -> const std::pair<Vec3, Vec3>&
+		{
+			if (const auto found = h.Samples.find(k); found != h.Samples.end())
+			{
+				return found->second;
+			}
+
+			const double t = double(k) * Step;
+
+			if (reader.GetFrameCount() > 0)
+			{
+				const double recordingTime = RecordingTimeAt(t);
+				const std::size_t frame = reader.FindFrame(recordingTime);
+
+				if (frame != h.Frame)
+				{
+					if (h.HaveNext && frame == h.Frame + 1)
+					{
+						h.State.swap(h.Next); // Playing forward: the next frame is decoded already.
+						h.Frame = frame;
+					}
+					else
+					{
+						h.Frame = reader.ReadState(frame, h.State) ? frame : SIZE_MAX;
+					}
+
+					h.HaveNext = false;
+
+					if (h.Frame != SIZE_MAX && frame + 1 < reader.GetFrameCount())
+					{
+						h.Next = h.State;
+						h.HaveNext = reader.ApplyFrame(frame + 1, h.Next);
+					}
+				}
+
+				alpha = 0.0f;
+
+				if (h.HaveNext)
+				{
+					const double a = reader.GetFrameTime(frame);
+					const double b = reader.GetFrameTime(frame + 1);
+					alpha = b > a ? static_cast<float>(std::clamp((recordingTime - a) / (b - a), 0.0, 1.0)) : 0.0f;
+				}
+			}
+
+			const bool inShot = shot && t >= shot->Start && t < shot->End;
+			const RigSample s = EvaluateRig(project, r, inShot ? shot : nullptr, inShot ? shotPath : nullptr, t, recordedFov, recorded);
+			return h.Samples.emplace(k, std::pair{ s.Pose.Position, AimPoint(s) }).first->second;
+		};
+
+		const auto& start = at(first);
+		Vec3 p = start.first;
+		Vec3 a = start.second;
+		Vec3 pv{ 0.0f, 0.0f, 0.0f };
+		Vec3 av{ 0.0f, 0.0f, 0.0f };
+
+		for (std::int64_t k = first + 1; k <= last; ++k)
+		{
+			const auto& goal = at(k);
+			Spring(p, pv, goal.first, r.PositionHalfLife, Step);
+			Spring(a, av, goal.second, r.RotationHalfLife, Step);
+		}
+
+		const double rest = time - double(last) * Step;
+
+		if (rest > 0.0 || last < first + 1)
+		{
+			Spring(p, pv, position, r.PositionHalfLife, std::max(rest, 0.0));
+			Spring(a, av, aim, r.RotationHalfLife, std::max(rest, 0.0));
+		}
+
+		position = p;
+		aim = a;
 	}
 
 	void ReplayPlayer::Present(IReplayPresenter& presenter)
@@ -691,19 +1045,80 @@ namespace Swim::Replay
 	const AssetRecord* ReplayPlayer::GetAsset(AssetId id) const
 	{
 		const std::size_t recorded = reader.GetAssetCount();
+		const std::size_t index = static_cast<std::size_t>(id) - recorded;
+		const AssetRecord* record = id < recorded								  ? reader.GetAsset(id)
+			: id != NoAsset && index < projectAssets.size() ? &projectAssets[index]
+															: nullptr;
 
-		if (id < recorded)
+		if (!record || record->HasData || !assetStore)
 		{
-			return reader.GetAsset(id);
+			return record;
 		}
 
-		const std::size_t index = static_cast<std::size_t>(id) - recorded;
-		return id != NoAsset && index < projectAssets.size() ? &projectAssets[index] : nullptr;
+		if (const auto found = storedRecords.find(id); found != storedRecords.end())
+		{
+			return &found->second;
+		}
+
+		const ReplayAssetStore::Entry* entry = assetStore->Resolve(*record);
+
+		if (!entry)
+		{
+			return record;
+		}
+
+		AssetRecord stored = *record;
+		stored.Hash = entry->Hash;
+		stored.HasData = true;
+		return &storedRecords.emplace(id, std::move(stored)).first->second;
 	}
 
 	std::vector<std::uint8_t> ReplayPlayer::LoadAssetData(AssetId id)
 	{
+		if (assetStore)
+		{
+			if (const AssetRecord* record = GetAsset(id))
+			{
+				if (const ReplayAssetStore::Entry* entry = assetStore->Resolve(*record))
+				{
+					if (auto bytes = assetStore->Load(entry->Hash))
+					{
+						return std::move(*bytes);
+					}
+				}
+			}
+		}
+
 		return id < reader.GetAssetCount() ? reader.LoadAssetData(id) : std::vector<std::uint8_t>{};
+	}
+
+	void ReplayPlayer::SetAssetStore(std::shared_ptr<const ReplayAssetStore> store)
+	{
+		assetStore = std::move(store);
+		storedRecords.clear();
+	}
+
+	std::optional<std::filesystem::path> ReplayPlayer::GetAssetFile(AssetId id) const
+	{
+		const AssetRecord* record = assetStore ? GetAsset(id) : nullptr;
+		const ReplayAssetStore::Entry* entry = record ? assetStore->Resolve(*record) : nullptr;
+		return entry ? std::optional(assetStore->PathOf(*entry)) : std::nullopt;
+	}
+
+	std::vector<AssetRecord> ReplayPlayer::GetKeyOnlyAssets() const
+	{
+		std::vector<AssetRecord> keyOnly;
+		const auto count = static_cast<AssetId>(reader.GetAssetCount() + projectAssets.size());
+
+		for (AssetId id = 0; id < count; ++id)
+		{
+			if (const AssetRecord* record = GetAsset(id); record && !record->HasData && !record->Key.empty())
+			{
+				keyOnly.push_back(*record);
+			}
+		}
+
+		return keyOnly;
 	}
 
 	AssetId ReplayPlayer::ProjectAsset(const AssetRef& ref)

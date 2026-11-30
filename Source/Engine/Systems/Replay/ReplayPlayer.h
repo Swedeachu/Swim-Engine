@@ -1,10 +1,13 @@
 #pragma once
 
+#include "Engine/Systems/Replay/ReplayAssetStore.h"
 #include "Engine/Systems/Replay/ReplayFile.h"
 #include "Engine/Systems/Replay/ReplayProject.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 
@@ -120,10 +123,26 @@ namespace Swim::Replay
 		// Forgets what was presented (the next Present re-adds everything).
 		void ResetPresented() { presented.clear(); }
 
-		// Asset records by id: the recording's, then the project's (swaps, added nodes).
+		// Asset records by id: the recording's, then the project's (swaps, added nodes). With an
+		// asset store, a key-only record the store holds bytes for reads as cached (HasData, the
+		// stored hash), so presenters draw it from the bytes.
 		const AssetRecord* GetAsset(AssetId id) const;
 
+		// An asset's bytes: from the asset store first, then the recording.
 		std::vector<std::uint8_t> LoadAssetData(AssetId id);
+
+		// Resolves assets from a project's store before the recording (and before any host
+		// source). Null: the recording only.
+		void SetAssetStore(std::shared_ptr<const ReplayAssetStore> store);
+
+		const std::shared_ptr<const ReplayAssetStore>& GetAssetStore() const { return assetStore; }
+
+		// The store file holding an asset's bytes (for players that open files, such as audio).
+		std::optional<std::filesystem::path> GetAssetFile(AssetId id) const;
+
+		// Key-only assets nothing here can draw from bytes (the recording has none and the store
+		// lacks them): the host may offer a one-time repair (ReplayAssetStore::Repair).
+		std::vector<AssetRecord> GetKeyOnlyAssets() const;
 
 		// The id for a project asset reference (created on first use).
 		AssetId ProjectAsset(const AssetRef& ref);
@@ -146,6 +165,10 @@ namespace Swim::Replay
 
 		void EvaluateCamera();
 
+		// A smoothed rig's position and look point at timeline time from the spring run over the
+		// recent history (CameraRig::PositionHalfLife / RotationHalfLife).
+		void SmoothRig(const CameraRig& rig, const Shot* shot, const CameraPath* shotPath, float recordedFov, Vec3& position, Vec3& aim);
+
 		double RecordingTimeAt(double timelineTime) const;
 
 		double TimelineTimeAt(double recordingTime) const;
@@ -155,6 +178,8 @@ namespace Swim::Replay
 		NameTable names;
 		std::vector<AssetRecord> projectAssets;
 		std::map<AssetRef, AssetId> projectAssetIds;
+		std::shared_ptr<const ReplayAssetStore> assetStore;
+		mutable std::map<AssetId, AssetRecord> storedRecords; // Key-only records the store resolves.
 
 		double time = 0.0;
 		std::uint64_t discontinuities = 0;
@@ -172,6 +197,20 @@ namespace Swim::Replay
 
 		ReplayView view;
 		std::unordered_map<NodeId, NodeState> presented;
+
+		// The unsmoothed position and look point of the smoothed rig on a 1/60 s grid (cleared
+		// by Refresh), and the recording state it was read from.
+		struct RigHistory
+		{
+			std::string Rig;
+			std::map<std::int64_t, std::pair<Vec3, Vec3>> Samples;
+			std::size_t Frame = SIZE_MAX;
+			std::vector<NodeState> State;
+			std::vector<NodeState> Next; // Frame + 1 when HaveNext.
+			bool HaveNext = false;
+		};
+
+		RigHistory rigHistory;
 	};
 
 } // namespace Swim::Replay

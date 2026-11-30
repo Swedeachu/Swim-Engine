@@ -649,8 +649,19 @@ namespace Swim::Replay
 		{
 			if (args.Contains("transition") && !ParseTransitionKind(args["transition"].AsString(), t.Kind))
 			{
-				throw ToolError("transition must be cut, crossfade or fade");
+				throw ToolError("transition must be cut, crossfade, fade (dip), whip_pan, zoom_blur or flash");
 			}
+
+			const float strength = args["strength"].AsFloat(t.Strength);
+			const float angle = args["angle"].AsFloat(t.Angle);
+
+			if (!std::isfinite(strength) || strength < 0.0f || !std::isfinite(angle))
+			{
+				throw ToolError("strength must be zero or more and angle finite");
+			}
+
+			t.Strength = strength;
+			t.Angle = angle;
 
 			const double duration = args["duration"].AsNumber(t.Duration);
 
@@ -676,6 +687,10 @@ namespace Swim::Replay
 			r["weight"] = view.Weight;
 			r["fadeAmount"] = view.FadeAmount;
 			r["fadeColor"] = ToJson(view.FadeColor);
+			r["next"] = view.NextIndex;
+			r["switches"] = view.Switches;
+			r["canUndo"] = s.GetSequence().CanUndo();
+			r["canRedo"] = s.GetSequence().CanRedo();
 			return r;
 		}
 
@@ -692,7 +707,8 @@ namespace Swim::Replay
 				return f.is_relative() && !c->Desc.Root.empty() ? c->Desc.Root / f : f;
 			};
 
-			const Json transitionSchema = Schema::Enum({ "cut", "crossfade", "fade" }, "Transition from the previous item.");
+			const Json transitionSchema =
+				Schema::Enum({ "cut", "crossfade", "fade", "dip", "whip_pan", "zoom_blur", "flash" }, "Transition from the previous item.");
 
 			add("sequence.add",
 				"Adds a recording to the multi-replay sequence (at index, default the end), played from in to out of its timeline "
@@ -704,7 +720,9 @@ namespace Swim::Replay
 						{ "out", Schema::Number("Item timeline end (default: its end).") },
 						{ "index", Schema::Integer("Insert position (default: the end).") }, { "transition", transitionSchema },
 						{ "duration", Schema::Number("Transition seconds.") },
-						{ "color", Schema::Vector(3, "Fade colour (linear RGB, default black).") } },
+						{ "color", Schema::Vector(3, "Fade colour (linear RGB, default black).") },
+						{ "strength", Schema::Number("Effect transitions: whip_pan pixels at 1080p, zoom_blur and flash 0..1.") },
+						{ "angle", Schema::Number("whip_pan streak direction in degrees (0 = horizontal).") } },
 					{ "recording" }),
 				[c](const Json& args)
 				{
@@ -728,6 +746,7 @@ namespace Swim::Replay
 					}
 
 					item.Enter = ReadTransition(args, {});
+					s.GetSequence().Checkpoint();
 					auto& items = s.GetSequence().Items;
 					const auto index = static_cast<std::size_t>(std::clamp<std::int64_t>(
 						args["index"].AsInt(static_cast<std::int64_t>(items.size())), 0, static_cast<std::int64_t>(items.size())));
@@ -752,6 +771,7 @@ namespace Swim::Replay
 				{
 					SequencePlayer& s = *c->Sequence;
 					const std::size_t index = RequireItem(s, args);
+					s.GetSequence().Checkpoint();
 					auto& items = s.GetSequence().Items;
 					items.erase(items.begin() + static_cast<std::ptrdiff_t>(index));
 					s.Changed();
@@ -766,6 +786,7 @@ namespace Swim::Replay
 				{
 					SequencePlayer& s = *c->Sequence;
 					const std::size_t from = RequireItem(s, args, "from");
+					s.GetSequence().Checkpoint();
 					auto& items = s.GetSequence().Items;
 					const auto to = static_cast<std::size_t>(
 						std::clamp<std::int64_t>(args["to"].AsInt(0), 0, static_cast<std::int64_t>(items.size()) - 1));
@@ -778,16 +799,23 @@ namespace Swim::Replay
 				});
 
 			add("sequence.set_transition",
-				"Sets how an item is entered from the previous one: cut, crossfade (overlap) or fade (through color).",
+				"Sets how an item is entered from the previous one: cut, crossfade (overlap), fade or dip (through color), or an "
+				"effect transition centred on the cut (whip_pan motion blur, zoom_blur, flash). Effect transitions last at most a "
+				"beat or two: duration is split half before, half after the cut.",
 				Schema::Object({ { "index", Schema::Integer("Item index.") }, { "name", Schema::String("Item name.") },
 					{ "transition", transitionSchema }, { "duration", Schema::Number("Seconds.") },
-					{ "color", Schema::Vector(3, "Fade colour (linear RGB).") }, { "in", Schema::Number("New item timeline start.") },
-					{ "out", Schema::Number("New item timeline end.") } }),
+					{ "color", Schema::Vector(3, "Fade or flash colour (linear RGB).") },
+					{ "strength", Schema::Number("Effect transitions: whip_pan pixels at 1080p, zoom_blur and flash 0..1 (0: default).") },
+					{ "angle", Schema::Number("whip_pan streak direction in degrees.") },
+					{ "in", Schema::Number("New item timeline start.") }, { "out", Schema::Number("New item timeline end.") } }),
 				[c](const Json& args)
 				{
 					SequencePlayer& s = *c->Sequence;
-					SequenceItem& item = s.GetSequence().Items[RequireItem(s, args)];
-					item.Enter = ReadTransition(args, item.Enter);
+					const std::size_t index = RequireItem(s, args);
+					const Transition enter = ReadTransition(args, s.GetSequence().Items[index].Enter);
+					s.GetSequence().Checkpoint();
+					SequenceItem& item = s.GetSequence().Items[index];
+					item.Enter = enter;
 					item.In = std::max(args["in"].AsNumber(item.In), 0.0);
 					item.Out = args["out"].AsNumber(item.Out);
 					s.Changed();
@@ -805,7 +833,9 @@ namespace Swim::Replay
 
 					for (std::size_t i = 0; i < items.size(); ++i)
 					{
-						Json j = ReplaySequence{ { items[i] } }.ToJson()["items"][std::size_t{ 0 }];
+						ReplaySequence one;
+						one.Items.push_back(items[i]);
+						Json j = one.ToJson()["items"][std::size_t{ 0 }];
 						j["index"] = static_cast<std::uint64_t>(i);
 
 						if (i < spans.size())
@@ -896,7 +926,8 @@ namespace Swim::Replay
 						throw ToolError("cannot load sequence: " + error);
 					}
 
-					c->Sequence->GetSequence() = std::move(loaded);
+					c->Sequence->GetSequence().Checkpoint();
+					c->Sequence->GetSequence().CopyContent(loaded);
 					c->Sequence->Changed();
 					c->Sequence->Seek(0.0);
 					return SequenceStatus(*c->Sequence);
@@ -922,6 +953,7 @@ namespace Swim::Replay
 				sequence->Sequence = desc.Sequence;
 				sequence->Desc = desc;
 				RegisterSequenceTools(server, sequence, desc.Prefix);
+				RegisterSequenceEditTools(server, *desc.Sequence, desc);
 			}
 		}
 

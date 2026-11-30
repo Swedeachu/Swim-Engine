@@ -6,9 +6,14 @@
 #include "Engine/Systems/Tooling/ImageEncoding.h"
 #include "Tests/Framework/Test.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <thread>
 
 using namespace Swim::Replay;
 using Swim::Tooling::Image;
@@ -488,6 +493,521 @@ SWIM_TEST("Replay.Sequence", "PlayerAndToolsPlayRecordingsBackToBack")
 	SWIM_CHECK_NEAR(r["fadeAmount"].AsNumber(), 0.5, 1e-6);
 }
 
+SWIM_TEST("Replay.Sequence", "AudioClipsEffectTracksAndEffectTransitions")
+{
+	ReplaySequence sequence;
+	sequence.Items = { { "a", "a.swrp" }, { "b", "b.swrp", "", 0.0, -1.0, { TransitionKind::WhipPan, 1.0, {}, 0.0f, 30.0f } },
+		{ "c", "c.swrp", "", 0.0, -1.0, { TransitionKind::Flash, 0.5 } } };
+	const auto spans = sequence.Layout(std::vector<double>{ 10.0, 10.0, 10.0 });
+	SWIM_REQUIRE(spans.size() == 3);
+	SWIM_CHECK_NEAR(spans[1].Start, 10.0, 1e-9); // Effect transitions do not overlap the items.
+
+	// Centred on the cut: a whip peaks on it, a flash rises into it and decays after.
+	EffectState e = TransitionEffects(sequence.Items, spans, 10.0);
+	SWIM_CHECK_NEAR(e.MotionBlur, 160.0f, 1e-3f);
+	SWIM_CHECK_NEAR(e.MotionBlurAngle, 30.0f, 1e-6f);
+	SWIM_CHECK_NEAR(TransitionEffects(sequence.Items, spans, 10.25).MotionBlur, 80.0f, 1e-3f);
+	SWIM_CHECK(TransitionEffects(sequence.Items, spans, 10.5).MotionBlur == 0.0f);
+	e = TransitionEffects(sequence.Items, spans, 20.0);
+	SWIM_CHECK_NEAR(e.Flash, 1.0f, 1e-6f);
+	SWIM_CHECK(Near(e.FlashColor, { 1.0f, 1.0f, 1.0f })); // Black means the default white.
+	SWIM_CHECK_NEAR(TransitionEffects(sequence.Items, spans, 20.125).Flash, 0.25f, 1e-5f);
+	SWIM_CHECK(TransitionEffects(sequence.Items, spans, 5.0) == EffectState{});
+
+	// Clips: placement on the timeline, gain and smooth fades.
+	AudioClip clip{ "song", "song.wav", 2.0, 44.234, 10.0, 0.5f, 1.0, 2.0 };
+	SWIM_CHECK(clip.GainAt(1.9, 0.0) == 0.0f);
+	SWIM_CHECK_NEAR(clip.GainAt(2.5, 0.0), 0.25f, 1e-6f);
+	SWIM_CHECK_NEAR(clip.GainAt(5.0, 0.0), 0.5f, 1e-6f);
+	SWIM_CHECK_NEAR(clip.GainAt(11.0, 0.0), 0.25f, 1e-6f);
+	SWIM_CHECK(clip.GainAt(12.0, 0.0) == 0.0f);
+	SWIM_CHECK_NEAR(clip.FileTime(3.0), 45.234, 1e-9);
+	clip.Length = -1.0;
+	SWIM_CHECK_NEAR(clip.End(100.0), 2.0 + 100.0 - 44.234, 1e-9);
+	SWIM_CHECK(clip.End(0.0) > 1.0e29); // Unknown file length: open ended.
+
+	// Effect tracks evaluate with clamps and defaults.
+	sequence.Effects.Floats["blur"].Set(0.0, 0.0f);
+	sequence.Effects.Floats["blur"].Set(1.0, 2.0f);
+	sequence.Effects.Colors["fade_color"].Set(0.0, { 1.0f, 0.0f, 0.0f });
+	e = sequence.Effects.Evaluate(0.25);
+	SWIM_CHECK_NEAR(e.Blur, 0.5f, 1e-6f);
+	SWIM_CHECK_NEAR(sequence.Effects.Evaluate(0.9).Blur, 1.0f, 1e-6f);
+	SWIM_CHECK(Near(e.FadeColor, { 1.0f, 0.0f, 0.0f }) && e.LetterboxAspect == 2.39f);
+	const EffectState sum = CombineEffects(e, TransitionEffects(sequence.Items, spans, 10.0));
+	SWIM_CHECK(sum.MotionBlur == 160.0f && sum.Blur == e.Blur);
+
+	// JSON keeps all of it; undo restores it.
+	sequence.Audio = { clip };
+	const ReplaySequence copy = ReplaySequence::FromJson(Json::Parse(sequence.ToJson().Dump()));
+	SWIM_REQUIRE(copy.Audio.size() == 1);
+	SWIM_CHECK(copy.Audio[0].Path == "song.wav" && copy.Audio[0].Length == -1.0);
+	SWIM_CHECK_NEAR(copy.Audio[0].FileOffset, 44.234, 1e-9);
+	SWIM_CHECK_NEAR(copy.Audio[0].FadeOut, 2.0, 1e-9);
+	SWIM_CHECK(copy.Items[1].Enter.Kind == TransitionKind::WhipPan && copy.Items[1].Enter.Angle == 30.0f);
+	SWIM_CHECK(copy.Effects.Evaluate(0.25) == e);
+	SWIM_CHECK_THROWS(ReplaySequence::FromJson(Json::Parse(R"({"items":[],"effects":{"nope":[]}})")), std::runtime_error);
+
+	sequence.Checkpoint();
+	sequence.Audio.clear();
+	sequence.Effects = {};
+	SWIM_CHECK(sequence.Undo() && sequence.Audio.size() == 1 && sequence.Effects.Floats.count("blur") == 1);
+	SWIM_CHECK(sequence.Redo() && sequence.Audio.empty());
+	SWIM_CHECK(!sequence.Redo() && sequence.CanUndo());
+}
+
+SWIM_TEST("Replay.Sequence", "AudioEffectUndoAndFocusTools")
+{
+	TempFile dir("swim-replay-sequence-edit");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "one.swrp", 4.0, 1.0f);
+	RecordMover(dir.Path / "two.swrp", 4.0, -1.0f);
+
+	ReplayPlayer main;
+	SequencePlayer sequence;
+	sequence.SetRoot(dir.Path);
+	Swim::Tooling::ToolServer server;
+	ReplayToolsDesc desc;
+	desc.Root = dir.Path;
+	desc.Sequence = &sequence;
+	RegisterReplayTools(server, main, desc);
+
+	Json args = Json::MakeObject();
+	args["recording"] = "one.swrp";
+	server.Call("sequence.add", args);
+	args["recording"] = "two.swrp";
+	args["transition"] = "whip_pan";
+	args["duration"] = 0.5;
+	args["angle"] = 90.0;
+	server.Call("sequence.add", args);
+	SWIM_CHECK_NEAR(sequence.GetLength(), 8.0, 1e-6);
+
+	// Audio clips: placement, gain in decibels, the name from the file.
+	args = Json::MakeObject();
+	args["path"] = "song.wav";
+	args["fileOffset"] = 44.234;
+	args["gainDb"] = -6.0;
+	Json r = server.Call("audio.add", args);
+	SWIM_CHECK(r["name"].AsString() == "song");
+	SWIM_REQUIRE(sequence.GetSequence().Audio.size() == 1);
+	SWIM_CHECK_NEAR(sequence.GetSequence().Audio[0].Gain, 0.501f, 1e-3f);
+	args = Json::MakeObject();
+	args["name"] = "song";
+	args["fadeIn"] = 0.5;
+	server.Call("audio.set", args);
+	SWIM_CHECK_NEAR(sequence.GetSequence().Audio[0].FadeIn, 0.5, 1e-9);
+	SWIM_CHECK(server.Call("audio.list")["clips"].Size() == 1);
+
+	// Effect keys and presets; samples include the transitions.
+	args = Json::MakeObject();
+	args["channel"] = "vignette";
+	args["time"] = 1.0;
+	args["value"] = 0.5;
+	server.Call("effect.key", args);
+	args = Json::MakeObject();
+	args["preset"] = "flash";
+	args["time"] = 2.0;
+	server.Call("effect.preset", args);
+	args = Json::MakeObject();
+	args["time"] = 4.0;
+	r = server.Call("effect.sample", args)["samples"][std::size_t{ 0 }];
+	SWIM_CHECK_NEAR(r["motion_blur"].AsNumber(), 160.0, 1e-3);
+	SWIM_CHECK_NEAR(r["motion_angle"].AsNumber(), 90.0, 1e-6);
+	SWIM_CHECK_NEAR(r["vignette"].AsNumber(), 0.5, 1e-6);
+	args["time"] = 2.0;
+	SWIM_CHECK_NEAR(server.Call("effect.sample", args)["samples"][std::size_t{ 0 }]["flash"].AsNumber(), 1.0, 1e-6);
+
+	// A failed change leaves no history; every change is one undo step.
+	args = Json::MakeObject();
+	args["channel"] = "fade_color";
+	args["value"] = 1.0;
+	SWIM_CHECK_THROWS(server.Call("effect.key", args), std::exception);
+	SWIM_CHECK(server.Call("effect.list")["channels"].Contains("flash"));
+	SWIM_CHECK(server.Call("sequence.undo")["undone"].AsBool());
+	SWIM_CHECK(!server.Call("effect.list")["channels"].Contains("flash"));
+	SWIM_CHECK(server.Call("effect.list")["channels"].Contains("vignette"));
+	server.Call("sequence.redo");
+	SWIM_CHECK(server.Call("effect.list")["channels"].Contains("flash"));
+	args = Json::MakeObject();
+	args["from"] = 1.5;
+	args["to"] = 3.0;
+	SWIM_CHECK(server.Call("effect.clear", args)["removed"].AsInt() >= 3);
+	SWIM_CHECK(!server.Call("effect.list")["channels"].Contains("flash"));
+
+	// Near a cut the next item is opened and parked at its in point.
+	args = Json::MakeObject();
+	args["time"] = 3.0;
+	server.Call("sequence.seek", args);
+	SWIM_CHECK(sequence.GetView().NextIndex == 1 && sequence.GetView().Next != nullptr);
+	const auto jumps = sequence.GetClock().Discontinuities;
+	server.Call("sequence.seek", args);
+	SWIM_CHECK(sequence.GetClock().Discontinuities == jumps + 1);
+
+	// Focus: the replay tools edit an item's own project (a slow-motion speed ramp here).
+	args = Json::MakeObject();
+	args["index"] = 1;
+	server.Call("sequence.focus", args);
+	args = Json::MakeObject();
+	args["keys"] = Json::Parse("[[0, 0.5]]");
+	server.Call("time.scale", args);
+	SWIM_CHECK_NEAR(sequence.GetLength(), 4.0 + 8.0, 1e-3);
+	SWIM_CHECK(main.GetProject().TimeScale.Empty());
+	args = Json::MakeObject();
+	args["main"] = true;
+	server.Call("sequence.focus", args);
+	server.Call("time.scale", Json::Parse(R"({"keys":[[0, 0.5]]})"));
+	SWIM_CHECK(!main.GetProject().TimeScale.Empty());
+}
+
+SWIM_TEST("Replay.Camera", "OrbitFollowSplineAndDeterministicDamping")
+{
+	TempFile dir("swim-replay-rigs");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "mover.swrp", 4.0, 1.0f);
+	ReplayPlayer player;
+	SWIM_REQUIRE(player.Open(dir.Path / "mover.swrp"));
+	Swim::Tooling::ToolServer server;
+	RegisterReplayTools(server, player, {});
+	const std::string mover = FormatNodeId(10);
+	const auto cutTo = [&](const char* camera)
+	{
+		player.GetProject().Cuts = { { 0.0, camera } };
+		player.Refresh();
+	};
+
+	// Orbit: around the moving node at 90 degrees per second, looking at it.
+	Json args = Json::Parse(R"({"camera":"o","radius":2,"height":1,"angle":0,"speed":90,"time":0})");
+	args["node"] = mover;
+	server.Call("camera.orbit", args);
+	cutTo("o");
+	player.Seek(1.0);
+	CameraPose pose = player.GetView().Camera;
+	SWIM_CHECK(Near(pose.Position, { 3.0f, 1.0f, 0.0f }));
+	const Vec3 forward = Swim::Animation::Rotate(pose.Rotation, { 0.0f, 0.0f, -1.0f });
+	SWIM_CHECK(Near(forward, { -2.0f / std::sqrt(5.0f), -1.0f / std::sqrt(5.0f), 0.0f }));
+	SWIM_CHECK_THROWS(server.Call("camera.orbit", Json::Parse(R"({"camera":"other","radius":2})")), std::exception);
+
+	// Follow: a world-axes offset, the position lagging by the spring's steady 2v/y.
+	args = Json::Parse(R"({"camera":"f","offset":[0,0,3],"followRotation":false,"positionHalfLife":0.2,"rotationHalfLife":0,"time":0})");
+	args["node"] = mover;
+	server.Call("camera.follow", args);
+	cutTo("f");
+	player.Seek(3.0);
+	const Vec3 seeked = player.GetView().Camera.Position;
+	const float lag = 2.0f / (2.0f * 0.693147f / 0.2f);
+	SWIM_CHECK(Near(seeked, { 3.0f - lag, 0.0f, 3.0f }, 0.01f));
+
+	// The same picture whether seeked or played to.
+	player.Seek(2.0);
+	player.Play();
+
+	for (int i = 0; i < 60; ++i)
+	{
+		player.Update(1.0 / 60.0);
+	}
+
+	SWIM_CHECK_NEAR(player.GetTime(), 3.0, 1e-6);
+	SWIM_CHECK(Near(player.GetView().Camera.Position, seeked, 1.0e-3f));
+	player.Pause();
+
+	// Spline: through the positions at their times, easing between keys.
+	server.Call("camera.spline",
+		Json::Parse(
+			R"({"camera":"s","keys":[{"t":0,"position":[0,2,5]},{"t":2,"position":[4,2,5],"ease":"linear"},{"t":4,"position":[8,3,5]}]})"));
+	cutTo("s");
+	player.Seek(2.0);
+	SWIM_CHECK(Near(player.GetView().Camera.Position, { 4.0f, 2.0f, 5.0f }, 0.02f));
+	player.Seek(4.0);
+	SWIM_CHECK(Near(player.GetView().Camera.Position, { 8.0f, 3.0f, 5.0f }, 0.02f));
+	SWIM_CHECK(player.GetProject().Paths.contains("s.spline"));
+
+	// Damping and the orbit round-trip through the project file.
+	server.Call("camera.damping", Json::Parse(R"({"camera":"o","positionHalfLife":0.5,"rotationHalfLife":0.3})"));
+	const ReplayProject copy = ReplayProject::FromJson(Json::Parse(player.GetProject().ToJson().Dump()));
+	const CameraRig& orbit = copy.Cameras.at("o");
+	SWIM_CHECK(orbit.IsOrbit() && orbit.OrbitNode == 10 && orbit.OrbitSpeed.Keys.size() == 1);
+	SWIM_CHECK(orbit.PositionHalfLife == 0.5f && orbit.RotationHalfLife == 0.3f);
+	SWIM_CHECK(copy.ToJson() == player.GetProject().ToJson());
+
+	// Damped orbit: finite, behind the undamped circle, and undo removes the damping.
+	cutTo("o");
+	player.Seek(2.0);
+	pose = player.GetView().Camera;
+	SWIM_CHECK(std::isfinite(pose.Position[0]) && !Near(pose.Position, { 2.0f, 1.0f, -2.0f }, 0.05f));
+	server.Call("undo");
+	cutTo("o"); // Undo also put back the cut list from before the damping.
+	player.Seek(2.0);
+	SWIM_CHECK(Near(player.GetView().Camera.Position, { 2.0f, 1.0f, -2.0f }));
+}
+
+SWIM_TEST("Replay.Camera", "SwayIsDeterministicAndExactlyOffAtZero")
+{
+	TempFile dir("swim-replay-sway");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "mover.swrp", 4.0, 1.0f);
+	ReplayPlayer player;
+	SWIM_REQUIRE(player.Open(dir.Path / "mover.swrp"));
+	Swim::Tooling::ToolServer server;
+	RegisterReplayTools(server, player, {});
+	Json args = Json::Parse(R"({"camera":"f","offset":[0,1,3],"positionHalfLife":0.2,"rotationHalfLife":0.1,"time":0})");
+	args["node"] = FormatNodeId(10);
+	server.Call("camera.follow", args);
+	player.GetProject().Cuts = { { 0.0, "f" } };
+	const std::vector<double> times{ 0.5, 1.25, 2.0, 2.6, 3.3 };
+	const auto poses = [&](const std::vector<double>& at)
+	{
+		std::vector<CameraPose> out;
+
+		for (const double t : at)
+		{
+			player.Seek(t);
+			out.push_back(player.GetView().Camera);
+		}
+
+		return out;
+	};
+	const auto same = [](const CameraPose& a, const CameraPose& b)
+	{
+		return a.Position == b.Position && a.Rotation == b.Rotation && a.Fov == b.Fov;
+	};
+	const std::vector<CameraPose> plain = poses(times);
+
+	// Zero amplitude (tracks present) is an exact no-op: bit-identical poses.
+	server.Call("camera.sway", Json::Parse(R"({"camera":"f","rotation":[0,0,0],"position":0,"react":0,"frequency":0.7})"));
+	SWIM_CHECK(player.GetProject().Cameras.at("f").HasSway());
+	const std::vector<CameraPose> zero = poses(times);
+	bool exact = true;
+
+	for (std::size_t i = 0; i < times.size(); ++i)
+	{
+		exact = exact && same(zero[i], plain[i]);
+	}
+
+	SWIM_CHECK(exact);
+
+	// With sway: the pose moves, but within the amplitude, and every frame is the same
+	// however it is reached (seeks in any order, or playing).
+	server.Call("camera.sway", Json::Parse(R"({"camera":"f","rotation":[2,3,1],"position":0.05,"react":1,"seed":9})"));
+	const std::vector<CameraPose> swayed = poses(times);
+	bool moved = false;
+	bool bounded = true;
+
+	for (std::size_t i = 0; i < times.size(); ++i)
+	{
+		moved = moved || !same(swayed[i], plain[i]);
+		bounded = bounded && Swim::Animation::Length(Swim::Animation::Sub(swayed[i].Position, plain[i].Position)) <= 0.11f;
+		bounded = bounded && std::abs(Swim::Animation::Dot(swayed[i].Rotation, plain[i].Rotation)) > std::cos(6.0f * 3.14159265f / 360.0f);
+	}
+
+	SWIM_CHECK(moved && bounded);
+	std::vector<double> reversed(times.rbegin(), times.rend());
+	const std::vector<CameraPose> back = poses(reversed);
+	bool deterministic = true;
+
+	for (std::size_t i = 0; i < times.size(); ++i)
+	{
+		deterministic = deterministic && same(back[times.size() - 1 - i], swayed[i]);
+	}
+
+	SWIM_CHECK(deterministic);
+	player.Seek(2.0 - 1.0 / 60.0 * 36.0);
+	player.Play();
+
+	for (int i = 0; i < 36; ++i)
+	{
+		player.Update(1.0 / 60.0);
+	}
+
+	player.Pause();
+	SWIM_CHECK_NEAR(player.GetTime(), 2.0, 1e-6);
+	SWIM_CHECK(Near(player.GetView().Camera.Position, swayed[2].Position, 1.0e-3f));
+
+	// A different seed gives different sway; the settings round-trip through the project.
+	const ReplayProject copy = ReplayProject::FromJson(Json::Parse(player.GetProject().ToJson().Dump()));
+	const CameraRig& rig = copy.Cameras.at("f");
+	SWIM_CHECK(rig.SwaySeed == 9u && rig.SwayRotation.Keys.size() == 1 && rig.SwayFrequency.Keys.size() == 1);
+	SWIM_CHECK(copy.ToJson() == player.GetProject().ToJson());
+	server.Call("camera.sway", Json::Parse(R"({"camera":"f","seed":10})"));
+	player.Seek(times[1]);
+	SWIM_CHECK(!same(player.GetView().Camera, swayed[1]));
+	SWIM_CHECK_THROWS(server.Call("camera.sway", Json::Parse(R"({"camera":"f","rotation":[90,0,0]})")), std::exception);
+
+	// clear removes it again: back to the plain poses.
+	server.Call("camera.sway", Json::Parse(R"({"camera":"f","clear":true})"));
+	SWIM_CHECK(!player.GetProject().Cameras.at("f").HasSway());
+	const std::vector<CameraPose> cleared = poses(times);
+	SWIM_CHECK(same(cleared[3], plain[3]));
+}
+
+SWIM_TEST("Replay.Sequence", "GradeTracksPresetsAndLut")
+{
+	TempFile dir("swim-replay-grade");
+	std::filesystem::create_directories(dir.Path);
+	ReplayPlayer main;
+	SequencePlayer sequence;
+	Swim::Tooling::ToolServer server;
+	ReplayToolsDesc desc;
+	desc.Root = dir.Path;
+	desc.Sequence = &sequence;
+	RegisterReplayTools(server, main, desc);
+
+	// No grade keys: neutral at every time (the renderer then skips the grade).
+	SWIM_CHECK(sequence.GetSequence().Effects.Evaluate(3.0).Grade.IsNeutral());
+
+	// Keys blend with their eases; a preset keys every grade channel so looks blend.
+	server.Call("grade.keyframe", Json::Parse(R"({"time":0,"saturation":1,"ease":"linear"})"));
+	server.Call("grade.keyframe", Json::Parse(R"({"time":2,"saturation":0.5,"lift":[0.1,0,0]})"));
+	GradeState g = sequence.GetSequence().Effects.Evaluate(1.0).Grade;
+	SWIM_CHECK_NEAR(g.Saturation, 0.75f, 1e-5f);
+	SWIM_CHECK(!g.IsNeutral());
+	server.Call("grade.preset", Json::Parse(R"({"preset":"noir","time":4,"amount":0.5})"));
+	g = sequence.GetSequence().Effects.Evaluate(5.0).Grade;
+	SWIM_CHECK_NEAR(g.Saturation, 0.5f, 1e-5f);
+	SWIM_CHECK_NEAR(g.Contrast, 1.175f, 1e-5f);
+	SWIM_CHECK(g.Lift == Vec3{});
+	SWIM_CHECK(sequence.GetSequence().Effects.Evaluate(5.0).Grade.GrainSeed == 120u);
+	SWIM_CHECK_THROWS(server.Call("grade.keyframe", Json::Parse(R"({"time":1})")), std::exception);
+
+	// The LUT must exist; it saves with the sequence.
+	SWIM_CHECK_THROWS(server.Call("grade.load_lut", Json::Parse(R"({"path":"missing.cube"})")), std::exception);
+	{
+		std::ofstream cube(dir.Path / "look.cube");
+		cube << "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+	}
+
+	server.Call("grade.load_lut", Json::Parse(R"({"path":"look.cube","blend":0.6,"time":0})"));
+	const ReplaySequence copy = ReplaySequence::FromJson(Json::Parse(sequence.GetSequence().ToJson().Dump()));
+	SWIM_CHECK(copy.Lut == "look.cube");
+	SWIM_CHECK(copy.Effects.Evaluate(5.0) == sequence.GetSequence().Effects.Evaluate(5.0));
+	SWIM_CHECK_NEAR(copy.Effects.Evaluate(5.0).Grade.LutBlend, 0.6f, 1e-6f);
+
+	// Clearing the grade channels leaves it neutral again; undo brings them back.
+	SWIM_CHECK(server.Call("grade.clear")["removed"].AsInt() > 0);
+	SWIM_CHECK(sequence.GetSequence().Effects.Evaluate(5.0).Grade.IsNeutral());
+	server.Call("sequence.undo");
+	SWIM_CHECK(!sequence.GetSequence().Effects.Evaluate(5.0).Grade.IsNeutral());
+}
+
+SWIM_TEST("Replay.Fx", "ScheduleAndSeekAreDeterministic")
+{
+	TempFile dir("swim-replay-fx");
+	std::filesystem::create_directories(dir.Path);
+	ReplayPlayer main;
+	SequencePlayer sequence;
+	Swim::Tooling::ToolServer server;
+	ReplayToolsDesc desc;
+	desc.Root = dir.Path;
+	desc.Sequence = &sequence;
+	RegisterReplayTools(server, main, desc);
+
+	// A preset is one undo step of several effects; ids are unique.
+	const Json ids = server.Call("fx.preset", Json::Parse(R"({"preset":"kill","time":1,"screen":[0.3,0.4]})"))["ids"];
+	SWIM_CHECK(ids.GetArray().size() == 3);
+	server.Call("fx.spawn", Json::Parse(R"({"kind":"shockwave","time":2,"world":[1,2,3],"clock":"edit","radius":0.5})"));
+	server.Call("fx.spawn", Json::Parse(R"({"kind":"sparks","time":0.5,"count":30,"seed":7})"));
+	SWIM_CHECK(sequence.GetSequence().Fx.size() == 5);
+	SWIM_CHECK_THROWS(server.Call("fx.spawn", Json::Parse(R"({"kind":"glitter"})")), std::exception);
+	SWIM_CHECK_THROWS(server.Call("fx.preset", Json::Parse(R"({"preset":"kill","world":[1,2]})")), std::exception);
+	SWIM_CHECK(sequence.GetSequence().Fx.size() == 5);
+
+	// The hit punches the field of view at once and everything is gone after its duration.
+	const FxState hit = sequence.SampleFx(1.0);
+	SWIM_CHECK(hit.FovDelta < -5.0f && hit.Flash > 0.5f && hit.Chromatic > 0.0f);
+	const FxState after = sequence.SampleFx(1.05);
+	SWIM_CHECK(after.Shockwaves.size() == 1 && after.Sparks.size() == 2);
+	SWIM_CHECK(sequence.SampleFx(1.05).ShakeRotation != Vec3{});
+	SWIM_CHECK(!sequence.SampleFx(3.5).Active());
+	SWIM_CHECK(!sequence.SampleFx(0.25).Active());
+	const FxState wave = sequence.SampleFx(2.25);
+	SWIM_REQUIRE(wave.Shockwaves.size() == 1);
+	SWIM_CHECK(wave.Shockwaves[0].World.has_value() && wave.Shockwaves[0].Radius > 0.0f && wave.Shockwaves[0].Radius < 0.5f);
+
+	// Every frame is the same however it is reached: forward, backward or scattered.
+	std::vector<FxState> forward;
+
+	for (int i = 0; i <= 120; ++i)
+	{
+		forward.push_back(sequence.SampleFx(i / 40.0));
+	}
+
+	bool same = true;
+
+	for (int i = 120; i >= 0; --i)
+	{
+		same = same && sequence.SampleFx(i / 40.0) == forward[static_cast<std::size_t>(i)];
+	}
+
+	for (int k = 0; k <= 120; ++k)
+	{
+		const int i = (k * 37) % 121;
+		same = same && sequence.SampleFx(i / 40.0) == forward[static_cast<std::size_t>(i)];
+	}
+
+	SWIM_CHECK(same);
+	const ReplaySequence copy = ReplaySequence::FromJson(Json::Parse(sequence.GetSequence().ToJson().Dump()));
+	SWIM_CHECK(copy.Fx == sequence.GetSequence().Fx);
+	SWIM_CHECK(EvaluateFx(copy.Fx, 1.3) == sequence.SampleFx(1.3));
+
+	// Remove and undo, one step each.
+	SWIM_CHECK(server.Call("fx.list", Json::Parse(R"({"from":0.9,"to":1.1})"))["fx"].GetArray().size() == 3);
+	server.Call("fx.remove", Json::Parse(R"({"from":0.9,"to":1.1})"));
+	SWIM_CHECK(sequence.GetSequence().Fx.size() == 2);
+	server.Call("sequence.undo");
+	SWIM_CHECK(sequence.GetSequence().Fx.size() == 5);
+	server.Call("sequence.undo");
+	server.Call("sequence.undo");
+	server.Call("sequence.undo");
+	SWIM_CHECK(sequence.GetSequence().Fx.empty());
+	SWIM_CHECK(!sequence.SampleFx(1.0).Active());
+	SWIM_CHECK(server.Call("fx.sample", Json::Parse(R"({"time":1})"))["active"].AsBool() == false);
+}
+
+SWIM_TEST("Replay.Fx", "SceneClockFollowsTheTimeRemap")
+{
+	// Half speed: 8 timeline seconds play 4 recording seconds.
+	ReplayProject project;
+	project.TimeRemap = { { 0.0, 0.0 }, { 8.0, 4.0 } };
+	FxEvent scene = FxDefaults(FxKind::Impact);
+	scene.Time = 1.0;
+	scene.Duration = 1.0;
+	FxEvent edit = scene;
+	edit.Clock = FxClock::Edit;
+	const FxSceneAge age = [&](double spawn, double now)
+	{
+		return std::optional<double>(SceneAge(project, 0.0, 0.0, spawn, now));
+	};
+
+	// 1.5 s after the spawn the edit-clock effect is over, the scene-clock one is half way.
+	SWIM_CHECK(!EvaluateFx({ edit }, 2.5, age).Active());
+	const FxState slowed = EvaluateFx({ scene }, 2.5, age);
+	SWIM_CHECK(slowed.Active());
+	const FxState halfWay = EvaluateFx({ edit }, 1.75, age);
+	SWIM_CHECK_NEAR(slowed.FovDelta, halfWay.FovDelta, 1e-5f);
+	SWIM_CHECK_NEAR(slowed.Flash, halfWay.Flash, 1e-6f);
+	SWIM_CHECK(Near(slowed.ShakeRotation, halfWay.ShakeRotation, 1e-5f));
+	SWIM_CHECK(!EvaluateFx({ scene }, 3.01, age).Active());
+
+	// Through a sequence: the item's own project remap drives scene-clock effects.
+	TempFile dir("swim-replay-fx-remap");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "one.swrp", 4.0, 1.0f);
+	SequencePlayer sequence;
+	sequence.SetRoot(dir.Path);
+	sequence.GetSequence().Items.push_back({ "one", "one.swrp" });
+	sequence.Changed();
+	SWIM_REQUIRE(sequence.GetPlayer(0));
+	sequence.GetPlayer(0)->GetProject().TimeRemap = project.TimeRemap;
+	sequence.Invalidate();
+	sequence.GetSequence().Fx = { scene, edit };
+	sequence.GetSequence().Fx[1].Id = 1;
+	const FxState both = sequence.SampleFx(1.75);
+	const FxState onlyScene = sequence.SampleFx(2.5);
+	SWIM_CHECK(both.FovDelta != 0.0f);
+	SWIM_CHECK_NEAR(onlyScene.FovDelta, halfWay.FovDelta, 1e-5f);
+	sequence.Seek(2.5);
+	SWIM_CHECK(sequence.GetView().Fx == onlyScene);
+}
+
 SWIM_TEST("Replay.Music", "BakedTimeScaleIsExactForStepAndLinearKeys")
 {
 	ReplayProject project;
@@ -623,4 +1143,109 @@ SWIM_TEST("Replay.Music", "TimeScaleSuggestionsFollowTheMusic")
 	SWIM_CHECK_NEAR(at(10.0)->Data, 0.3f, 1e-6f);
 	SWIM_CHECK(at(10.5) && at(10.5)->Data > 1.0f);
 	SWIM_CHECK(SuggestTimeScale({ 5.0, 5.0 }).empty());
+}
+
+SWIM_TEST("Replay.Sequence", "BackgroundOpenNeverStallsSeekOrUpdate")
+{
+	// A heavy recording: 400 moving nodes for 10 s, so opening and seeking an item costs real time.
+	struct Crowd : IReplayCaptureSource
+	{
+		void Capture(ReplayCapture& capture) override
+		{
+			for (NodeId id = 1; id <= 400; ++id)
+			{
+				NodeState& node = capture.Node(id);
+				node.Kind = capture.Name("mesh");
+				node.Pose.Position = { static_cast<float>(capture.GetTime()) + static_cast<float>(id), 0.0f, 0.0f };
+			}
+		}
+	};
+
+	TempFile dir("swim-replay-sequence-background");
+	std::filesystem::create_directories(dir.Path);
+	{
+		Crowd crowd;
+		ReplayRecorder recorder;
+		SWIM_REQUIRE(recorder.Start(dir.Path / "crowd.swrp", {}));
+		recorder.AddSource(crowd);
+
+		for (int frame = 0; frame <= 300; ++frame)
+		{
+			recorder.Capture(frame * (1.0 / 30.0));
+		}
+
+		SWIM_REQUIRE(recorder.Stop());
+	}
+
+	const auto fill = [&](SequencePlayer& player)
+	{
+		player.SetRoot(dir.Path);
+
+		for (int i = 0; i < 20; ++i)
+		{
+			SequenceItem item;
+			item.Recording = "crowd.swrp";
+			item.In = 4.9 - 0.01 * i; // Far from a keyframe: each seek decodes many deltas.
+			item.Out = item.In + 0.5;
+			player.GetSequence().Items.push_back(item);
+		}
+
+		player.Changed();
+	};
+
+	using Clock = std::chrono::steady_clock;
+	const auto ms = [](Clock::time_point since)
+	{
+		return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
+	};
+
+	// Synchronous (the default): the first seek opens every item.
+	SequencePlayer blocking;
+	fill(blocking);
+	auto start = Clock::now();
+	blocking.Seek(7.25);
+	const double blockingMs = ms(start);
+
+	SequencePlayer sequence;
+	sequence.SetBackgroundOpen(true);
+	fill(sequence);
+	start = Clock::now();
+	sequence.Seek(7.25);
+	double worst = ms(start);
+	int updates = 0;
+
+	while ((sequence.GetOpening() > 0 || !sequence.GetView().Primary) && updates < 2000)
+	{
+		start = Clock::now();
+		sequence.Update(0.0);
+		worst = std::max(worst, ms(start));
+		++updates;
+
+		if (sequence.GetOpening() > 0)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+
+	std::printf("[sequence] blocking seek %.1f ms, background worst call %.2f ms over %d updates\n", blockingMs, worst, updates);
+	SWIM_CHECK(worst < 16.0);
+	SWIM_REQUIRE(sequence.GetOpening() == 0);
+
+	// Once open, the layout and the item shown match the synchronous player's.
+	SWIM_REQUIRE(sequence.GetView().Primary != nullptr);
+	SWIM_CHECK_EQUAL(sequence.GetView().PrimaryIndex, blocking.GetView().PrimaryIndex);
+	SWIM_CHECK_NEAR(sequence.GetLength(), blocking.GetLength(), 1e-9);
+	SWIM_CHECK_NEAR(sequence.GetView().Primary->GetTime(), blocking.GetView().Primary->GetTime(), 1e-9);
+	SWIM_CHECK_NEAR(sequence.GetView().Primary->GetTime(), 4.9 - 0.01 * 14 + 0.25, 1e-6);
+
+	// Editing the items while some still open never waits for them.
+	SequencePlayer edited;
+	edited.SetBackgroundOpen(true);
+	fill(edited);
+	edited.Seek(1.0);
+	edited.GetSequence().Items.resize(3);
+	start = Clock::now();
+	edited.Changed();
+	edited.Update(0.0);
+	SWIM_CHECK(ms(start) < 16.0);
 }

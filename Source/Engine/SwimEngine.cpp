@@ -1015,6 +1015,11 @@ namespace Engine
 
 		Update(realDelta);
 
+		if (engineWindow && inputSystem)
+		{
+			engineWindow->SetCursorShape(inputSystem->GetCursorShape()); // No OS call when unchanged.
+		}
+
 		{
 			FrameProfiler::Scope scope(profiler, "Jobs and IO completions");
 
@@ -1327,6 +1332,7 @@ namespace Engine
 		render.Near = camera.GetNearPlane();
 		render.Far = camera.GetFarPlane();
 		render.Cut = cameraSystem->ConsumeCameraCut();
+		input.Viewport = cameraSystem->GetMainViewport();
 		input.DeltaTime = static_cast<float>(realDelta);
 		input.SimulationDeltaTime = static_cast<float>(clock.GetDelta(SimulationDomain::Particles, currentFrame));
 		input.ShadowCasters = renderBridge->GetShadowCasters();

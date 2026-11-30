@@ -154,6 +154,10 @@ namespace Swim::Render
 		std::vector<Jobs::JobHandle> abandoned; // Decode jobs of released requests.
 		std::uint64_t nextSequence = 0;
 		AssetResidencyStats totals;
+		// Full pools warn once each (geometry, textures, bindless elements).
+		bool warnedGeometryFull = false;
+		bool warnedTexturesFull = false;
+		bool warnedBindlessFull = false;
 		bool idle = false; // Every request settled at the last Update: skip the per-request passes.
 	};
 

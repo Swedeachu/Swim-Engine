@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 
 // The project's JSON form: ToJson, FromJson, Save and Load.
 namespace Swim::Replay
@@ -31,6 +32,11 @@ namespace Swim::Replay
 					k["ease"] = ToString(key.Interp);
 				}
 
+				if (IsBackEase(key.Interp) && key.Overshoot != DefaultOvershoot)
+				{
+					k["overshoot"] = key.Overshoot;
+				}
+
 				if (!key.HasDefaultHandles())
 				{
 					Json out = Json::MakeArray();
@@ -41,6 +47,28 @@ namespace Swim::Replay
 					in.Push(key.InHandle[1]);
 					k["out"] = std::move(out);
 					k["in"] = std::move(in);
+				}
+
+				if constexpr (std::is_same_v<T, Vec3>)
+				{
+					const auto tangent = [](const Vec3& v)
+					{
+						Json array = Json::MakeArray();
+						array.Push(v[0]);
+						array.Push(v[1]);
+						array.Push(v[2]);
+						return array;
+					};
+
+					if (key.SpatialIn)
+					{
+						k["sin"] = tangent(*key.SpatialIn);
+					}
+
+					if (key.SpatialOut)
+					{
+						k["sout"] = tangent(*key.SpatialOut);
+					}
 				}
 
 				keys.Push(std::move(k));
@@ -57,7 +85,9 @@ namespace Swim::Replay
 			{
 				Ease ease = Ease::Linear;
 				ParseEase(k["ease"].AsString("linear"), ease);
-				const std::size_t index = track.Set(k["t"].AsNumber(), read(k["v"]), ease);
+				const float overshoot = k["overshoot"].AsFloat(DefaultOvershoot);
+				const std::size_t index =
+					track.Set(k["t"].AsNumber(), read(k["v"]), EaseSpec(ease, std::isfinite(overshoot) ? overshoot : DefaultOvershoot));
 
 				if (index < track.Keys.size())
 				{
@@ -74,6 +104,24 @@ namespace Swim::Replay
 						{
 							key.InHandle[c] = k["in"][c].AsFloat(key.InHandle[c]);
 						}
+					}
+
+					if constexpr (std::is_same_v<T, Vec3>)
+					{
+						const auto tangent = [](const Json& j) -> std::optional<Vec3>
+						{
+							if (!j.IsArray() || j.GetArray().size() != 3)
+							{
+								return std::nullopt;
+							}
+
+							Vec3 v{ j[0].AsFloat(NAN), j[1].AsFloat(NAN), j[2].AsFloat(NAN) };
+							return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]) ? std::optional<Vec3>(v)
+																									 : std::nullopt;
+						};
+
+						key.SpatialIn = tangent(k["sin"]);
+						key.SpatialOut = tangent(k["sout"]);
 					}
 				}
 			}
@@ -155,6 +203,26 @@ namespace Swim::Replay
 		}
 
 	} // namespace
+
+	Json ToJson(const Track<float>& track)
+	{
+		return TrackToJson(track, &WriteFloat);
+	}
+
+	Json ToJson(const Track<Vec3>& track)
+	{
+		return TrackToJson(track, &WriteVec3);
+	}
+
+	Track<float> FloatTrackFromJson(const Json& json)
+	{
+		return json.IsArray() ? TrackFromJson<float>(json, &ReadFloat) : Track<float>{};
+	}
+
+	Track<Vec3> Vec3TrackFromJson(const Json& json)
+	{
+		return json.IsArray() ? TrackFromJson<Vec3>(json, &ReadVec3) : Track<Vec3>{};
+	}
 
 	Json ReplayProject::ToJson() const
 	{
@@ -290,6 +358,39 @@ namespace Swim::Replay
 			if (rig.FocusNode != NoNode)
 			{
 				c["focusNode"] = FormatNodeId(rig.FocusNode);
+			}
+
+			if (rig.IsOrbit())
+			{
+				if (rig.OrbitNode != NoNode)
+				{
+					c["orbitNode"] = FormatNodeId(rig.OrbitNode);
+				}
+
+				c["orbitCenter"] = TrackToJson(rig.OrbitCenter, &WriteVec3);
+				c["orbitRadius"] = TrackToJson(rig.OrbitRadius, &WriteFloat);
+				c["orbitHeight"] = TrackToJson(rig.OrbitHeight, &WriteFloat);
+				c["orbitAngle"] = TrackToJson(rig.OrbitAngle, &WriteFloat);
+				c["orbitSpeed"] = TrackToJson(rig.OrbitSpeed, &WriteFloat);
+			}
+
+			if (rig.PositionHalfLife > 0.0f)
+			{
+				c["positionHalfLife"] = rig.PositionHalfLife;
+			}
+
+			if (rig.RotationHalfLife > 0.0f)
+			{
+				c["rotationHalfLife"] = rig.RotationHalfLife;
+			}
+
+			if (rig.HasSway() || !rig.SwayFrequency.Empty())
+			{
+				c["swayRotation"] = TrackToJson(rig.SwayRotation, &WriteVec3);
+				c["swayPosition"] = TrackToJson(rig.SwayPosition, &WriteFloat);
+				c["swayFrequency"] = TrackToJson(rig.SwayFrequency, &WriteFloat);
+				c["swayReact"] = TrackToJson(rig.SwayReact, &WriteFloat);
+				c["swaySeed"] = static_cast<std::uint64_t>(rig.SwaySeed);
 			}
 
 			cameras.Push(std::move(c));
@@ -474,6 +575,24 @@ namespace Swim::Replay
 			rig.LookDirection = TrackFromJson<Vec3>(c["lookDirection"], &ReadVec3);
 			rig.LookPath = c["lookPath"].AsString();
 			rig.LookProgress = TrackFromJson<float>(c["lookProgress"], &ReadFloat);
+			rig.OrbitNode = ReadNodeId(c["orbitNode"]);
+			rig.OrbitCenter = TrackFromJson<Vec3>(c["orbitCenter"], &ReadVec3);
+			rig.OrbitRadius = TrackFromJson<float>(c["orbitRadius"], &ReadFloat);
+			rig.OrbitHeight = TrackFromJson<float>(c["orbitHeight"], &ReadFloat);
+			rig.OrbitAngle = TrackFromJson<float>(c["orbitAngle"], &ReadFloat);
+			rig.OrbitSpeed = TrackFromJson<float>(c["orbitSpeed"], &ReadFloat);
+			const auto halfLife = [&](const char* field)
+			{
+				const float value = c[field].AsFloat(0.0f);
+				return std::isfinite(value) ? std::clamp(value, 0.0f, 10.0f) : 0.0f;
+			};
+			rig.PositionHalfLife = halfLife("positionHalfLife");
+			rig.RotationHalfLife = halfLife("rotationHalfLife");
+			rig.SwayRotation = TrackFromJson<Vec3>(c["swayRotation"], &ReadVec3);
+			rig.SwayPosition = TrackFromJson<float>(c["swayPosition"], &ReadFloat);
+			rig.SwayFrequency = TrackFromJson<float>(c["swayFrequency"], &ReadFloat);
+			rig.SwayReact = TrackFromJson<float>(c["swayReact"], &ReadFloat);
+			rig.SwaySeed = static_cast<std::uint32_t>(c["swaySeed"].AsInt(1) & 0xFFFFFFFF);
 		}
 
 		for (const auto& [name, path] : root["paths"].GetObject())

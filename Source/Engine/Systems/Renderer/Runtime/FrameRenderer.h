@@ -2,6 +2,7 @@
 
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/TextureAsset.h"
+#include "Engine/Math/ViewportRect.h"
 #include "Engine/Systems/Renderer/Runtime/RenderFeature.h"
 #include "Engine/Systems/Renderer/Runtime/RenderSettings.h"
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
@@ -132,18 +133,22 @@ namespace Engine
 		std::span<const UiDrawItem> Ui;
 		Swim::Text::GlyphAtlas* GlyphAtlas = nullptr; // Required when Ui is not empty (painting adds glyphs).
 		bool Capture = false;						  // Read the finished frame back (GetCapture).
+		// Where the scene (sky, terrain, post, screen effects, fades) is drawn in the window
+		// (CameraSystem::GetMainViewport); the UI covers the whole window. Camera.Aspect should
+		// match it. While it is resized the scene keeps its size for a few frames (ViewportSizer).
+		ViewportRect Viewport;
 	};
 
 	struct FrameRendererDesc
 	{
 		std::filesystem::path ShaderRoot;
 		std::uint32_t MaxObjects = 16384;
-		std::uint32_t MaxMaterials = 1024;
+		std::uint32_t MaxMaterials = 8192; // Material rows; a full table warns once and hands out the default.
 		std::uint32_t MaxLocalLights = 16384;
 		std::uint32_t MaxDirectionalLights = 4;
 		std::uint32_t MaxParticles = 1u << 18;
 		std::uint32_t MaxEmitters = 128;
-		std::uint32_t BindlessTextures = 1024;
+		std::uint32_t BindlessTextures = 16384; // Clamped to the device's bindless limit.
 		std::uint32_t BindlessSamplers = 16;
 		std::uint64_t VertexPageSize = 64ull << 20;
 		std::uint64_t IndexPageSize = 32ull << 20;

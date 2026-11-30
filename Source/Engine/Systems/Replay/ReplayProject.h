@@ -94,6 +94,40 @@ namespace Swim::Replay
 		Track<float> FocusDistance;
 		Track<float> Aperture; // f-stop.
 		NodeId FocusNode = NoNode;
+		// Orbit: with OrbitNode set or OrbitCenter keyed the camera circles the centre
+		// (OrbitNode's world position plus OrbitCenter, else OrbitCenter in world space) at
+		// OrbitRadius (default 4) and OrbitHeight (default 1.5) above it, OrbitAngle degrees
+		// plus OrbitSpeed degrees per second over time from its first key (0 = the +Z side).
+		// Auto aim looks at the centre plus LookAtOffset. Replaces Position and Path.
+		NodeId OrbitNode = NoNode;
+		Track<Vec3> OrbitCenter;
+		Track<float> OrbitRadius;
+		Track<float> OrbitHeight;
+		Track<float> OrbitAngle;
+		Track<float> OrbitSpeed;
+		// Smoothing by a critically damped spring with this half-life in seconds (0 = off): the
+		// camera position, and the point it looks at (look-at damping). With RelativeTo and
+		// Position as the offset this is a follow camera. Evaluated from the recording over the
+		// last few half-lives, so playing, seeking and scrubbing give the same picture.
+		float PositionHalfLife = 0.0f;
+		float RotationHalfLife = 0.0f;
+		// Handheld sway, off by default (every amplitude 0): smooth seeded noise (three octaves
+		// of gradient noise at SwayFrequency Hz, default 0.5) added after the damping, so it
+		// never feeds the springs. SwayRotation is the amplitude in degrees (pitch, yaw, roll),
+		// SwayPosition in metres (camera space). SwayReact adds sway with the rig's own motion
+		// before damping: at 1, one more degree per 90 degrees a second of turning and one more
+		// centimetre per metre a second of travel. Playing, seeking and scrubbing agree.
+		Track<Vec3> SwayRotation;
+		Track<float> SwayPosition;
+		Track<float> SwayFrequency;
+		Track<float> SwayReact;
+		std::uint32_t SwaySeed = 1;
+
+		bool HasSway() const { return !SwayRotation.Empty() || !SwayPosition.Empty() || !SwayReact.Empty(); }
+
+		bool IsOrbit() const { return OrbitNode != NoNode || !OrbitCenter.Empty(); }
+
+		bool IsSmoothed() const { return PositionHalfLife > 0.0f || RotationHalfLife > 0.0f; }
 	};
 
 	struct CameraCut
@@ -271,6 +305,15 @@ namespace Swim::Replay
 	Vec3 Vec3FromJson(const Tooling::Json& json, Vec3 fallback = { 0.0f, 0.0f, 0.0f });
 
 	Quat QuatFromJson(const Tooling::Json& json, Quat fallback = Animation::IdentityQuat);
+
+	// Keyed tracks as the project saves them ([{ t, v, ease, out, in }]).
+	Tooling::Json ToJson(const Track<float>& track);
+
+	Tooling::Json ToJson(const Track<Vec3>& track);
+
+	Track<float> FloatTrackFromJson(const Tooling::Json& json);
+
+	Track<Vec3> Vec3TrackFromJson(const Tooling::Json& json);
 
 	// Rotation that looks from eye toward target with +Y up (camera forward is -Z).
 	Quat LookRotation(const Vec3& eye, const Vec3& target, float rollDegrees = 0.0f);

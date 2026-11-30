@@ -82,6 +82,13 @@ The Rendering tab's *Black hole* section sets the gas density, brightness, speed
 - `Camera` projects in both directions: `ScreenPointToRay`, `WorldToScreen`, `ScreenToWorld(x, y, distance)`, `ScreenToWorldAtDepth`, `ScreenToNdc` and `NdcToScreen`. `CameraSystem` forwards them on the render surface.
 - `ScenePicking::PickAll`, `PickClosest` and `PickAtScreen` test `Pickable` shapes and `Rigidbody` colliders in their world transforms. They support layer masks and filters, need no physics world or renderer, and work while paused.
 
+## Main viewport
+
+`CameraSystem::SetMainViewport(ViewportRect)` draws the scene into a part of the window, for an editor monitor, picture-in-picture or an inset. `ViewportRect` (`Engine/Math/ViewportRect.h`) is normalized to the window with a top-left origin; the default is the whole window, which renders exactly as before.
+- **Camera:** the aspect follows the rect's pixels. `ScreenPointToRay`, `WorldToScreen` and `ScreenToWorld` take and give window pixels mapped through the rect, so picking needs no changes. `GetMainViewportPixels` gives the rect in surface pixels.
+- **Renderer:** `RenderFrameInput::Viewport` carries the rect (the engine fills it from the camera system). The sky, terrain, scene, post, screen effects, fades and letterbox render at the rect's size and are scaled into the rect, with black around it. World-space UI panels draw on the scene; screen UI covers the whole window.
+- **Resizing:** `ViewportSizer` keeps the scene's render size while the rect changes every frame (a drag), so targets and temporal history are not reallocated. It takes a new size once that size has held for 8 frames, or at once when it more than doubles or halves.
+
 `Game::MouseDrag` builds dragging on top of these:
 - a left press whose closest pick is the entity, or one of its children, grabs it;
 - while the button is held, the entity follows the mouse ray on the camera-facing plane through its centre, so it keeps its depth and the grabbed spot stays under the cursor;
@@ -102,4 +109,5 @@ The Rendering tab's *Black hole* section sets the gas density, brightness, speed
 - `Engine.GravitationalLensing` (3): geodesics (capture below the shadow radius, strong bending just outside it, the weak-field limit within 6 %, monotonic bending); the gas (empty inside 1.2 R_s and beyond its radius, a torus in the disk plane, flowing in time, rings off the plane); owned lenses and one pass.
 - `Engine.ProceduralMeshes.TheAnnulusIsAFlatRingBetweenItsRadii`, plus the annulus in the winding and tangent checks.
 - `Game.Sandbox`: `TheFourTabsFitInsideThePanel`, `CameraPresetsDriveTheFeaturesAndTheControlsFollow`, `TheBlackHoleLensesAndDragsOnACameraFacingPlane` (grab from its screen position, move 120 px, same camera depth, lens follows, shooter unaffected).
-- `Engine.Picking` (3) and `Engine.RuntimeConsole` (4).
+- `Engine.Picking` (5, including the main viewport's aspect, projection and point mapping, and the sizer's hold-then-settle behaviour) and `Engine.RuntimeConsole` (4).
+- `RHI.D3D12.Smoke` / `RHI.Vulkan.Smoke` `MainViewportDrawsTheSceneIntoItsRect`: black outside the rect and sky inside it, a rect dragged every frame, then the whole window again, with no validation errors.

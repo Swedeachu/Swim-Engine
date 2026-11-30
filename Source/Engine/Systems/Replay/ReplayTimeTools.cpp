@@ -98,7 +98,7 @@ namespace Swim::Replay::Internal
 					{ "clear", Schema::Boolean("Remove every key.") } }),
 				[c, edit](const Json& args)
 				{
-					const Ease ease = ReadEaseOr(args, Ease::Smooth);
+					const EaseSpec ease = ReadEaseOr(args, Ease::Smooth);
 					const double t = ReadTime(args, *c->Player);
 					const double recording = c->Player->GetReader().GetDuration();
 					edit(

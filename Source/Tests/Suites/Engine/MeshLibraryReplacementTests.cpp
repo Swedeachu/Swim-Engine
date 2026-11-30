@@ -1,6 +1,7 @@
 #include "Engine/Math/ColorMath.h"
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
+#include "Engine/Systems/Renderer/Runtime/ProceduralMeshes.h"
 #include "Tests/Fixtures/BindlessTableFixture.h"
 #include "Tests/Fixtures/ResidencyServiceFixture.h"
 
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 using namespace Swim;
@@ -29,7 +31,7 @@ SWIM_TEST("Engine.MeshLibrary", "NamesRegisteredAgainResolveOldHandlesToTheNewAs
 	const auto first = library.RegisterTexture("Skin", 1, 1, red);
 	const auto upload = [&](Engine::MeshLibrary::TextureHandle texture)
 	{
-		for (int i = 0; i < 20 && library.GetBindlessIndex(texture) == BindlessResourceTable::FallbackIndex; ++i)
+		for (int i = 0; i < 20 && service.GetState(texture) != AssetResidencyState::Resident; ++i)
 		{
 			service.Update();
 			fixture.UploadFrame();
@@ -40,13 +42,22 @@ SWIM_TEST("Engine.MeshLibrary", "NamesRegisteredAgainResolveOldHandlesToTheNewAs
 	SWIM_REQUIRE(library.GetBindlessIndex(first) != BindlessResourceTable::FallbackIndex);
 
 	// A scene re-running its setup registers the same name again: the old handle (held by
-	// materials, UI images or caches) follows the new asset instead of the fallback.
+	// materials, UI images or caches) follows the new asset instead of the fallback. Until the
+	// new asset is resident both handles keep the old one, so the name never samples nothing.
 	const auto second = library.RegisterTexture("Skin", 1, 1, blue);
+	SWIM_CHECK(library.Resolve(first) == first && library.Resolve(second) == first);
+	SWIM_CHECK(library.GetStats().PendingReleases == 1);
+	library.FlushReleases({});
+	SWIM_CHECK(library.GetStats().PendingReleases == 1);
+	SWIM_CHECK(library.GetBindlessIndex(second) != BindlessResourceTable::FallbackIndex);
+	upload(second);
 	SWIM_CHECK(library.Resolve(first) == second && library.Resolve(second) == second);
+
+	// Resident: the switch happens at the next flush and the old asset goes at the one after.
+	library.FlushReleases({});
 	SWIM_CHECK(library.GetStats().PendingReleases == 1);
 	library.FlushReleases({});
 	SWIM_CHECK(library.GetStats().PendingReleases == 0);
-	upload(second);
 	SWIM_CHECK(library.GetBindlessIndex(first) == library.GetBindlessIndex(second));
 	SWIM_CHECK(library.GetBindlessIndex(first) != BindlessResourceTable::FallbackIndex);
 
@@ -70,6 +81,61 @@ SWIM_TEST("Engine.MeshLibrary", "NamesRegisteredAgainResolveOldHandlesToTheNewAs
 	library.Unregister("Box");
 	library.FlushReleases({});
 	SWIM_CHECK(library.GetStats().Meshes == baseline.Meshes);
+}
+
+SWIM_TEST("Engine.MeshLibrary", "AFullGeometryPoolWaitsVisiblyAndNeverHoldsBackTextures")
+{
+	Testing::ResidencyServiceFixture fixture("MeshLibraryCapacity");
+	Testing::BindlessTableFixture elements(4);
+	BindlessResourceTable bindless(elements.device, elements.Desc());
+	AssetResidencyDesc desc;
+	desc.Bindless = &bindless;
+	auto& service = fixture.Service(std::move(desc));
+	Engine::MeshLibrary library(fixture.assets, service, *fixture.geometry);
+
+	// More meshes than the heap has slots (64 here), then a texture behind them in the queue.
+	std::vector<Engine::MeshLibrary::MeshHandle> meshes;
+
+	for (int i = 0; i < 80; ++i)
+	{
+		meshes.push_back(library.Register("Box" + std::to_string(i), Engine::ProceduralMeshes::MakeBox({ 0.5f, 0.5f, 0.5f + 0.01f * i })));
+	}
+
+	const std::vector<std::uint8_t> red = { 255, 0, 0, 255 };
+	const auto skin = library.RegisterTexture("Skin", 1, 1, red);
+	const auto pump = [&]
+	{
+		library.FlushReleases({});
+		service.Update();
+		fixture.UploadFrame();
+		bindless.Collect();
+	};
+
+	for (int i = 0; i < 40 && !library.IsResident(skin); ++i)
+	{
+		pump();
+	}
+
+	// The texture went ahead of the meshes that do not fit; those wait, counted.
+	SWIM_CHECK(library.IsResident(skin));
+	SWIM_CHECK(library.IsResident(meshes.front()));
+	SWIM_CHECK(!library.IsResident(meshes.back()));
+	const auto stats = service.GetStats();
+	SWIM_CHECK(stats.CapacityWaits > 0);
+	SWIM_CHECK(stats.CapacityStalls > 0);
+
+	// Space released: the waiting meshes follow.
+	for (int i = 0; i < 40; ++i)
+	{
+		library.Unregister("Box" + std::to_string(i));
+	}
+
+	for (int i = 0; i < 40 && !library.IsResident(meshes.back()); ++i)
+	{
+		pump();
+	}
+
+	SWIM_CHECK(library.IsResident(meshes.back()));
 }
 
 namespace

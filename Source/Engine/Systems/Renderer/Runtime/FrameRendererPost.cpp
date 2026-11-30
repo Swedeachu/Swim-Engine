@@ -1,6 +1,8 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
 #include "Engine/Logging/Log.h"
 
+#include <type_traits>
+
 namespace Engine
 {
 
@@ -285,14 +287,18 @@ namespace Engine
 			postOutput = RecordScreenBlur(graph, featureView, settings, postOutput, I.FeatureServices());
 		}
 
+		// Edit effects (fades, flashes, letterbox) cover the blurred frame, under the UI.
+		in.Stats.ScreenEffects = ScreenEffectsActive(settings);
+		postOutput = RecordScreenEffects(graph, featureView, settings, postOutput, I.FeatureServices());
 		return postOutput;
 	}
 
 	// Scene viewports (UI images) and the UI documents, drawn over target.
-	R::GraphTexture FrameRenderer::Impl::RecordUi(
-		const SceneInputs& in, R::GraphTexture target, const S::TimelinePoint& lastCompletion, bool& atlasPending, bool& viewportsPending)
+	R::GraphTexture FrameRenderer::Impl::RecordUi(const SceneInputs& in, R::GraphTexture target, const S::TimelinePoint& lastCompletion,
+		bool& atlasPending, bool& viewportsPending, UiPass pass, const RenderFeatureView* windowView)
 	{
 		auto& I = *this;
+		const RenderFeatureView& blurView = windowView ? *windowView : in.FeatureView;
 		auto& graph = in.Graph;
 		const auto& settings = in.Settings;
 		const auto& input = in.Input;
@@ -301,7 +307,7 @@ namespace Engine
 		auto& stats = in.Stats;
 		std::vector<R::GraphTexture> viewportTextures;
 
-		if (I.viewports->GetStats().Viewports > 0)
+		if (pass != UiPass::World && I.viewports->GetStats().Viewports > 0)
 		{
 			viewportTextures = I.viewports->Record(graph, *I.geometry, in.Geometry, *I.residency,
 				{ I.sceneViewportPipeline.get(), I.sceneViewport.Layout.get(), I.sceneViewportTranslucentPipeline.get() },
@@ -312,26 +318,35 @@ namespace Engine
 
 		stats.UiQuads = 0;
 		// The screen blur between UI layers (RecordPost ran it already when AfterUiLayer is unset).
-		bool blurPending = stats.BlurLevels > 0 && settings.Blur.AfterUiLayer.has_value();
+		bool blurPending = stats.BlurLevels > 0 && settings.Blur.AfterUiLayer.has_value() && pass != UiPass::World;
 		const auto blurBefore = [&](std::int32_t layer)
 		{
 			if (blurPending && layer > *settings.Blur.AfterUiLayer)
 			{
-				target = RecordScreenBlur(graph, in.FeatureView, settings, target, I.FeatureServices());
+				target = RecordScreenBlur(graph, blurView, settings, target, I.FeatureServices());
 				blurPending = false;
 			}
 		};
 
 		if (settings.Ui && !input.Ui.empty() && input.GlyphAtlas)
 		{
-			if (I.attachedAtlas && I.attachedAtlas != input.GlyphAtlas)
+			// Once per frame: a second UI pass (main viewport) reuses the first one's upload,
+			// since the atlas allows one pending frame until CommitFrame or AbortFrame.
+			if (!atlasPending)
 			{
-				I.atlasTextures->Release(lastCompletion);
+				if (I.attachedAtlas && I.attachedAtlas != input.GlyphAtlas)
+				{
+					I.atlasTextures->Release(lastCompletion);
+				}
+
+				I.attachedAtlas = input.GlyphAtlas;
+				// Nothing may throw between Update and the flag, or AbortFrame would skip the atlas.
+				static_assert(std::is_nothrow_move_assignable_v<R::UiAtlasFrame>);
+				I.uiAtlasFrame = I.atlasTextures->Update(graph, *input.GlyphAtlas);
+				atlasPending = true;
 			}
 
-			I.attachedAtlas = input.GlyphAtlas;
-			const auto atlasFrame = I.atlasTextures->Update(graph, *input.GlyphAtlas);
-			atlasPending = true;
+			const R::UiAtlasFrame& atlasFrame = I.uiAtlasFrame;
 			const R::UiRenderProgram program{ I.uiPipeline.get(), I.uiQuad.Layout.get(), I.uiDepthPipeline.get(), I.uiInvertPipeline.get(),
 				I.uiInvertDepthPipeline.get() };
 
@@ -350,6 +365,12 @@ namespace Engine
 			for (const auto& item : input.Ui)
 			{
 				if (!item.Document || item.Opacity <= 0.0f)
+				{
+					continue;
+				}
+
+				// World panels belong to the scene (its depth and rect), overlays to the window.
+				if ((pass == UiPass::World && !item.ClipFromCanvas) || (pass == UiPass::Screen && item.ClipFromCanvas))
 				{
 					continue;
 				}
@@ -441,7 +462,7 @@ namespace Engine
 
 		if (blurPending)
 		{
-			target = RecordScreenBlur(graph, in.FeatureView, settings, target, I.FeatureServices());
+			target = RecordScreenBlur(graph, blurView, settings, target, I.FeatureServices());
 		}
 
 		return target;

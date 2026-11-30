@@ -23,6 +23,7 @@ namespace Swim::Input
 		scanCodeState = {};
 		mouseButtonState = {};
 		gamepads.clear();
+		cursorShape = Platform::CursorShape::Arrow;
 		hasFocus = true;
 		windowSize = {};
 		mouseWheelDelta = 0.0f;

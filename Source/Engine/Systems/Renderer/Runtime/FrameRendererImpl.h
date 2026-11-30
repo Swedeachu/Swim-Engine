@@ -90,8 +90,10 @@ namespace Engine
 		static_assert(sizeof(SkyConstants) == 128);
 
 		// Draws source (the display-referred frame) into target, decoding sRGB for an sRGB target.
+		// With rect: scaled into that rectangle of target, the rest cleared to black.
 		void AddPresentPass(R::RenderGraph& graph, R::GraphTexture source, R::GraphTexture target, S::GraphicsPipeline& pipelineRef,
-			S::PipelineLayout& layoutRef, S::Sampler& samplerRef, bool srgb, std::uint32_t width, std::uint32_t height);
+			S::PipelineLayout& layoutRef, S::Sampler& samplerRef, bool srgb, std::uint32_t width, std::uint32_t height,
+			const PixelRect* rect = nullptr);
 
 		// FXAA or the morphological edges/weights/blend chain, then sharpening, on the
 		// display-referred frame (RGBA8 sRGB-encoded, ScreenAntiAliasing.slang).
@@ -105,6 +107,14 @@ namespace Engine
 		// The dual-filter blur chain over the display-referred frame (ScreenBlur.slang), mixed
 		// back by strength everywhere or inside RenderSettings::Blur.Regions; color when off.
 		R::GraphTexture RecordScreenBlur(R::RenderGraph& graph, const RenderFeatureView& view, const RenderSettings& settings,
+			R::GraphTexture color, RenderFeatureContext::Services services);
+
+		// RenderSettings::Effects, Grade and Fx are doing something this frame.
+		bool ScreenEffectsActive(const RenderSettings& settings);
+
+		// RenderSettings::Effects, Grade and Fx over the display-referred frame
+		// (ScreenEffects.slang); color when every effect is off and the grade is neutral.
+		R::GraphTexture RecordScreenEffects(R::RenderGraph& graph, const RenderFeatureView& view, const RenderSettings& settings,
 			R::GraphTexture color, RenderFeatureContext::Services services);
 
 		// Throws when a creation returned null; what names it in the message.
@@ -227,6 +237,9 @@ namespace Engine
 		std::unique_ptr<R::UiAtlasTextures> atlasTextures;
 		std::unique_ptr<SceneViewports> viewports;
 		const Swim::Text::GlyphAtlas* attachedAtlas = nullptr;
+		// This frame's glyph atlas upload: made by the first UI pass, reused by the next (a
+		// main viewport draws the world panels and the screen UI in two passes).
+		R::UiAtlasFrame uiAtlasFrame;
 
 		// Visibility instances (rebuilt when the page-slot count changes).
 		std::unique_ptr<R::GpuVisibility> visibility;
@@ -319,6 +332,7 @@ namespace Engine
 		// History.
 		std::optional<std::array<float, 16>> previousViewProjection;
 		bool historyBroken = false; // A frame failed: the next starts like a camera cut.
+		ViewportSizer viewportSizer; // The scene's size under a main viewport.
 		std::optional<RenderCamera> lastValidCamera;
 		bool cameraRejected = false; // The latest camera was unusable (logged once per run of them).
 		std::uint64_t frameIndex = 0;
@@ -487,10 +501,20 @@ namespace Engine
 		R::GraphTexture RecordPost(
 			const SceneInputs& in, R::GraphTexture sceneOutput, const std::optional<R::ParticleGraphResources>& particles);
 
+		// Which UI items a RecordUi call draws: all, or with a main viewport the world panels
+		// (on the scene) and then the screen overlays (on the window).
+		enum class UiPass : std::uint8_t
+		{
+			All,
+			World,
+			Screen,
+		};
+
 		// Draws the UI over target by layer, with the screen blur between layers when
-		// RenderSettings::Blur.AfterUiLayer asks for it; returns the final frame.
+		// RenderSettings::Blur.AfterUiLayer asks for it; returns the final frame. windowView: the
+		// view of a window-sized target (the screen pass with a main viewport).
 		R::GraphTexture RecordUi(const SceneInputs& in, R::GraphTexture target, const S::TimelinePoint& lastCompletion, bool& atlasPending,
-			bool& viewportsPending);
+			bool& viewportsPending, UiPass pass = UiPass::All, const RenderFeatureView* windowView = nullptr);
 
 		void PrepareFeatureGeometry(const SceneInputs& in, FeatureGeometry& geometry);
 
@@ -604,6 +628,10 @@ namespace Engine
 			bool LateAcquire = false;
 			bool Cut = false;
 			bool Temporal = false;
+			// With a main viewport: Width x Height is the scene, drawn into this rect of the window.
+			std::uint32_t WindowWidth = 0;
+			std::uint32_t WindowHeight = 0;
+			std::optional<PixelRect> Viewport;
 		};
 
 		struct FrameBuildOutputs

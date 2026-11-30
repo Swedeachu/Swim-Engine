@@ -11,6 +11,13 @@ namespace Engine
 		  shaders(renderDeviceValue.GetDevice(), descValue.ShaderRoot),
 		  drawPath(R::SelectVisibilityDrawPath(renderDeviceValue.GetCapabilities())), desc(descValue)
 	{
+		// Bindless textures as asked, within what the device can bind (half of it, leaving
+		// room for the other tables sharing its heap).
+		if (const std::uint32_t limit = renderDeviceValue.GetCapabilities().Descriptors.MaxBindlessSampledTextures / 2; limit > 0)
+		{
+			desc.BindlessTextures = std::min(desc.BindlessTextures, limit);
+		}
+
 		// SwiftShader advertises drawIndirectCount but implements vkCmdDrawIndexedIndirectCount
 		// as an unsupported stub (nothing is drawn): use the zero-filled fallback there, and
 		// wherever SWIM_FORCE_INDIRECT_FALLBACK=1 asks for it.
@@ -256,8 +263,10 @@ namespace Engine
 		heapDesc.VertexPageSize = desc.VertexPageSize;
 		heapDesc.IndexPageSize = desc.IndexPageSize;
 		heapDesc.MeshletPageSize = 4ull << 20;
-		heapDesc.MaxMeshes = 4096;
-		heapDesc.MaxSubmeshes = 16384;
+		// Thousands of distinct small meshes (characters, items, rebuilt procedural meshes)
+		// are normal; metadata rows are cheap. A full heap warns once (AssetResidencyService).
+		heapDesc.MaxMeshes = 65536;
+		heapDesc.MaxSubmeshes = 262144;
 		heapDesc.MaxPages = 64;
 		heapDesc.DebugName = "Runtime geometry";
 		geometry = std::make_unique<R::GeometryHeap>(device, heapDesc);

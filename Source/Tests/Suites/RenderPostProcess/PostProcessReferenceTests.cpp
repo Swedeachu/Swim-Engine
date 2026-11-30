@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/PostProcess/PostProcessReference.h"
+#include "Engine/Systems/Renderer/Runtime/ScreenGrade.h"
 #include "Tests/Framework/Test.h"
 
 #include <cmath>
@@ -202,6 +203,84 @@ SWIM_TEST("Render.PostProcess.Reference", "GradingDefaultsAreTheIdentityAndEachS
 	params = Pp::BuildPostParams(settings, 0);
 	const auto vivid = Pp::Grade(params, { 0.8f, 0.2f, 0.1f });
 	SWIM_CHECK(vivid[0] > 0.8f && Near(Pp::Luminance(vivid), luma, 2.0e-2f));
+}
+
+SWIM_TEST("Render.PostProcess.Reference", "ScreenGradeIsTheIdentityWhenNeutralAndNeverClipsWithAShoulder")
+{
+	using Grade = Engine::RenderSettings::ColorGradeSettings;
+	std::mt19937 random(7);
+	std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+	const auto near = [](const std::array<float, 3>& a, const std::array<float, 3>& b, float tolerance)
+	{
+		return std::abs(a[0] - b[0]) <= tolerance && std::abs(a[1] - b[1]) <= tolerance && std::abs(a[2] - b[2]) <= tolerance;
+	};
+
+	// Neutral: skipped (no colour flag) and exactly the input.
+	Grade neutral;
+	SWIM_CHECK(neutral.IsNeutral());
+	const Engine::GpuScreenGrade skipped = Engine::BuildScreenGrade(neutral);
+	SWIM_CHECK(skipped.Counts[0] == 0u);
+
+	// Neutral colour operations that still run (grain on) stay the identity too.
+	Grade grain;
+	grain.Grain = 0.2f;
+	SWIM_CHECK(!grain.IsNeutral());
+	const Engine::GpuScreenGrade running = Engine::BuildScreenGrade(grain);
+	SWIM_CHECK(running.Counts[0] == Engine::ScreenGradeColorFlag);
+
+	// An identity LUT fully mixed in changes nothing either.
+	Grade identity;
+	identity.Lut = Engine::IdentityLut(17);
+	identity.LutBlend = 1.0f;
+	const Engine::GpuScreenGrade lut = Engine::BuildScreenGrade(identity);
+	SWIM_CHECK(lut.Counts[0] == (Engine::ScreenGradeColorFlag | Engine::ScreenGradeLutFlag));
+
+	for (int i = 0; i < 200; ++i)
+	{
+		const std::array<float, 3> c{ unit(random), unit(random), unit(random) };
+		SWIM_CHECK(Engine::ApplyColorGrade(skipped, nullptr, c) == c);
+		SWIM_CHECK(near(Engine::ApplyColorGrade(running, nullptr, c), c, 1.0e-5f));
+		SWIM_CHECK(near(Engine::ApplyColorGrade(lut, identity.Lut.get(), c), c, 1.0e-4f));
+	}
+
+	// The shoulder: below the knee unchanged, above it compressed under 1 with the hue kept.
+	Grade hot;
+	hot.Gain = { 4.0f, 4.0f, 4.0f };
+	hot.Shoulder = 0.3f;
+	const Engine::GpuScreenGrade shoulder = Engine::BuildScreenGrade(hot);
+	const auto bright = Engine::ApplyColorGrade(shoulder, nullptr, { 0.9f, 0.5f, 0.2f });
+	SWIM_CHECK(bright[0] < 1.0f && bright[0] > 0.7f);
+	SWIM_CHECK_NEAR(bright[1] / bright[0], 0.5f / 0.9f, 1.0e-4f);
+	SWIM_CHECK(Engine::ApplyColorGrade(shoulder, nullptr, { 0.1f, 0.1f, 0.1f })[0] ==
+		Engine::ApplyColorGrade(shoulder, nullptr, { 0.1f, 0.1f, 0.1f })[1]);
+	SWIM_CHECK_NEAR(Engine::ApplyColorGrade(shoulder, nullptr, { 0.1f, 0.05f, 0.0f })[0], 0.4f, 1.0e-5f);
+
+	// Each control moves the right way.
+	Grade warm;
+	warm.Temperature = 60.0f;
+	const auto warmed = Engine::ApplyColorGrade(Engine::BuildScreenGrade(warm), nullptr, { 0.4f, 0.4f, 0.4f });
+	SWIM_CHECK(warmed[0] > warmed[2]);
+	Grade grey;
+	grey.Saturation = 0.0f;
+	const auto desaturated = Engine::ApplyColorGrade(Engine::BuildScreenGrade(grey), nullptr, { 0.8f, 0.2f, 0.1f });
+	SWIM_CHECK_NEAR(desaturated[0], desaturated[2], 1.0e-6f);
+	Grade lifted;
+	lifted.LiftMaster = 0.1f;
+	SWIM_CHECK_NEAR(Engine::ApplyColorGrade(Engine::BuildScreenGrade(lifted), nullptr, { 0.0f, 0.0f, 0.0f })[1], 0.1f, 1.0e-6f);
+	Grade toned;
+	toned.ShadowTint = { 0.0f, 0.0f, 0.05f };
+	const auto shadow = Engine::ApplyColorGrade(Engine::BuildScreenGrade(toned), nullptr, { 0.02f, 0.02f, 0.02f });
+	SWIM_CHECK(shadow[2] > shadow[0] + 0.04f);
+
+	// .cube files: size, domain and entries; 1D tables and short tables are refused.
+	std::string error;
+	const auto parsed = Engine::ParseCubeLut("TITLE \"t\"\n# comment\nLUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n"
+											 "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+		&error);
+	SWIM_REQUIRE(parsed != nullptr);
+	SWIM_CHECK(parsed->Size == 2 && near(parsed->Sample({ 0.25f, 0.5f, 0.75f }), { 0.25f, 0.5f, 0.75f }, 1.0e-6f));
+	SWIM_CHECK(Engine::ParseCubeLut("LUT_1D_SIZE 4\n0 0 0\n", &error) == nullptr && !error.empty());
+	SWIM_CHECK(Engine::ParseCubeLut("LUT_3D_SIZE 2\n0 0 0\n", &error) == nullptr);
 }
 
 SWIM_TEST("Render.PostProcess.Reference", "HistogramBinsCoverTheLogRangeWithABlackBin")

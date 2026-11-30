@@ -14,6 +14,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <type_traits>
 
 namespace Engine
@@ -96,6 +99,87 @@ namespace Engine
 
 	namespace ReplayAssets
 	{
+
+		namespace
+		{
+
+			constexpr std::string_view BaseColorKey = "material.baseColor";
+			constexpr std::string_view EmissiveKey = "material.emissive";
+
+			struct ScalarParameter
+			{
+				std::string_view Key;
+				float MaterialDesc::*Field;
+			};
+
+			constexpr ScalarParameter ScalarParameters[] = { { "material.metallic", &MaterialDesc::Metallic },
+				{ "material.roughness", &MaterialDesc::Roughness }, { "material.occlusionStrength", &MaterialDesc::OcclusionStrength },
+				{ "material.normalScale", &MaterialDesc::NormalScale } };
+
+		} // namespace
+
+		void RecordMaterialParameters(ReplayCapture& capture, NodeState& node, const MaterialDesc& recorded, const MaterialDesc& now)
+		{
+			if (now.BaseColor != recorded.BaseColor)
+			{
+				node.Set(capture.Name(BaseColorKey), Vec4{ now.BaseColor[0], now.BaseColor[1], now.BaseColor[2], now.BaseColor[3] });
+			}
+
+			if (now.Emissive != recorded.Emissive)
+			{
+				node.Set(capture.Name(EmissiveKey), Vec3{ now.Emissive[0], now.Emissive[1], now.Emissive[2] });
+			}
+
+			for (const auto& [key, field] : ScalarParameters)
+			{
+				if (now.*field != recorded.*field)
+				{
+					node.Set(capture.Name(key), now.*field);
+				}
+			}
+		}
+
+		bool ApplyMaterialParameters(const NodeState& node, const NameTable& names, MaterialDesc& desc)
+		{
+			bool any = false;
+			const auto find = [&](std::string_view key) -> const Value*
+			{
+				const auto id = names.Find(key);
+				return id ? node.Find(*id) : nullptr;
+			};
+
+			if (const Value* value = find(BaseColorKey))
+			{
+				if (const Vec4* v = std::get_if<Vec4>(value))
+				{
+					desc.BaseColor = *v;
+					any = true;
+				}
+			}
+
+			if (const Value* value = find(EmissiveKey))
+			{
+				if (const Vec3* v = std::get_if<Vec3>(value))
+				{
+					desc.Emissive = { (*v)[0], (*v)[1], (*v)[2] };
+					any = true;
+				}
+			}
+
+			for (const auto& [key, field] : ScalarParameters)
+			{
+				if (const Value* value = find(key))
+				{
+					if (const float* f = std::get_if<float>(value))
+					{
+						desc.*field = *f;
+						any = true;
+					}
+				}
+			}
+
+			return any;
+		}
 
 		std::vector<std::uint8_t> EncodeMesh(const ProceduralMeshes::MeshData& mesh)
 		{
@@ -225,8 +309,42 @@ namespace Engine
 		std::uint64_t Session = 0;
 		std::unordered_map<std::uint64_t, AssetId> MeshAssets;
 		std::unordered_map<std::uint64_t, AssetId> TextureAssets;
-		std::unordered_map<std::uint32_t, std::pair<std::uint64_t, AssetId>> MaterialAssets; // Set -> (desc hash, asset).
+
+		// A material asset: its identity hash, the asset and the description it stored.
+		struct RecordedMaterial
+		{
+			std::uint64_t Identity = 0;
+			AssetId Asset = NoAsset;
+			MaterialDesc Stored;
+		};
+
+		std::unordered_map<std::uint32_t, RecordedMaterial> MaterialAssets;					 // By set.
+		std::unordered_map<std::uint64_t, RecordedMaterial> MaterialIdentities;				 // By identity hash.
+		std::unordered_map<std::string, AssetId> SoundAssets;								 // Key -> asset (file read once).
 		std::unordered_map<std::uint64_t, AssetId> EmitterAssets;							 // Desc hash -> asset.
+
+		// Bytes for a key-only asset when the recording caches everything.
+		std::vector<std::uint8_t> KeyBytes(const ReplayCapture& capture, AssetKind kind, std::string_view key) const
+		{
+			if (key.empty() || !capture.CachesAllBytes())
+			{
+				return {};
+			}
+
+			if (Desc.AssetBytes)
+			{
+				return Desc.AssetBytes(kind, key);
+			}
+
+			if (kind != AssetKind::Sound)
+			{
+				return {};
+			}
+
+			std::ifstream in{ std::filesystem::path(key), std::ios::binary };
+			return in ? std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>())
+					  : std::vector<std::uint8_t>{};
+		}
 
 		AssetId MeshAsset(ReplayCapture& capture, const MeshLibrary::MeshHandle& mesh)
 		{
@@ -244,7 +362,10 @@ namespace Engine
 
 			const std::string_view path = Desc.Render.Meshes->FindName(mesh);
 			const auto bytes = MeshBytes.find(id);
-			const std::span<const std::uint8_t> data = bytes == MeshBytes.end() ? std::span<const std::uint8_t>{} : bytes->second;
+			std::span<const std::uint8_t> data = bytes == MeshBytes.end() ? std::span<const std::uint8_t>{} : bytes->second;
+			const std::vector<std::uint8_t> supplied =
+				data.empty() ? KeyBytes(capture, AssetKind::Mesh, path) : std::vector<std::uint8_t>{};
+			data = supplied.empty() ? data : std::span<const std::uint8_t>(supplied);
 			const AssetId asset = path.empty() && data.empty() ? NoAsset : capture.Asset(AssetKind::Mesh, path, data);
 			MeshAssets.emplace(id, asset);
 			return asset;
@@ -266,33 +387,32 @@ namespace Engine
 
 			const std::string_view path = Desc.Render.Meshes->FindTextureName(texture);
 			const auto bytes = TextureBytes.find(id);
-			const std::span<const std::uint8_t> data = bytes == TextureBytes.end() ? std::span<const std::uint8_t>{} : bytes->second;
+			std::span<const std::uint8_t> data = bytes == TextureBytes.end() ? std::span<const std::uint8_t>{} : bytes->second;
+			const std::vector<std::uint8_t> supplied =
+				data.empty() ? KeyBytes(capture, AssetKind::Texture, path) : std::vector<std::uint8_t>{};
+			data = supplied.empty() ? data : std::span<const std::uint8_t>(supplied);
 			const AssetId asset = path.empty() && data.empty() ? NoAsset : capture.Asset(AssetKind::Texture, path, data);
 			TextureAssets.emplace(id, asset);
 			return asset;
 		}
 
-		AssetId MaterialAsset(ReplayCapture& capture, std::uint32_t set)
+		// The asset for a set's material: what identifies it (name, textures, blend, sampling)
+		// picks the asset, so parameter changes keep it (they are recorded as properties).
+		const RecordedMaterial* MaterialAsset(ReplayCapture& capture, std::uint32_t set)
 		{
 			const MaterialDesc* desc = Desc.Render.Materials->Find(set);
 
 			if (!desc)
 			{
-				return NoAsset;
+				return nullptr;
 			}
 
 			Json j = Json::MakeObject();
 			j["name"] = desc->Name;
-			j["baseColor"] = Array(desc->BaseColor.data(), 4);
-			j["metallic"] = desc->Metallic;
-			j["roughness"] = desc->Roughness;
-			j["emissive"] = Array(desc->Emissive.data(), 3);
 			j["blend"] = static_cast<int>(desc->Blend);
 			j["alphaCutoff"] = desc->AlphaCutoff;
 			j["doubleSided"] = desc->DoubleSided;
 			j["pointSampled"] = desc->PointSampled;
-			j["occlusionStrength"] = desc->OcclusionStrength;
-			j["normalScale"] = desc->NormalScale;
 			const std::pair<const char*, const MeshLibrary::TextureHandle*> textures[] = { { "baseColorTexture", &desc->BaseColorTexture },
 				{ "metallicRoughnessTexture", &desc->MetallicRoughnessTexture }, { "normalTexture", &desc->NormalTexture },
 				{ "emissiveTexture", &desc->EmissiveTexture }, { "occlusionTexture", &desc->OcclusionTexture } };
@@ -305,18 +425,30 @@ namespace Engine
 				}
 			}
 
-			const std::string text = j.Dump();
-			const std::uint64_t hash = HashString(text);
+			const std::uint64_t hash = HashString(j.Dump());
 
-			if (const auto found = MaterialAssets.find(set); found != MaterialAssets.end() && found->second.first == hash)
+			if (const auto found = MaterialAssets.find(set); found != MaterialAssets.end() && found->second.Identity == hash)
 			{
-				return found->second.second;
+				return &found->second;
 			}
 
+			if (const auto found = MaterialIdentities.find(hash); found != MaterialIdentities.end())
+			{
+				return &(MaterialAssets[set] = found->second);
+			}
+
+			// The stored description: the identity plus the parameters as they are now.
+			j["baseColor"] = Array(desc->BaseColor.data(), 4);
+			j["metallic"] = desc->Metallic;
+			j["roughness"] = desc->Roughness;
+			j["emissive"] = Array(desc->Emissive.data(), 3);
+			j["occlusionStrength"] = desc->OcclusionStrength;
+			j["normalScale"] = desc->NormalScale;
+			const std::string text = j.Dump();
 			const std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
-			const AssetId asset = capture.Asset(AssetKind::Material, "material:" + desc->Name, bytes, hash);
-			MaterialAssets[set] = { hash, asset };
-			return asset;
+			RecordedMaterial recorded{ hash, capture.Asset(AssetKind::Material, "material:" + desc->Name, bytes, hash), *desc };
+			MaterialIdentities[hash] = recorded;
+			return &(MaterialAssets[set] = std::move(recorded));
 		}
 
 		AssetId EmitterAsset(ReplayCapture& capture, const Swim::Render::ParticleEmitterDesc& desc)
@@ -408,7 +540,9 @@ namespace Engine
 			s.MeshAssets.clear();
 			s.TextureAssets.clear();
 			s.MaterialAssets.clear();
+			s.MaterialIdentities.clear();
 			s.EmitterAssets.clear();
+			s.SoundAssets.clear();
 		}
 
 		if (s.Desc.Cameras)
@@ -429,7 +563,15 @@ namespace Engine
 			const auto& record = s.Sounds[i];
 			ReplayEvent event;
 			event.Kind = capture.Name(Names::Sound);
-			event.Asset = capture.Asset(AssetKind::Sound, s.SoundKeys[i]);
+			const std::string& key = s.SoundKeys[i];
+			auto sound = s.SoundAssets.find(key);
+
+			if (sound == s.SoundAssets.end())
+			{
+				sound = s.SoundAssets.emplace(key, capture.Asset(AssetKind::Sound, key, s.KeyBytes(capture, AssetKind::Sound, key))).first;
+			}
+
+			event.Asset = sound->second;
 
 			if (record.Position)
 			{
@@ -525,10 +667,16 @@ namespace Engine
 				node.Parent = NoNode;
 				node.Pose = world;
 				node.Visible = visible;
-				node.Assets = { s.MeshAsset(capture, renderer.Parts[part].Mesh),
-					s.MaterialAsset(capture, renderer.Parts[part].MaterialSet) };
+				const auto* material = s.MaterialAsset(capture, renderer.Parts[part].MaterialSet);
+				node.Assets = { s.MeshAsset(capture, renderer.Parts[part].Mesh), material ? material->Asset : NoAsset };
 				node.Props.clear();
 				node.Set(shadowKey, HasAny(renderer.Flags, Swim::Render::RenderObjectFlags::CastShadows));
+
+				if (material)
+				{
+					ReplayAssets::RecordMaterialParameters(
+						capture, node, material->Stored, *s.Desc.Render.Materials->Find(renderer.Parts[part].MaterialSet));
+				}
 
 				if (owner != entt::null)
 				{

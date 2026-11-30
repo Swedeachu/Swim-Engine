@@ -22,15 +22,25 @@ namespace Swim::Replay::Internal
 	struct Context
 	{
 		Tooling::ToolServer* Server = nullptr;
-		ReplayPlayer* Player = nullptr;
+		ReplayPlayer* Player = nullptr; // The edited player: Main, or a sequence item's (sequence.focus).
 		ReplayToolsDesc Desc;
+		ReplayPlayer* Main = nullptr;
+		std::filesystem::path MainProjectPath;
+		// The focused sequence item (-1: none) and what it opened, to find it again after edits.
+		int Focus = -1;
+		std::string FocusRecording;
+		std::string FocusProject;
 	};
 
 	NodeId RequireNode(const Json& args, const char* field = "node");
 
 	NodeId OptionalNode(const Json& args, const char* field);
 
-	Ease ReadEase(const Json& args);
+	// The "ease" (default linear) and "overshoot" (back eases) arguments.
+	EaseSpec ReadEase(const Json& args);
+
+	// A sequence item by "name" or "index" (ReplaySequenceTools.cpp).
+	std::size_t RequireSequenceItem(SequencePlayer& sequence, const Json& args);
 
 	double ReadTime(const Json& args, const ReplayPlayer& player);
 
@@ -70,7 +80,7 @@ namespace Swim::Replay::Internal
 
 	Json EaseOrSmoothSchema();
 
-	Ease ReadEaseOr(const Json& args, Ease fallback);
+	EaseSpec ReadEaseOr(const Json& args, Ease fallback);
 
 	// Decoded music and what was found in it, kept for the current path.
 	struct MusicCache
@@ -112,5 +122,8 @@ namespace Swim::Replay::Internal
 
 	// Lights and grading.
 	void RegisterLightingTools(const std::shared_ptr<Context>& c, const AddTool& add, const EditProject& edit);
+
+	// camera.orbit, camera.follow, camera.damping, camera.spline (ReplayRigTools.cpp).
+	void RegisterRigTools(const std::shared_ptr<Context>& c, const AddTool& add, const EditProject& edit);
 
 } // namespace Swim::Replay::Internal

@@ -48,7 +48,7 @@ namespace Swim::Replay::Internal
 				{
 					const NodeId id = RequireNode(args);
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEase(args);
+					const EaseSpec ease = ReadEase(args);
 					const auto position = ReadVec3(args, "position");
 					const auto rotation = ReadRotation(args);
 					const auto scale = ReadVec3(args, "scale");
@@ -125,7 +125,7 @@ namespace Swim::Replay::Internal
 					const NodeId id = RequireNode(args);
 					const std::string name = args["name"].AsString();
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEase(args);
+					const EaseSpec ease = ReadEase(args);
 					const Value value = ValueFromJson(args["value"]);
 					edit(
 						[&](ReplayProject& project)

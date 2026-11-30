@@ -1,12 +1,16 @@
 #include "Engine/Systems/Renderer/Runtime/SceneViewports.h"
 #include "Engine/Systems/Renderer/Geometry/GeometryHeap.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderCommandContext.h"
+#include "Engine/Systems/Renderer/RenderGraph/RenderGraphExecutor.h"
+#include "Engine/Systems/Renderer/RenderGraph/RenderGraphTransfers.h"
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
 #include "Engine/Systems/Renderer/ScreenSpace/ScreenSpaceReference.h"
 #include "Engine/Systems/Renderer/Visibility/RenderViewDesc.h"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <span>
 #include <stdexcept>
 
 namespace Engine
@@ -126,6 +130,14 @@ namespace Engine
 		std::vector<SceneViewportScene> Queue;
 		std::size_t Recorded = 0; // Queued scenes drawn this frame (dropped on CommitFrame).
 		bool Written = false;	  // Drawn or cleared this frame.
+		// Readback: wanted after this many queued scenes; recorded this frame; submitted
+		// (to collect before the next execution); collected pixels.
+		std::optional<std::size_t> ReadbackAfter;
+		std::optional<std::size_t> ReadbackAfterBefore; // Put back when the frame aborts.
+		std::optional<R::GraphReadback> Readback;
+		bool ReadbackSubmitted = false;
+		std::vector<std::uint8_t> Pixels;
+		bool PixelsReady = false;
 	};
 
 	struct SceneViewports::Retired
@@ -343,6 +355,69 @@ namespace Engine
 	{
 		const auto* viewport = Find(handle);
 		return viewport && viewport->Queue.empty();
+	}
+
+	void SceneViewports::RequestReadback(SceneViewportHandle handle)
+	{
+		auto* viewport = Find(handle);
+
+		if (!viewport)
+		{
+			throw std::invalid_argument("Scene viewport: invalid handle");
+		}
+
+		viewport->ReadbackAfter = viewport->Queue.size();
+		viewport->PixelsReady = false;
+	}
+
+	bool SceneViewports::TakeReadback(SceneViewportHandle handle, std::vector<std::uint8_t>& rgba)
+	{
+		auto* viewport = Find(handle);
+
+		if (!viewport || !viewport->PixelsReady)
+		{
+			return false;
+		}
+
+		rgba = std::move(viewport->Pixels);
+		viewport->Pixels = {};
+		viewport->PixelsReady = false;
+		return true;
+	}
+
+	void SceneViewports::CollectReadbacks(R::RenderGraphExecutor& executor)
+	{
+		for (auto& slot : viewports)
+		{
+			auto& viewport = *slot;
+
+			if (!viewport.Readback || !viewport.ReadbackSubmitted)
+			{
+				continue;
+			}
+
+			viewport.Pixels.resize(std::size_t(viewport.Desc.Width) * viewport.Desc.Height * 4);
+			const auto destination = std::as_writable_bytes(std::span(viewport.Pixels));
+			auto status = executor.TryReadback(viewport.Readback->Buffer, destination);
+
+			if (status == S::ReadbackStatus::NotReady)
+			{
+				// Only while a readback is due: the CPU waits for the frame that recorded it.
+				executor.Wait();
+				status = executor.TryReadback(viewport.Readback->Buffer, destination);
+			}
+
+			viewport.PixelsReady = status == S::ReadbackStatus::Ready;
+
+			if (!viewport.PixelsReady)
+			{
+				viewport.Pixels.clear();
+				viewport.ReadbackAfter = viewport.ReadbackAfter.value_or(0); // Lost (a failed frame ran since): again.
+			}
+
+			viewport.Readback.reset();
+			viewport.ReadbackSubmitted = false;
+		}
 	}
 
 	SceneViewportStats SceneViewports::GetStats() const
@@ -783,6 +858,7 @@ namespace Engine
 			{
 				if (viewport.Initialized)
 				{
+					RecordReadback(graph, viewport, texture);
 					continue;
 				}
 
@@ -792,15 +868,37 @@ namespace Engine
 
 			viewport.Written = true;
 			AddViewportPass(graph, program, bindlessTable, viewport.Desc, viewport.Initialized, texture, pages, std::move(batch));
+			RecordReadback(graph, viewport, texture);
 		}
 
 		return textures;
+	}
+
+	void SceneViewports::RecordReadback(R::RenderGraph& graph, Viewport& viewport, R::GraphTexture texture)
+	{
+		if (!viewport.ReadbackAfter || viewport.Recorded < *viewport.ReadbackAfter || viewport.Readback ||
+			!(viewport.Initialized || viewport.Written))
+		{
+			return;
+		}
+
+		viewport.Readback = R::AddTextureReadback(
+			graph, viewport.Desc.DebugName + " readback", texture, { 0, {}, {}, { viewport.Desc.Width, viewport.Desc.Height, 1 } });
+		viewport.ReadbackAfterBefore = viewport.ReadbackAfter;
+		viewport.ReadbackAfter.reset();
 	}
 
 	void SceneViewports::CommitFrame()
 	{
 		for (auto& viewport : viewports)
 		{
+			if (viewport->ReadbackAfter)
+			{
+				*viewport->ReadbackAfter -= std::min(*viewport->ReadbackAfter, viewport->Recorded);
+			}
+
+			viewport->ReadbackSubmitted = viewport->Readback.has_value();
+			viewport->ReadbackAfterBefore.reset();
 			drawn += viewport->Recorded;
 			viewport->Queue.erase(viewport->Queue.begin(), viewport->Queue.begin() + std::ptrdiff_t(viewport->Recorded));
 			viewport->Initialized = viewport->Initialized || viewport->Written;
@@ -826,6 +924,13 @@ namespace Engine
 	{
 		for (auto& viewport : viewports)
 		{
+			if (viewport->Readback && !viewport->ReadbackSubmitted)
+			{
+				viewport->Readback.reset();
+				viewport->ReadbackAfter = viewport->ReadbackAfterBefore;
+			}
+
+			viewport->ReadbackAfterBefore.reset();
 			viewport->Recorded = 0;
 			viewport->Written = false;
 		}

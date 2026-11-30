@@ -1,6 +1,7 @@
 #include "Engine/Components/Pickable.h"
 #include "Engine/Components/Transform.h"
 #include "Engine/Math/Ray.h"
+#include "Engine/Math/ViewportRect.h"
 #include "Engine/Systems/Camera/Camera.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Physics/RigidBody.h"
@@ -113,6 +114,73 @@ SWIM_TEST("Engine.Picking", "ScreenAndWorldRoundTripThroughTheCamera")
 	const auto fromSystem = cameras.WorldToScreen(point);
 	SWIM_REQUIRE(fromSystem.has_value());
 	SWIM_CHECK(Near(*fromSystem, *screen, 1e-3f));
+}
+
+SWIM_TEST("Engine.Picking", "TheMainViewportSetsTheAspectAndMapsScreenPoints")
+{
+	// The default viewport is the whole surface: nothing changes.
+	CameraSystem cameras;
+	cameras.SetSurfaceSize(1600, 900);
+	SWIM_CHECK(cameras.GetMainViewport().IsFull(1600, 900));
+	SWIM_CHECK_NEAR(cameras.GetCamera().GetAspect(), 16.0f / 9.0f, 1e-6f);
+
+	// The right half, top two thirds: an 800 x 600 rect at (800, 0).
+	cameras.SetMainViewport({ 0.5f, 0.0f, 0.5f, 2.0f / 3.0f });
+	const PixelRect rect = cameras.GetMainViewportPixels();
+	SWIM_CHECK(rect == (PixelRect{ 800, 0, 800, 600 }));
+	SWIM_CHECK_NEAR(cameras.GetCamera().GetAspect(), 800.0f / 600.0f, 1e-6f);
+	const auto projection = cameras.GetCamera().GetProjectionRowMajor();
+	SWIM_CHECK_NEAR(projection[5] / projection[0], 800.0f / 600.0f, 1e-5f); // The projection follows the rect.
+
+	// The rect's centre looks along the forward axis; points round-trip in window pixels.
+	auto& camera = cameras.GetCamera();
+	camera.SetFieldOfView(60.0f);
+	camera.LookAt({ 1, 2, 8 }, { 0, 0.5f, 0 });
+	SWIM_CHECK(glm::dot(cameras.ScreenPointToRay(1200.0f, 300.0f).Direction, camera.GetForward()) > 0.99999f);
+	const glm::vec3 point{ -1.5f, 1.2f, -2.0f };
+	const auto screen = cameras.WorldToScreen(point);
+	SWIM_REQUIRE(screen.has_value());
+	SWIM_CHECK(screen->x >= 800.0f && screen->x <= 1600.0f && screen->y <= 600.0f);
+	const auto ray = cameras.ScreenPointToRay(screen->x, screen->y);
+	SWIM_CHECK(Near(ray.At(Q::ClosestT(ray, point)), point, 1e-3f));
+	SWIM_CHECK(Near(cameras.ScreenToWorld(screen->x, screen->y, glm::length(point - camera.GetPosition())), point, 1e-3f));
+
+	// A resize keeps the rect's share of the surface.
+	cameras.SetSurfaceSize(1000, 1000);
+	SWIM_CHECK(cameras.GetMainViewportPixels() == (PixelRect{ 500, 0, 500, 667 }));
+	SWIM_CHECK_NEAR(cameras.GetCamera().GetAspect(), 500.0f / 667.0f, 1e-6f);
+
+	// Bad rects fall back to (or stay inside) the surface.
+	cameras.SetMainViewport({ 0.9f, 0.9f, 0.5f, 0.5f });
+	SWIM_CHECK(cameras.GetMainViewportPixels() == (PixelRect{ 900, 900, 100, 100 }));
+	cameras.SetMainViewport({ 0.0f, 0.0f, std::nanf(""), 1.0f });
+	SWIM_CHECK(cameras.GetMainViewport().IsFull(1000, 1000));
+	cameras.SetMainViewport({ 0.2f, 0.2f, 0.0f, 0.5f });
+	SWIM_CHECK(cameras.GetMainViewport().IsFull(1000, 1000));
+}
+
+SWIM_TEST("Engine.Picking", "ViewportSizerHoldsTheSceneSizeWhileTheRectIsDragged")
+{
+	ViewportSizer sizer;
+	using Size = std::array<std::uint32_t, 2>;
+	SWIM_CHECK(sizer.Update(800, 450) == (Size{ 800, 450 })); // The first size is taken at once.
+
+	// Dragging changes the rect every frame: the scene keeps its size.
+	for (std::uint32_t i = 1; i <= 20; ++i)
+	{
+		SWIM_CHECK(sizer.Update(800 + i * 4, 450) == (Size{ 800, 450 }));
+	}
+
+	// Once the rect holds still, the new size is taken after SettleFrames frames.
+	for (std::uint32_t i = 1; i < ViewportSizer::SettleFrames; ++i)
+	{
+		SWIM_CHECK(sizer.Update(900, 450) == (Size{ 800, 450 }));
+	}
+
+	SWIM_CHECK(sizer.Update(900, 450) == (Size{ 900, 450 }));
+	// A jump past double or half (showing or hiding a panel) is taken at once.
+	SWIM_CHECK(sizer.Update(1920, 1080) == (Size{ 1920, 1080 }));
+	SWIM_CHECK(sizer.Update(400, 1080) == (Size{ 400, 1080 }));
 }
 
 SWIM_TEST("Engine.Picking", "ScenePickingReturnsTheClosestEntityAndHonoursFilters")

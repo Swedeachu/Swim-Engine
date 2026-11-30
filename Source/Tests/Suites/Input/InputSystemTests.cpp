@@ -162,3 +162,21 @@ SWIM_TEST("Input.ActionMap", "LookCurveReplacesTheDefaultScaling")
 	actions.SetLookCurve({});
 	SWIM_CHECK_EQUAL(actions.GetLookDelta().X, 5.0f);
 }
+
+SWIM_TEST("Input.InputSystem", "CursorShapeRequestStaysUntilChangedAndResets")
+{
+	using Swim::Platform::CursorShape;
+	Swim::Input::InputSystem input;
+	input.Reset();
+	SWIM_CHECK(input.GetCursorShape() == CursorShape::Arrow);
+
+	// A splitter hovered: the request holds across frames until the UI sets Arrow again.
+	input.SetCursorShape(CursorShape::ResizeHorizontal);
+	input.AdvanceFrame();
+	SWIM_CHECK(input.GetCursorShape() == CursorShape::ResizeHorizontal);
+	input.SetCursorShape(CursorShape::Arrow);
+	SWIM_CHECK(input.GetCursorShape() == CursorShape::Arrow);
+	input.SetCursorShape(CursorShape::IBeam);
+	input.Reset();
+	SWIM_CHECK(input.GetCursorShape() == CursorShape::Arrow);
+}

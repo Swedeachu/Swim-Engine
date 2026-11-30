@@ -34,7 +34,7 @@ namespace Swim::Replay::Internal
 
 					const bool clear = args["clear"].AsBool();
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEase(args);
+					const EaseSpec ease = ReadEase(args);
 					const Value value = clear ? Value(false) : ValueFromJson(args["value"]);
 					edit(
 						[&](ReplayProject& project)

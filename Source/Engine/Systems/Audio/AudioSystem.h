@@ -254,6 +254,12 @@ namespace Engine
 
 		bool IsPlaying(VoiceHandle voice) const;
 
+		// Where a playing voice is in its sound (seconds from the start of the file, as the
+		// audio thread last saw it: updated every few milliseconds, a device period ahead of
+		// what is heard). Empty for stale handles, before the voice has started, and when
+		// audio is off. Lets timelines follow the audio clock.
+		std::optional<double> GetPlaybackSeconds(VoiceHandle voice) const;
+
 		// A bus under parent with its own saved volume variable audio_volume_<name>.
 		BusHandle AddBus(std::string name, BusHandle parent = AudioBus::Master);
 

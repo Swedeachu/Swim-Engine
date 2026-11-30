@@ -224,7 +224,7 @@ namespace Swim::Replay::Internal
 						throw ToolError("no path named '" + pathName + "'");
 					}
 
-					const Ease ease = ReadEaseOr(args, Ease::Smooth);
+					const EaseSpec ease = ReadEaseOr(args, Ease::Smooth);
 					const NodeId relativeTo = OptionalNode(args, "relativeTo");
 					const double t = ReadTime(args, *c->Player);
 					edit(
@@ -287,7 +287,7 @@ namespace Swim::Replay::Internal
 					}
 
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEase(args);
+					const EaseSpec ease = ReadEase(args);
 					const auto point = ReadVec3(args, "point");
 					const auto offset = ReadVec3(args, "offset");
 					const auto direction = ReadVec3(args, "direction");

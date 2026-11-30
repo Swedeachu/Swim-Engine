@@ -43,7 +43,7 @@ namespace Swim::Replay::Internal
 					}
 
 					const double t = ReadTime(args, *c->Player);
-					const Ease ease = ReadEase(args);
+					const EaseSpec ease = ReadEase(args);
 					const auto position = ReadVec3(args, "position");
 					const auto rotation = ReadRotation(args);
 					const auto lookAt = ReadVec3(args, "lookAt");

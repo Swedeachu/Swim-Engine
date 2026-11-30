@@ -6,7 +6,9 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace Swim::Replay
@@ -22,13 +24,60 @@ namespace Swim::Replay
 		Out,	// Decelerate.
 		Spline, // Catmull-Rom through the neighbouring keys (smooth camera paths).
 		Bezier, // A cubic Bezier shaped by this key's OutHandle and the next key's InHandle.
+		// The standard families, each in (accelerate), out (decelerate) and in_out. Back
+		// overshoots by the key's Overshoot (the others stay within 0..1 and never turn back).
+		SineIn,
+		SineOut,
+		SineInOut,
+		QuadIn,
+		QuadOut,
+		QuadInOut,
+		CubicIn,
+		CubicOut,
+		CubicInOut,
+		QuartIn,
+		QuartOut,
+		QuartInOut,
+		QuintIn,
+		QuintOut,
+		QuintInOut,
+		ExpoIn,
+		ExpoOut,
+		ExpoInOut,
+		CircIn,
+		CircOut,
+		CircInOut,
+		BackIn,
+		BackOut,
+		BackInOut,
 	};
 
+	// The usual back overshoot (about 10%).
+	inline constexpr float DefaultOvershoot = 1.70158f;
+
+	// An ease with its back overshoot, as a key stores them (converts from and to Ease).
+	struct EaseSpec
+	{
+		EaseSpec(Ease ease = Ease::Linear, float overshoot = DefaultOvershoot) : Kind(ease), Overshoot(overshoot) {}
+
+		operator Ease() const { return Kind; }
+
+		Ease Kind;
+		float Overshoot;
+	};
+
+	// Names: step, linear, smooth, in, out, spline, bezier, and <family>_in, <family>_out,
+	// <family>_in_out for sine, quad, cubic, quart, quint, expo, circ and back.
 	const char* ToString(Ease ease);
 
 	bool ParseEase(std::string_view text, Ease& ease);
 
-	float ApplyEase(Ease ease, float t);
+	// Every ease name, in enum order.
+	const std::vector<std::string_view>& EaseNames();
+
+	bool IsBackEase(Ease ease);
+
+	float ApplyEase(Ease ease, float t, float overshoot = DefaultOvershoot);
 
 	// The Bezier ease of one segment, in segment-normalized (time fraction, value fraction)
 	// space: P0 = (0, 0), P1 = out, P2 = (1, 1) + in, P3 = (1, 1). Handle x is clamped into
@@ -123,6 +172,12 @@ namespace Swim::Replay
 		// defaults give flat tangents (ease in and out); (1/3, 1/3) and (-1/3, -1/3) is linear.
 		std::array<float, 2> OutHandle{ 1.0f / 3.0f, 0.0f };
 		std::array<float, 2> InHandle{ -1.0f / 3.0f, 0.0f };
+		float Overshoot = DefaultOvershoot; // Back eases only.
+		// Spatial tangents (Vec3 tracks only; ignored for other types), as offsets from Data.
+		// This key's SpatialOut and the next key's SpatialIn make the path between them a cubic
+		// Bezier. With neither set the segment keeps its usual straight or spline shape.
+		std::optional<Vec3> SpatialIn;
+		std::optional<Vec3> SpatialOut;
 
 		bool HasDefaultHandles() const
 		{
@@ -140,7 +195,77 @@ namespace Swim::Replay
 			return BezierEase(a.OutHandle, b.InHandle, t);
 		}
 
-		return a.Interp == Ease::Spline ? std::clamp(t, 0.0f, 1.0f) : ApplyEase(a.Interp, t);
+		return a.Interp == Ease::Spline ? std::clamp(t, 0.0f, 1.0f) : ApplyEase(a.Interp, t, a.Overshoot);
+	}
+
+	// Whether the segment a -> b follows a spatial Bezier path (Vec3 tracks).
+	template <typename T> bool HasSpatialPath(const TrackKey<T>& a, const TrackKey<T>& b)
+	{
+		return a.SpatialOut.has_value() || b.SpatialIn.has_value();
+	}
+
+	// The point at fraction (0 at a, 1 at b) of the spatial path a -> b: the cubic Bezier
+	// a, a + a.SpatialOut, b + b.SpatialIn, b, travelled at constant speed so the segment's
+	// temporal ease alone sets the timing. Fractions outside 0..1 (back eases) extrapolate
+	// the curve.
+	inline Vec3 SpatialPathPoint(const TrackKey<Vec3>& a, const TrackKey<Vec3>& b, float fraction)
+	{
+		Vec3 c1 = a.Data;
+		Vec3 c2 = b.Data;
+
+		for (std::size_t i = 0; i < 3; ++i)
+		{
+			c1[i] += a.SpatialOut ? (*a.SpatialOut)[i] : 0.0f;
+			c2[i] += b.SpatialIn ? (*b.SpatialIn)[i] : 0.0f;
+		}
+
+		const auto curve = [&](float u)
+		{
+			const float v = 1.0f - u;
+			const float w0 = v * v * v;
+			const float w1 = 3.0f * v * v * u;
+			const float w2 = 3.0f * v * u * u;
+			const float w3 = u * u * u;
+			Vec3 p;
+
+			for (std::size_t i = 0; i < 3; ++i)
+			{
+				p[i] = w0 * a.Data[i] + w1 * c1[i] + w2 * c2[i] + w3 * b.Data[i];
+			}
+
+			return p;
+		};
+
+		if (!(fraction > 0.0f && fraction < 1.0f))
+		{
+			return std::isfinite(fraction) ? curve(fraction) : a.Data;
+		}
+
+		constexpr std::size_t Samples = 24;
+		std::array<float, Samples + 1> length{};
+		Vec3 previous = a.Data;
+
+		for (std::size_t s = 1; s <= Samples; ++s)
+		{
+			const Vec3 p = curve(static_cast<float>(s) / Samples);
+			const float dx = p[0] - previous[0];
+			const float dy = p[1] - previous[1];
+			const float dz = p[2] - previous[2];
+			length[s] = length[s - 1] + std::sqrt(dx * dx + dy * dy + dz * dz);
+			previous = p;
+		}
+
+		if (length[Samples] <= 0.0f)
+		{
+			return a.Data;
+		}
+
+		const float target = fraction * length[Samples];
+		const std::size_t s = std::clamp<std::size_t>(
+			static_cast<std::size_t>(std::upper_bound(length.begin(), length.end(), target) - length.begin()), 1, Samples);
+		const float piece = length[s] - length[s - 1];
+		const float local = piece > 0.0f ? (target - length[s - 1]) / piece : 0.0f;
+		return curve((static_cast<float>(s - 1) + local) / Samples);
 	}
 
 	// Keyframed values over time. Before the first key the first value holds, after the
@@ -155,7 +280,7 @@ namespace Swim::Replay
 
 		// Adds a key or replaces the one at (nearly) the same time. Returns its index.
 		// A non-finite time is ignored (returns Keys.size()).
-		std::size_t Set(double time, T value, Ease ease = Ease::Linear)
+		std::size_t Set(double time, T value, EaseSpec ease = Ease::Linear)
 		{
 			if (!std::isfinite(time))
 			{
@@ -171,11 +296,14 @@ namespace Swim::Replay
 			if (at != Keys.end() && std::abs(at->Time - time) <= Epsilon)
 			{
 				at->Data = std::move(value);
-				at->Interp = ease;
+				at->Interp = ease.Kind;
+				at->Overshoot = ease.Overshoot;
 				return static_cast<std::size_t>(at - Keys.begin());
 			}
 
-			return static_cast<std::size_t>(Keys.insert(at, TrackKey<T>{ time, std::move(value), ease }) - Keys.begin());
+			TrackKey<T> key{ time, std::move(value), ease.Kind };
+			key.Overshoot = ease.Overshoot;
+			return static_cast<std::size_t>(Keys.insert(at, std::move(key)) - Keys.begin());
 		}
 
 		// Removes the key nearest to time within tolerance.
@@ -237,6 +365,14 @@ namespace Swim::Replay
 				return a.Data;
 			}
 
+			if constexpr (std::is_same_v<T, Vec3>)
+			{
+				if (HasSpatialPath(a, b))
+				{
+					return SpatialPathPoint(a, b, EvaluateSegmentFraction(a, b, t));
+				}
+			}
+
 			if (a.Interp == Ease::Spline)
 			{
 				const T& p0 = i > 0 ? Keys[i - 1].Data : a.Data;
@@ -249,5 +385,75 @@ namespace Swim::Replay
 
 		static constexpr double Epsilon = 1.0e-6;
 	};
+
+	// Points along a Vec3 track's path for drawing it: perSegment points per segment (evenly
+	// spaced along spatial paths, even in time otherwise) plus the last key. A step segment
+	// adds only its first key.
+	inline std::vector<Vec3> SamplePath(const Track<Vec3>& track, std::size_t perSegment = 16)
+	{
+		std::vector<Vec3> points;
+
+		if (track.Keys.empty())
+		{
+			return points;
+		}
+
+		perSegment = std::max<std::size_t>(perSegment, 1);
+
+		for (std::size_t k = 0; k + 1 < track.Keys.size(); ++k)
+		{
+			const TrackKey<Vec3>& a = track.Keys[k];
+			const TrackKey<Vec3>& b = track.Keys[k + 1];
+			const std::size_t count = a.Interp == Ease::Step ? 1 : perSegment;
+
+			for (std::size_t s = 0; s < count; ++s)
+			{
+				const float f = static_cast<float>(s) / static_cast<float>(perSegment);
+
+				if (a.Interp != Ease::Step && HasSpatialPath(a, b))
+				{
+					points.push_back(SpatialPathPoint(a, b, f));
+				}
+				else
+				{
+					points.push_back(track.Evaluate(a.Time + (b.Time - a.Time) * f).value_or(a.Data));
+				}
+			}
+		}
+
+		points.push_back(track.Keys.back().Data);
+		return points;
+	}
+
+	struct SpatialTangents
+	{
+		Vec3 In{};
+		Vec3 Out{};
+	};
+
+	// Smooth starting tangents for key index (Catmull-Rom through its neighbours), for an
+	// editor to fill in when the user first pulls out a key's handles. Zero at an index
+	// outside the track.
+	inline SpatialTangents AutoSpatialTangents(const Track<Vec3>& track, std::size_t index)
+	{
+		SpatialTangents tangents;
+
+		if (index >= track.Keys.size())
+		{
+			return tangents;
+		}
+
+		const Vec3& previous = track.Keys[index > 0 ? index - 1 : index].Data;
+		const Vec3& next = track.Keys[index + 1 < track.Keys.size() ? index + 1 : index].Data;
+
+		for (std::size_t i = 0; i < 3; ++i)
+		{
+			const float third = (next[i] - previous[i]) / 6.0f;
+			tangents.Out[i] = third;
+			tangents.In[i] = -third;
+		}
+
+		return tangents;
+	}
 
 } // namespace Swim::Replay

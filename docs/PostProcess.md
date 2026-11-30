@@ -123,10 +123,28 @@ settings.Blur.Regions[0] = { x0, y0, x1, y1 }; // frame pixels, x1/y1 exclusive 
 - **Between UI layers:** `UiDrawItem::Layer` orders the UI (lower first, list order within a layer). Inside one document, `UiStyle::Layer` puts a subtree in another layer (nearest ancestor-or-self with a nonzero value; popups and tooltips follow their anchor, tooltip target or the node focused when they opened); a quad draws in layer `item.Layer + node layer`, so one document's HUD and menus can sit on either side of the blur. With `Blur.AfterUiLayer = L` the blur runs after the layers `<= L` instead of before all UI, so e.g. a HUD at layer 0 is blurred with the scene and a menu at layer 1 stays sharp on top (`AfterUiLayer = 0`). Unset (the default) blurs before any UI. Strength 0 still records nothing.
 - **Both back ends** (the passes are ordinary runtime compute programs). `RenderStats::BlurLevels` reports the levels a frame used (0 = off).
 
+## Screen effects
+
+`RenderSettings::Effects` holds edit and transition effects on the finished frame. They run in one pass, `ScreenEffects.slang`, after the screen blur when that runs before the UI (otherwise before the UI). When every effect is off (`Effects.Active()` is false) the pass isn't recorded and costs nothing. In linear light, in this order:
+
+- **Streaks:** `MotionBlur` (streak length in pixels at 1080p, scaled with the height, at `MotionBlurAngle` degrees) and `ZoomBlur` (0..1 of the way to `ZoomCenter`). Both use 16 taps with a per-pixel jitter.
+- **Chromatic aberration:** `ChromaticAberration`, the red/blue split at the corners as a fraction of the width.
+- **Exposure:** `Exposure`, in stops.
+- **Vignette:** `Vignette`, 0..1.
+- **Flash:** `Flash`, a screen blend toward `FlashColor`.
+- **Fade:** `Fade`, a cover of `FadeColor`.
+- **Bars:** `Letterbox` (0..1) toward `LetterboxAspect`. The bars are top and bottom when the frame is narrower than the aspect, and at the sides when it is wider.
+
+**Colour grade** (`RenderSettings::Grade`, `ColorGradeSettings`): in the same pass, display-referred (after tone mapping) in linear light, in this order: white balance (`Temperature`, `Tint`), lift, gain and gamma (RGB times master), `Contrast` around `Pivot`, `Saturation` and `Vibrance`, split toning (`ShadowTint`, `MidTint`, `HighlightTint`), the optional 3D LUT (`Lut`, a parsed `.cube` applied to the display encoding with trilinear filtering, mixed by `LutBlend`), the `Shoulder` highlight roll-off (by the largest channel, so hues hold), then `Grain` (seeded by `GrainSeed`) and `Sharpen` (skipped on frames with streaks). A neutral grade (`IsNeutral()`) skips the colour work. `ScreenGrade.h` has the parser (`ParseCubeLut`, `LoadCubeLut`) and `ApplyColorGrade`, the CPU reference the tests check.
+
+**Screen-space FX** (`RenderSettings::Fx`): `Shockwaves` (refraction rings: `Radius` and `Thickness` in frame heights, `Strength`) push the sampled image outward around the ring; `Sparks` (`ScreenSparkBurst`) are additive streaks built on the CPU from `Seed` and `Age`, so a frame is the same however it was reached. Each sits at a world point projected through the frame's view-projection, or a screen point. At most 8 shockwaves and 512 sparks are drawn.
+
+The pass runs when effects, a grade or FX are active (`ScreenEffectsActive`). `RenderStats::ScreenEffects` reports whether it ran. Replay sequences drive these settings through `Engine::ApplySequenceEffects` and `Engine::ApplySequenceFx` (see Replay.md).
+
 ## Not yet
 
 - Depth of field and motion blur (later). AO, reflections and fog ([Screen-space effects](ScreenSpace.md), item 76) and TAA (item 75) run before this stack: `TemporalAntiAliasing`'s output is a valid `PostProcessFrame::Source` (see [Temporal anti-aliasing](TemporalAntiAliasing.md)).
-- A 3D grading LUT and user LUT import.
+- A 3D grading LUT before tone mapping (the sequence grade's LUT runs on the finished frame).
 - Local exposure.
 - Physical camera (aperture, shutter, ISO) presets.
 - Writing to the swapchain, and HDR mastering metadata (`VK_EXT_hdr_metadata`). The engine wiring (item 56) connects the output to presentation.

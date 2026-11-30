@@ -19,6 +19,7 @@ namespace Swim::Render
 	struct GeometryGraphResources;
 	class GeometryHeap;
 	class AssetResidencyService;
+	class RenderGraphExecutor;
 
 } // namespace Swim::Render
 
@@ -145,6 +146,15 @@ namespace Engine
 		// True once every draw queued for the viewport has been rendered.
 		bool IsIdle(SceneViewportHandle viewport) const;
 
+		// Reads the texture back once every draw queued before this call has been rendered
+		// (the copy rides along with a frame; nothing waits for the GPU on its own). Throws
+		// std::invalid_argument for an invalid handle.
+		void RequestReadback(SceneViewportHandle viewport);
+
+		// The pixels of a finished readback (RGBA8 sRGB, top row first, Width x Height),
+		// moved out; false while it is not done.
+		bool TakeReadback(SceneViewportHandle viewport, std::vector<std::uint8_t>& rgba);
+
 		SceneViewportStats GetStats() const;
 
 		// Frame renderer side. Record imports every viewport (ShaderRead after the frame)
@@ -159,6 +169,11 @@ namespace Engine
 		void RetireAfter(const Swim::Rhi::TimelinePoint& completion);
 
 		void AbortFrame();
+
+		// Before the next frame: copies out the readbacks the last one recorded, given the
+		// executor that ran it (with several frame slots, that slot's; its results last until
+		// that executor's next Execute).
+		void CollectReadbacks(Swim::Render::RenderGraphExecutor& executor);
 
 		void Collect();
 
@@ -189,6 +204,8 @@ namespace Engine
 		Viewport* Find(SceneViewportHandle handle);
 
 		const Viewport* Find(SceneViewportHandle handle) const;
+
+		void RecordReadback(Swim::Render::RenderGraph& graph, Viewport& viewport, Swim::Render::GraphTexture texture);
 
 		Swim::Rhi::Device& device;
 		Swim::Render::BindlessResourceTable& bindless;

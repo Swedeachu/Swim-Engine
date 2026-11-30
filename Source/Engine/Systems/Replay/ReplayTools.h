@@ -32,6 +32,12 @@ namespace Swim::Replay
 		SequencePlayer* Sequence = nullptr;
 		// Where sequence.save writes without a path argument.
 		std::filesystem::path SequencePath;
+		// A file's length in seconds for audio.list (Engine::ProbeAudioDuration fits; unset: unknown).
+		std::function<double(const std::filesystem::path& path)> ProbeAudio;
+		// The playing audio's state for audio.status (Engine::TimelineAudio::GetStatus as JSON).
+		std::function<Tooling::Json()> AudioStatus;
+		// Checks a LUT file for grade.load_lut (Engine::LoadCubeLut fits; unset: it must exist).
+		std::function<bool(const std::filesystem::path& path, std::string& error)> CheckLut;
 	};
 
 	// Registers the replay tools on a tool server: session and transport, scene
@@ -47,6 +53,9 @@ namespace Swim::Replay
 	{
 
 		void RegisterStudioTools(Tooling::ToolServer& server, ReplayPlayer& player, const ReplayToolsDesc& desc);
+
+		// Sequence items, undo, audio clips and effect tracks (ReplaySequenceTools.cpp).
+		void RegisterSequenceEditTools(Tooling::ToolServer& server, SequencePlayer& sequence, const ReplayToolsDesc& desc);
 
 	} // namespace Internal
 

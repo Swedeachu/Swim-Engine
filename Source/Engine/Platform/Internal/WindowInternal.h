@@ -1,7 +1,9 @@
 #pragma once
 
 #include "Engine/Platform/Window.h"
+#include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_video.h>
+#include <array>
 
 namespace Swim::Platform
 {
@@ -17,6 +19,9 @@ namespace Swim::Platform
 		uint32_t ParentThreadId = 0;
 		uint32_t ForegroundThreadId = 0;
 		std::uintptr_t OriginalWindowProc = 0;
+		// System cursors made on first use, and the shape last set (repeats skip the OS).
+		std::array<SDL_Cursor*, static_cast<std::size_t>(CursorShape::Count)> Cursors{};
+		CursorShape Shape = CursorShape::Arrow;
 	};
 
 	namespace Internal

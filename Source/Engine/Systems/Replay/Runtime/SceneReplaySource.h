@@ -7,8 +7,10 @@
 
 #include <entt/entity/entity.hpp>
 
+#include <functional>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 
 namespace Engine
@@ -17,6 +19,7 @@ namespace Engine
 	class AudioSystem;
 	class CameraSystem;
 	class Scene;
+	struct MaterialDesc;
 
 	struct SceneReplaySourceDesc
 	{
@@ -25,6 +28,12 @@ namespace Engine
 		CameraSystem* Cameras = nullptr; // The main camera becomes node CameraNode.
 		AudioSystem* Audio = nullptr;	 // Started sounds become "sound" events.
 		bool SkipOverlay = true;		 // Leave out first-person overlay parts.
+		// When the recorder caches all bytes (ReplayRecorderDesc::CacheAllBytes): the bytes of
+		// an asset known only by key, in the payload format the presenter decodes
+		// (ReplayAssets::EncodeMesh / EncodeTexture; the file itself for sounds). Empty result:
+		// stays key-only. Unset: sounds read the file at their key, meshes and textures stay
+		// key-only.
+		std::function<std::vector<std::uint8_t>(Swim::Replay::AssetKind kind, std::string_view key)> AssetBytes;
 	};
 
 	// Records an entity scene generically: one "mesh" node per MeshRenderer part (world
@@ -34,6 +43,10 @@ namespace Engine
 	// from the data they were registered with, so create the source before the game
 	// registers runtime content (it observes MeshLibrary from construction). Materials
 	// are stored as a small JSON description whose textures are assets of the recording.
+	// A material asset is its identity (name, textures, blend and sampling) with the
+	// parameters it had when first recorded; later changes to its colours and factors
+	// (lighting or hurt tints rewritten in place) are node properties over the same asset
+	// (ReplayAssets::RecordMaterialParameters), so they never make a new asset.
 	// Entities with ReplayIgnore (and their descendants) are left out.
 	class SceneReplaySource final : public Swim::Replay::IReplayCaptureSource
 	{
@@ -90,6 +103,17 @@ namespace Engine
 		std::vector<std::uint8_t> EncodeEmitter(const Swim::Render::ParticleEmitterDesc& desc);
 
 		bool DecodeEmitter(std::span<const std::uint8_t> bytes, Swim::Render::ParticleEmitterDesc& desc);
+
+		// Material parameters as node properties: "material.baseColor" (Vec4),
+		// "material.emissive" (Vec3), "material.metallic", "material.roughness",
+		// "material.occlusionStrength" and "material.normalScale" (floats). Recorded where
+		// the material now differs from what its asset stored; applied over the asset's
+		// material at playback. Recordings without them play as before.
+		void RecordMaterialParameters(
+			Swim::Replay::ReplayCapture& capture, Swim::Replay::NodeState& node, const MaterialDesc& recorded, const MaterialDesc& now);
+
+		// True when the node carries any material parameter (desc then has them applied).
+		bool ApplyMaterialParameters(const Swim::Replay::NodeState& node, const Swim::Replay::NameTable& names, MaterialDesc& desc);
 
 	} // namespace ReplayAssets
 

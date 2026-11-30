@@ -1,6 +1,7 @@
 #include "Engine/Systems/Replay/ReplayRecorder.h"
 
 #include <algorithm>
+#include <atomic>
 
 namespace Swim::Replay
 {
@@ -39,6 +40,11 @@ namespace Swim::Replay
 		return recorder->Asset(kind, key, data, hash);
 	}
 
+	bool ReplayCapture::CachesAllBytes() const
+	{
+		return recorder && recorder->desc.CacheAllBytes;
+	}
+
 	void ReplayCapture::Event(ReplayEvent event)
 	{
 		event.Time = time;
@@ -64,8 +70,12 @@ namespace Swim::Replay
 		nextAsset = 0;
 		lastKeyframe = -1.0e30;
 		first = true;
+		firstCapture.reset();
 		stats = {};
-		++session;
+		// Unique in the process, not per recorder: a source outliving one recorder must never
+		// see a later recording's session as the one it already wrote assets for.
+		static std::atomic<std::uint64_t> sessions{ 0 };
+		session = sessions.fetch_add(1, std::memory_order_relaxed) + 1;
 		return writer.Open(path, desc.Metadata);
 	}
 
@@ -148,7 +158,8 @@ namespace Swim::Replay
 		record.Kind = kind;
 		record.Key = std::string(key);
 		record.Hash = hash;
-		const bool resolvable = data.empty() || (desc.IsResolvable ? desc.IsResolvable(record) : DefaultIsResolvable(record));
+		const bool resolvable =
+			data.empty() || (!desc.CacheAllBytes && (desc.IsResolvable ? desc.IsResolvable(record) : DefaultIsResolvable(record)));
 
 		if (!resolvable && !data.empty())
 		{
@@ -209,6 +220,25 @@ namespace Swim::Replay
 		}
 
 		current.clear();
+
+		if (first)
+		{
+			// The first frame waits for sources still catching up with the start (bounded).
+			const double since = time - firstCapture.value_or(time);
+			firstCapture = firstCapture.value_or(time);
+			const bool waiting = std::any_of(sources.begin(), sources.end(),
+				[](const IReplayCaptureSource* source)
+				{
+					return !source->IsReady();
+				});
+
+			if (waiting && since < desc.MaxStartWait)
+			{
+				previous = std::move(frame.Nodes); // Sources keep building on it; events stay queued.
+				return;
+			}
+		}
+
 		frame.Events.swap(events);
 		const bool keyframe = first || time - lastKeyframe >= desc.KeyframeInterval;
 		writer.WriteNames(names, namesWritten);

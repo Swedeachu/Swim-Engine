@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <span>
 #include <tuple>
 
@@ -24,6 +25,11 @@ namespace Swim::Replay
 		virtual ~IReplayCaptureSource() = default;
 
 		virtual void Capture(ReplayCapture& capture) = 0;
+
+		// False while the source still owes part of the scene it saw when the recording started
+		// (work on a worker thread): the recording's first frame waits for every source, up to
+		// ReplayRecorderDesc::MaxStartWait, so time 0 already shows the whole scene.
+		virtual bool IsReady() const { return true; }
 	};
 
 	// Decides whether an asset can be found again at playback from its key alone. The
@@ -41,6 +47,13 @@ namespace Swim::Replay
 		double KeyframeInterval = 5.0;	// Seconds between full keyframes (seek cost).
 		std::string Metadata;			// Free text for the game (often JSON): title, map, version.
 		ReplayAssetPolicy IsResolvable; // Empty: DefaultIsResolvable. Only asked for assets given with bytes.
+		// Self-contained recordings: every asset given with bytes is cached (IsResolvable is
+		// not asked), and sources are asked to supply bytes for assets they would otherwise
+		// give by key alone (ReplayCapture::CachesAllBytes). The host's policy decides.
+		bool CacheAllBytes = false;
+		// Seconds the first frame may wait for sources that are not ready (IsReady); frames
+		// captured meanwhile are not written, their events carry over to the first one.
+		double MaxStartWait = 2.0;
 	};
 
 	// What a source writes into during Capture.
@@ -67,8 +80,12 @@ namespace Swim::Replay
 
 		double GetTime() const { return time; }
 
-		// Changes with every ReplayRecorder::Start (asset ids are per recording, so sources
-		// that cache them reset when it changes).
+		// True when the recording wants every asset's bytes (ReplayRecorderDesc::CacheAllBytes):
+		// a source should give bytes even for assets it could name by key.
+		bool CachesAllBytes() const;
+
+		// Changes with every ReplayRecorder::Start, unique in the process across recorders
+		// (asset ids are per recording, so sources that cache them reset when it changes).
 		std::uint64_t GetSession() const { return session; }
 
 	  private:
@@ -145,6 +162,7 @@ namespace Swim::Replay
 		AssetId nextAsset = 0;
 		double lastKeyframe = -1.0e30;
 		bool first = true;
+		std::optional<double> firstCapture; // Time of the first Capture (the start wait).
 		std::uint64_t session = 0;
 		Stats stats;
 	};

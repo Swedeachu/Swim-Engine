@@ -1,3 +1,4 @@
+#include "Engine/Systems/Replay/ReplayAssetStore.h"
 #include "Engine/Systems/Replay/ReplayPlayer.h"
 #include "Engine/Systems/Replay/ReplayRecorder.h"
 #include "Tests/Framework/Test.h"
@@ -6,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 
 using namespace Swim::Replay;
 
@@ -178,6 +180,194 @@ SWIM_TEST("Replay.Recording", "KeyframesDeltasAndAssetsRoundTrip")
 	SWIM_CHECK(names.Get(events[0].Kind) == "sound" && std::abs(events[0].Time - 1.0) < 1.0e-9);
 }
 
+SWIM_TEST("Replay.Assets", "StoreDeduplicatesRepairsAndRoundTrips")
+{
+	TempFile one("swim-replay-store-one.swrp");
+	TempFile two("swim-replay-store-two.swrp");
+	Record(one.Path);
+	Record(two.Path);
+	const std::filesystem::path folder = std::filesystem::temp_directory_path() / "swim-replay-store";
+	std::error_code ignored;
+	std::filesystem::remove_all(folder, ignored);
+	const std::vector<std::uint8_t> runtimeMesh = ScriptedSource().RuntimeMesh;
+
+	{
+		ReplayAssetStore store;
+		SWIM_REQUIRE(store.Open(folder));
+
+		// The runtime mesh (under two keys) is stored once, shared by both recordings.
+		const auto first = store.ImportRecording(one.Path);
+		SWIM_CHECK(first.Assets == 3 && first.Added == 1 && first.Deduplicated == 0 && first.AddedBytes == runtimeMesh.size());
+		SWIM_CHECK(first.KeyOnly.size() == 2); // The pack mesh and the sound.
+		const auto second = store.ImportRecording(two.Path);
+		SWIM_CHECK(second.Added == 0 && second.Deduplicated == 1 && second.KeyOnly.size() == 2);
+		SWIM_CHECK(store.GetCount() == 1 && store.GetBytes() == runtimeMesh.size());
+
+		// One-time repair of the key-only assets; afterwards nothing is missing.
+		const std::size_t stored = store.Repair(first.KeyOnly,
+			[](const AssetRecord& record)
+			{
+				return std::optional<std::vector<std::uint8_t>>(std::vector<std::uint8_t>(record.Key.begin(), record.Key.end()));
+			});
+		SWIM_CHECK(stored == 2 && store.GetCount() == 3);
+		SWIM_CHECK(store.MissingAssets(two.Path).empty());
+		SWIM_CHECK(store.Repair(first.KeyOnly, {}) == 0);
+		const std::uint64_t meshHash = store.FindKey(AssetKind::Mesh, "runtime/chunk")->Hash;
+		SWIM_CHECK(store.Put(AssetKind::Mesh, runtimeMesh, "runtime/again") == meshHash && store.GetCount() == 3);
+		SWIM_REQUIRE(store.Save());
+		SWIM_CHECK(!store.IsDirty());
+	}
+
+	ReplayAssetStore reopened;
+	SWIM_REQUIRE(reopened.Open(folder));
+	SWIM_CHECK(reopened.GetCount() == 3);
+	const ReplayAssetStore::Entry* copy = reopened.FindKey(AssetKind::Mesh, "runtime/chunk");
+	SWIM_REQUIRE(copy != nullptr);
+	SWIM_CHECK(reopened.Load(copy->Hash) == runtimeMesh && reopened.FindKey(AssetKind::Mesh, "runtime/again") == copy);
+	SWIM_CHECK(AssetFileExtension("sounds/hit.OGG") == ".ogg" && AssetFileExtension("dir.v2/name").empty());
+
+	// A recording opened with the store resolves every asset from bytes: no host source
+	// (pack, live game content) is needed to draw it.
+	ReplayPlayer player;
+	SWIM_REQUIRE(player.Open(one.Path));
+	SWIM_CHECK(player.GetKeyOnlyAssets().size() == 2);
+	player.SetAssetStore(std::make_shared<ReplayAssetStore>(reopened));
+	SWIM_CHECK(player.GetKeyOnlyAssets().empty());
+	player.Seek(1.5);
+	bool resolved = true;
+	std::size_t checked = 0;
+
+	for (const NodeState& node : player.GetView().Nodes)
+	{
+		for (const AssetId id : node.Assets)
+		{
+			const AssetRecord* record = player.GetAsset(id);
+			resolved = resolved && record && record->HasData && !player.LoadAssetData(id).empty();
+			++checked;
+		}
+	}
+
+	SWIM_CHECK(resolved && checked >= 3);
+	const NodeState* mover = player.FindNode(10);
+	SWIM_REQUIRE(mover && mover->Assets.size() == 2);
+	const std::vector<std::uint8_t> pack = player.LoadAssetData(mover->Assets[0]);
+	SWIM_CHECK(std::string(pack.begin(), pack.end()) == "pack/mover");
+	SWIM_CHECK(player.LoadAssetData(mover->Assets[1]) == runtimeMesh);
+
+	for (AssetId id = 0; const AssetRecord* record = player.GetAsset(id); ++id)
+	{
+		if (record->Kind == AssetKind::Sound)
+		{
+			const auto file = player.GetAssetFile(id);
+			SWIM_CHECK(file && std::filesystem::is_regular_file(*file));
+		}
+	}
+
+	player.Close();
+	std::filesystem::remove_all(folder, ignored);
+}
+
+SWIM_TEST("Replay.Assets", "CacheAllBytesKeepsEveryPayload")
+{
+	struct Source : IReplayCaptureSource
+	{
+		bool AskedForBytes = false;
+
+		void Capture(ReplayCapture& capture) override
+		{
+			AskedForBytes = capture.CachesAllBytes();
+			NodeState& node = capture.Node(5);
+			node.Kind = capture.Name("mesh");
+			const std::uint8_t bytes[] = { 7, 7, 7 };
+			node.Assets = { capture.Asset(AssetKind::Mesh, "pack/named", bytes), capture.Asset(AssetKind::Sound, "sounds/a", bytes) };
+		}
+	};
+
+	for (const bool all : { false, true })
+	{
+		TempFile file("swim-replay-cache-all.swrp");
+		Source source;
+		ReplayRecorder recorder;
+		ReplayRecorderDesc desc;
+		desc.CacheAllBytes = all;
+		SWIM_REQUIRE(recorder.Start(file.Path, desc));
+		recorder.AddSource(source);
+		recorder.Capture(0.0);
+		SWIM_REQUIRE(recorder.Stop());
+		SWIM_CHECK(source.AskedForBytes == all);
+
+		// The default policy keeps named meshes and sounds as keys; caching everything keeps
+		// the bytes too.
+		ReplayReader reader;
+		SWIM_REQUIRE(reader.Open(file.Path));
+		SWIM_REQUIRE(reader.GetAssetCount() == 2);
+		SWIM_CHECK(reader.GetAsset(0)->HasData == all && reader.GetAsset(1)->HasData == all);
+		SWIM_CHECK(recorder.GetStats().CachedAssets == (all ? 2u : 0u));
+	}
+}
+
+SWIM_TEST("Replay.Recording", "SeparateRecordersWriteTheirOwnAssets")
+{
+	// A source that outlives its recorders and writes each asset once per session, as scene
+	// sources do: a new recorder must not look like the session it already wrote for.
+	class CachingSource : public IReplayCaptureSource
+	{
+	  public:
+		std::vector<std::uint8_t> Mesh{ 9, 8, 7, 6, 5 };
+
+		void Capture(ReplayCapture& capture) override
+		{
+			if (session != capture.GetSession())
+			{
+				session = capture.GetSession();
+				mesh.reset();
+			}
+
+			if (!mesh)
+			{
+				mesh = capture.Asset(AssetKind::Mesh, "Procedural/shared", Mesh);
+			}
+
+			NodeState& node = capture.Node(10);
+			node.Kind = capture.Name("mesh");
+			node.Assets = { *mesh };
+		}
+
+	  private:
+		std::uint64_t session = 0;
+		std::optional<AssetId> mesh;
+	};
+
+	CachingSource source;
+	TempFile first("swim-replay-session-a.swrp");
+	TempFile second("swim-replay-session-b.swrp");
+
+	for (const auto* path : { &first.Path, &second.Path })
+	{
+		ReplayRecorder recorder;
+		SWIM_REQUIRE(recorder.Start(*path, {}));
+		recorder.AddSource(source);
+		recorder.Capture(0.0);
+		recorder.Capture(0.1);
+		SWIM_REQUIRE(recorder.Stop());
+	}
+
+	for (const auto* path : { &first.Path, &second.Path })
+	{
+		ReplayReader reader;
+		SWIM_REQUIRE(reader.Open(*path));
+		SWIM_REQUIRE(reader.GetAssetCount() == 1);
+		std::vector<NodeState> state;
+		SWIM_REQUIRE(reader.ReadState(1, state));
+		const NodeState* node = Find(state, 10);
+		SWIM_REQUIRE(node != nullptr && node->Assets.size() == 1);
+		const AssetRecord* asset = reader.GetAsset(node->Assets[0]);
+		SWIM_REQUIRE(asset != nullptr);
+		SWIM_CHECK(asset->Key == "Procedural/shared" && asset->HasData);
+		SWIM_CHECK(reader.LoadAssetData(node->Assets[0]) == source.Mesh);
+	}
+}
+
 SWIM_TEST("Replay.Recording", "DeltasStayCompactAndAnUnfinishedFileIsRecovered")
 {
 	TempFile full("swim-replay-full.swrp");
@@ -208,6 +398,75 @@ SWIM_TEST("Replay.Recording", "DeltasStayCompactAndAnUnfinishedFileIsRecovered")
 	std::vector<NodeState> state;
 	SWIM_CHECK(reader.ReadState(reader.GetFrameCount() - 1, state));
 	SWIM_CHECK(Find(state, 10) != nullptr);
+}
+
+SWIM_TEST("Replay.Recording", "TheFirstFrameWaitsForSourcesStillCatchingUp")
+{
+	// A world that joins a few frames after the start (built on a worker): time 0 must show it.
+	struct LateWorld : IReplayCaptureSource
+	{
+		int Frames = 0;
+		int ReadyAfter = 4; // The world joins at the fifth capture (t = 0.4).
+
+		void Capture(ReplayCapture& capture) override
+		{
+			NodeState& mover = capture.Node(1);
+			mover.Kind = capture.Name("mesh");
+
+			if (Frames++ >= ReadyAfter)
+			{
+				capture.Node(2).Kind = capture.Name("world");
+			}
+		}
+
+		bool IsReady() const override { return Frames > ReadyAfter; }
+	};
+
+	TempFile file("swim-replay-late-world.swrp");
+	LateWorld world;
+	{
+		ReplayRecorder recorder;
+		SWIM_REQUIRE(recorder.Start(file.Path));
+		recorder.AddSource(world);
+		recorder.RecordEvent({}); // Before the first frame: kept for it.
+
+		for (int i = 0; i < 10; ++i)
+		{
+			recorder.Capture(i * 0.1);
+		}
+
+		SWIM_CHECK_EQUAL(recorder.GetStats().Frames, std::size_t{ 6 });
+		SWIM_REQUIRE(recorder.Stop());
+	}
+
+	ReplayPlayer player;
+	SWIM_REQUIRE(player.Open(file.Path));
+	player.Seek(0.0);
+	SWIM_CHECK(player.FindNode(1) != nullptr);
+	SWIM_CHECK(player.FindNode(2) != nullptr);
+	SWIM_CHECK(std::abs(player.GetLength() - 0.5) < 1.0e-9);
+	std::vector<NodeState> state;
+	std::vector<ReplayEvent> events;
+	SWIM_CHECK(player.GetReader().ApplyFrame(0, state, &events));
+	SWIM_CHECK_EQUAL(events.size(), std::size_t{ 1 });
+
+	// A source that never gets ready delays the start by MaxStartWait at most.
+	TempFile stuck("swim-replay-stuck-world.swrp");
+	LateWorld never;
+	never.ReadyAfter = 1000;
+	ReplayRecorder recorder;
+	ReplayRecorderDesc desc;
+	desc.MaxStartWait = 0.25;
+	SWIM_REQUIRE(recorder.Start(stuck.Path, desc));
+	recorder.AddSource(never);
+
+	for (int i = 0; i < 10; ++i)
+	{
+		recorder.Capture(i * 0.1);
+	}
+
+	SWIM_CHECK_EQUAL(recorder.GetStats().Frames, std::size_t{ 7 }); // From t = 0.3.
+	SWIM_REQUIRE(recorder.Stop());
 }
 
 SWIM_TEST("Replay.Player", "InterpolatesSeeksAndFiresEvents")
@@ -430,4 +689,86 @@ SWIM_TEST("Replay.Track", "EasesStepsAndSplines")
 	const Quat half = *spin.Evaluate(0.5);
 	const Quat expected = Swim::Animation::FromAxisAngle({ 0.0f, 1.0f, 0.0f }, 3.14159265f / 4.0f);
 	SWIM_CHECK(std::abs(half[1] - expected[1]) < 1.0e-5f && std::abs(half[3] - expected[3]) < 1.0e-5f);
+}
+
+SWIM_TEST("Replay.Track", "StandardEaseFamiliesHitTheEndpointsAndNeverTurnBack")
+{
+	// Every family in, out and in_out: exactly 0 and 1 at the ends; all but back never go
+	// backwards and stay within 0..1; back overshoots by its overshoot.
+	for (const char* family : { "sine", "quad", "cubic", "quart", "quint", "expo", "circ", "back" })
+	{
+		for (const char* mode : { "_in", "_out", "_in_out" })
+		{
+			const std::string name = std::string(family) + mode;
+			Ease ease = Ease::Linear;
+			SWIM_REQUIRE(ParseEase(name, ease));
+			SWIM_CHECK(name == ToString(ease));
+			SWIM_CHECK(ApplyEase(ease, 0.0f) == 0.0f);
+			SWIM_CHECK(std::abs(ApplyEase(ease, 1.0f) - 1.0f) < 1.0e-6f);
+			SWIM_CHECK(std::abs(ApplyEase(ease, 0.5f) - 0.5f) < 1.0e-5f || std::string(mode) != "_in_out");
+			bool monotonic = true;
+			bool inside = true;
+			float before = 0.0f;
+
+			for (int i = 1; i <= 512; ++i)
+			{
+				const float v = ApplyEase(ease, i / 512.0f);
+				monotonic = monotonic && v >= before - 1.0e-6f;
+				inside = inside && v >= -1.0e-6f && v <= 1.0f + 1.0e-6f;
+				before = v;
+			}
+
+			SWIM_CHECK(IsBackEase(ease) || (monotonic && inside));
+			SWIM_CHECK(!IsBackEase(ease) || !inside);
+		}
+	}
+
+	SWIM_CHECK(ApplyEase(Ease::BackOut, 0.6f, 3.0f) > ApplyEase(Ease::BackOut, 0.6f));
+	SWIM_CHECK(std::abs(ApplyEase(Ease::BackIn, 0.5f, 0.0f) - 0.125f) < 1.0e-6f); // No overshoot: cubic.
+	SWIM_CHECK(std::abs(ApplyEase(Ease::CubicIn, 0.5f) - 0.125f) < 1.0e-6f && std::abs(ApplyEase(Ease::QuadOut, 0.5f) - 0.75f) < 1.0e-6f);
+
+	// The old names still parse, and a key keeps its overshoot through JSON.
+	for (const char* old : { "step", "linear", "smooth", "in", "out", "spline", "bezier" })
+	{
+		Ease ease = Ease::CubicIn;
+		SWIM_CHECK(ParseEase(old, ease) && std::string(old) == ToString(ease));
+	}
+
+	Track<float> track;
+	track.Set(0.0, 0.0f, EaseSpec(Ease::BackOut, 2.5f));
+	track.Set(1.0, 10.0f);
+	const Track<float> copy = FloatTrackFromJson(ToJson(track));
+	SWIM_REQUIRE(copy.Keys.size() == 2);
+	SWIM_CHECK(copy.Keys[0].Interp == Ease::BackOut && copy.Keys[0].Overshoot == 2.5f);
+	SWIM_CHECK(*copy.Evaluate(0.5) == *track.Evaluate(0.5) && *track.Evaluate(0.5) > 10.0f * ApplyEase(Ease::BackOut, 0.5f) - 1.0e-4f);
+	SWIM_CHECK(*track.Evaluate(0.7) > 10.0f);
+}
+
+SWIM_TEST("Replay.Track", "SpatialTangentsBendVec3PathsAndRoundTrip")
+{
+	Track<Vec3> track;
+	track.Set(0.0, Vec3{ 0.0f, 0.0f, 0.0f });
+	track.Set(1.0, Vec3{ 10.0f, 0.0f, 0.0f });
+	const Track<Vec3> plain = track;
+	SWIM_CHECK(std::abs((*plain.Evaluate(0.5))[0] - 5.0f) < 1.0e-5f && (*plain.Evaluate(0.5))[2] == 0.0f);
+
+	// Both handles lift the path into an arch; the middle of the segment is its apex.
+	track.Keys[0].SpatialOut = Vec3{ 0.0f, 0.0f, 5.0f };
+	track.Keys[1].SpatialIn = Vec3{ 0.0f, 0.0f, 5.0f };
+	const Vec3 mid = *track.Evaluate(0.5);
+	SWIM_CHECK(std::abs(mid[0] - 5.0f) < 1.0e-3f && std::abs(mid[2] - 3.75f) < 1.0e-3f);
+	SWIM_CHECK(*track.Evaluate(0.0) == track.Keys[0].Data && *track.Evaluate(1.0) == track.Keys[1].Data);
+
+	const std::vector<Vec3> path = SamplePath(track, 16);
+	SWIM_REQUIRE(path.size() == 17);
+	SWIM_CHECK(std::abs(path[8][2] - 3.75f) < 1.0e-3f && path.back() == track.Keys[1].Data);
+
+	// Tangents survive JSON; a track without them loads without them.
+	const Track<Vec3> copy = Vec3TrackFromJson(ToJson(track));
+	SWIM_REQUIRE(copy.Keys.size() == 2);
+	SWIM_CHECK(copy.Keys[0].SpatialOut == track.Keys[0].SpatialOut && !copy.Keys[0].SpatialIn &&
+		copy.Keys[1].SpatialIn == track.Keys[1].SpatialIn);
+	SWIM_CHECK(*copy.Evaluate(0.3) == *track.Evaluate(0.3));
+	const Track<Vec3> old = Vec3TrackFromJson(ToJson(plain));
+	SWIM_CHECK(!old.Keys[0].SpatialOut && !old.Keys[1].SpatialIn && *old.Evaluate(0.5) == *plain.Evaluate(0.5));
 }

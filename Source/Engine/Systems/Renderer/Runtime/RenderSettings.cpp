@@ -23,6 +23,18 @@ namespace Engine
 
 	} // namespace
 
+	bool RenderSettings::ColorGradeSettings::IsNeutral() const
+	{
+		const auto all = [](const std::array<float, 3>& v, float value)
+		{
+			return v[0] == value && v[1] == value && v[2] == value;
+		};
+		return all(Lift, 0.0f) && LiftMaster == 0.0f && all(Gamma, 1.0f) && GammaMaster == 1.0f && all(Gain, 1.0f) && GainMaster == 1.0f &&
+			Temperature == 0.0f && Tint == 0.0f && Saturation == 1.0f && Vibrance == 0.0f && Contrast == 1.0f && all(ShadowTint, 0.0f) &&
+			all(MidTint, 0.0f) && all(HighlightTint, 0.0f) && Shoulder == 0.0f && (LutBlend == 0.0f || !Lut) && Grain == 0.0f &&
+			Sharpen == 0.0f;
+	}
+
 	void RenderSettings::Sanitize()
 	{
 		const auto clampFinite = [](float& value, float low, float high, float fallback)
@@ -40,6 +52,54 @@ namespace Engine
 				clampFinite(edge, -1.0e7f, 1.0e7f, 0.0f);
 			}
 		}
+		auto& fx = Effects;
+		clampFinite(fx.MotionBlur, 0.0f, 2000.0f, 0.0f);
+		clampFinite(fx.MotionBlurAngle, -36000.0f, 36000.0f, 0.0f);
+		clampFinite(fx.ZoomBlur, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.ZoomCenter[0], -1.0f, 2.0f, 0.5f);
+		clampFinite(fx.ZoomCenter[1], -1.0f, 2.0f, 0.5f);
+		clampFinite(fx.ChromaticAberration, 0.0f, 0.1f, 0.0f);
+		clampFinite(fx.Exposure, -16.0f, 16.0f, 0.0f);
+		clampFinite(fx.Flash, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.Fade, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.Vignette, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.Letterbox, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.LetterboxAspect, 0.1f, 10.0f, 2.39f);
+
+		for (auto* color : { &fx.FlashColor, &fx.FadeColor })
+		{
+			for (auto& channel : *color)
+			{
+				clampFinite(channel, 0.0f, 1.0f, 0.0f);
+			}
+		}
+
+		auto& g = Grade;
+
+		for (int c = 0; c < 3; ++c)
+		{
+			clampFinite(g.Lift[c], -1.0f, 1.0f, 0.0f);
+			clampFinite(g.Gamma[c], 0.05f, 10.0f, 1.0f);
+			clampFinite(g.Gain[c], 0.0f, 16.0f, 1.0f);
+			clampFinite(g.ShadowTint[c], -1.0f, 1.0f, 0.0f);
+			clampFinite(g.MidTint[c], -1.0f, 1.0f, 0.0f);
+			clampFinite(g.HighlightTint[c], -1.0f, 1.0f, 0.0f);
+		}
+
+		clampFinite(g.LiftMaster, -1.0f, 1.0f, 0.0f);
+		clampFinite(g.GammaMaster, 0.05f, 10.0f, 1.0f);
+		clampFinite(g.GainMaster, 0.0f, 16.0f, 1.0f);
+		clampFinite(g.Temperature, -100.0f, 100.0f, 0.0f);
+		clampFinite(g.Tint, -100.0f, 100.0f, 0.0f);
+		clampFinite(g.Saturation, 0.0f, 4.0f, 1.0f);
+		clampFinite(g.Vibrance, -1.0f, 1.0f, 0.0f);
+		clampFinite(g.Contrast, 0.05f, 4.0f, 1.0f);
+		clampFinite(g.Pivot, 0.01f, 1.0f, 0.18f);
+		clampFinite(g.Shoulder, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.LutBlend, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.Grain, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.Sharpen, 0.0f, 1.0f, 0.0f);
+
 		MsaaSamples = MsaaSamples >= 16 ? 16u : MsaaSamples >= 8 ? 8u : MsaaSamples >= 4 ? 4u : MsaaSamples >= 2 ? 2u : 1u;
 		clampFinite(Sky.GroundFalloff, 1.0f, 256.0f, 2.0f);
 

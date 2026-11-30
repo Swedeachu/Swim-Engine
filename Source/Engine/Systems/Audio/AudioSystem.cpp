@@ -513,6 +513,23 @@ namespace Engine
 		return impl->Find(handle) != nullptr;
 	}
 
+	std::optional<double> AudioSystem::GetPlaybackSeconds(VoiceHandle handle) const
+	{
+		if (!impl->Find(handle) || handle.Index >= AudioDetail::MaxSlots)
+		{
+			return std::nullopt;
+		}
+
+		const std::uint64_t packed = impl->cursors[handle.Index].load(std::memory_order_acquire);
+
+		if (static_cast<std::uint32_t>(packed >> 32) != handle.Generation)
+		{
+			return std::nullopt; // The audio thread has not started this voice yet.
+		}
+
+		return static_cast<double>(packed & 0xFFFFFFFFu) * 1.0e-6;
+	}
+
 	BusHandle AudioSystem::AddBus(std::string name, BusHandle parent)
 	{
 		auto& I = *impl;

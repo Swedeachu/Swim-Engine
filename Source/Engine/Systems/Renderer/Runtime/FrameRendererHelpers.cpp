@@ -1,5 +1,7 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
 
+#include "Engine/Systems/Renderer/Runtime/ScreenGrade.h"
+
 namespace Engine
 {
 
@@ -40,6 +42,28 @@ namespace Engine
 
 		static_assert(sizeof(ScreenBlurConstants) == 96);
 
+		// ScreenEffects.slang's push constants.
+		struct ScreenEffectConstants
+		{
+			std::uint32_t OutputSize[2];
+			float InvSize[2];
+			float Motion[2];
+			float ZoomBlur;
+			float Chromatic;
+			float ZoomCenter[2];
+			float Gain;
+			float Flash;
+			float FlashColor[3];
+			float Fade;
+			float FadeColor[3];
+			float Vignette;
+			float Bars[2];
+			std::uint32_t Taps;
+			std::uint32_t Reserved;
+		};
+
+		static_assert(sizeof(ScreenEffectConstants) == 96);
+
 	} // namespace
 
 	namespace FrameRendererDetail
@@ -47,9 +71,12 @@ namespace Engine
 
 		// Draws source (the display-referred frame) into target, decoding sRGB for an sRGB target.
 		void AddPresentPass(R::RenderGraph& graph, R::GraphTexture source, R::GraphTexture target, S::GraphicsPipeline& pipelineRef,
-			S::PipelineLayout& layoutRef, S::Sampler& samplerRef, bool srgb, std::uint32_t width, std::uint32_t height)
+			S::PipelineLayout& layoutRef, S::Sampler& samplerRef, bool srgb, std::uint32_t width, std::uint32_t height,
+			const PixelRect* rect)
 		{
 			auto* pipeline = &pipelineRef;
+			const PixelRect area = rect ? *rect : PixelRect{ 0, 0, width, height };
+			const bool inset = rect != nullptr;
 			auto* layout = &layoutRef;
 			auto* sampler = &samplerRef;
 			const PresentConstants constants{ srgb ? 1u : 0u, {} };
@@ -60,7 +87,7 @@ namespace Engine
 					b.Read(source, ResourceState::ShaderRead);
 					b.Write(target, ResourceState::ColorAttachment);
 				},
-				[source, target, pipeline, layout, sampler, constants, width, height](R::RenderCommandContext& c)
+				[source, target, pipeline, layout, sampler, constants, width, height, area, inset](R::RenderCommandContext& c)
 				{
 					auto& sourceView = c.CreateView(source);
 					auto& targetView = c.CreateView(target);
@@ -80,13 +107,14 @@ namespace Engine
 					auto& retained = static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 					S::RenderingAttachmentDesc attachment{};
 					attachment.View = &targetView;
-					attachment.Load = S::LoadOp::Discard;
+					attachment.Load = inset ? S::LoadOp::Clear : S::LoadOp::Discard;
+					attachment.Clear.Value = { 0.0f, 0.0f, 0.0f, 1.0f };
 					auto& list = c.Commands();
 					list.BeginRendering({ { &attachment, 1 }, nullptr, { width, height } });
 					list.BindGraphicsPipeline(*pipeline);
 					list.BindDescriptorTable(0, retained);
-					list.SetViewport({ 0, 0, float(width), float(height) });
-					list.SetScissor({ 0, 0, width, height });
+					list.SetViewport({ float(area.X), float(area.Y), float(area.Width), float(area.Height) });
+					list.SetScissor({ static_cast<std::int32_t>(area.X), static_cast<std::int32_t>(area.Y), area.Width, area.Height });
 					list.PushConstants(
 						S::ShaderStageMask::Vertex | S::ShaderStageMask::Fragment, 0, std::as_bytes(std::span(&constants, 1)));
 					list.Draw(3);
@@ -303,6 +331,161 @@ namespace Engine
 				.Sampler("LinearClamp")
 				.Texture("Blurred", source)
 				.Storage("Output", output)
+				.Constants(constants)
+				.Dispatch(view.Width, view.Height);
+			return output;
+		}
+
+		bool ScreenEffectsActive(const RenderSettings& settings)
+		{
+			return settings.Effects.Active() || !settings.Grade.IsNeutral() || settings.Fx.Active();
+		}
+
+		R::GraphTexture RecordScreenEffects(R::RenderGraph& graph, const RenderFeatureView& view, const RenderSettings& settings,
+			R::GraphTexture color, RenderFeatureContext::Services services)
+		{
+			const auto& fx = settings.Effects;
+
+			if (!ScreenEffectsActive(settings) || view.Width == 0 || view.Height == 0)
+			{
+				return color;
+			}
+
+			RenderFeatureContext context(graph, RenderFeatureStage::AfterPostProcess, view, settings, color, color, std::move(services));
+			const float width = float(view.Width);
+			const float height = float(view.Height);
+			ScreenEffectConstants constants{};
+			constants.OutputSize[0] = view.Width;
+			constants.OutputSize[1] = view.Height;
+			constants.InvSize[0] = 1.0f / width;
+			constants.InvSize[1] = 1.0f / height;
+			// Pixels at 1080p scale with the frame height; UV divides by each axis.
+			const float streak = fx.MotionBlur * height / 1080.0f;
+			const float angle = fx.MotionBlurAngle * 0.017453292f;
+			constants.Motion[0] = std::cos(angle) * streak / width;
+			constants.Motion[1] = std::sin(angle) * streak / height;
+			constants.ZoomBlur = fx.ZoomBlur;
+			constants.Chromatic = fx.ChromaticAberration;
+			constants.ZoomCenter[0] = fx.ZoomCenter[0];
+			constants.ZoomCenter[1] = fx.ZoomCenter[1];
+			constants.Gain = std::exp2(fx.Exposure);
+			constants.Flash = fx.Flash;
+			constants.Fade = fx.Fade;
+			constants.Vignette = fx.Vignette;
+
+			for (int c = 0; c < 3; ++c)
+			{
+				constants.FlashColor[c] = fx.FlashColor[c];
+				constants.FadeColor[c] = fx.FadeColor[c];
+			}
+
+			// Bars toward LetterboxAspect: top and bottom when the frame is taller, else the sides.
+			const float aspect = width / height;
+
+			if (fx.Letterbox > 0.0f)
+			{
+				if (aspect < fx.LetterboxAspect)
+				{
+					constants.Bars[0] = 0.5f * (1.0f - aspect / fx.LetterboxAspect) * fx.Letterbox;
+				}
+				else
+				{
+					constants.Bars[1] = 0.5f * (1.0f - fx.LetterboxAspect / aspect) * fx.Letterbox;
+				}
+			}
+
+			const bool streaks = streak >= 0.5f || fx.ZoomBlur > 0.0f;
+			constants.Taps = streaks ? 16u : 1u;
+
+			// The grade, and the hit effects placed in pixels through this frame's camera.
+			GpuScreenGrade grade = BuildScreenGrade(settings.Grade);
+			const auto place = [&](const std::optional<std::array<float, 3>>& world,
+								   const std::array<float, 2>& screen) -> std::optional<std::array<float, 2>>
+			{
+				if (!world)
+				{
+					return std::array<float, 2>{ screen[0] * width, screen[1] * height };
+				}
+
+				const auto& m = view.ViewProjection;
+				const auto& p = *world;
+				const float x = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
+				const float y = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+				const float w = m[12] * p[0] + m[13] * p[1] + m[14] * p[2] + m[15];
+
+				if (!(w > 1.0e-4f))
+				{
+					return std::nullopt; // Behind the camera.
+				}
+
+				return std::array<float, 2>{ (x / w * 0.5f + 0.5f) * width, (0.5f - y / w * 0.5f) * height };
+			};
+			std::uint32_t waves = 0;
+
+			for (const auto& wave : settings.Fx.Shockwaves)
+			{
+				const auto centre = place(wave.World, wave.Screen);
+
+				if (!centre || waves == MaxScreenShockwaves || !(wave.Strength > 0.0f) || !(wave.Radius >= 0.0f))
+				{
+					continue;
+				}
+
+				float* ring = grade.Shockwaves[waves * 2];
+				ring[0] = (*centre)[0];
+				ring[1] = (*centre)[1];
+				ring[2] = wave.Radius * height;
+				ring[3] = std::max(wave.Thickness * height, 1.0f);
+				grade.Shockwaves[waves * 2 + 1][0] = std::min(wave.Strength, 4.0f);
+				++waves;
+			}
+
+			std::vector<GpuSparkSegment> sparks;
+
+			for (const auto& burst : settings.Fx.Sparks)
+			{
+				if (const auto origin = place(burst.World, burst.Screen))
+				{
+					BuildSparkSegments(burst, *origin, view.Width, view.Height, sparks);
+				}
+			}
+
+			grade.Counts[1] = waves;
+			grade.Counts[2] = static_cast<std::uint32_t>(sparks.size());
+
+			// Buffers are always bound; unused ones get one blank element.
+			std::vector<std::array<float, 4>> lut(1, std::array<float, 4>{});
+
+			if ((grade.Counts[0] & ScreenGradeLutFlag) != 0)
+			{
+				lut.resize(settings.Grade.Lut->Data.size());
+
+				for (std::size_t i = 0; i < lut.size(); ++i)
+				{
+					const auto& rgb = settings.Grade.Lut->Data[i];
+					lut[i] = { rgb[0], rgb[1], rgb[2], 1.0f };
+				}
+			}
+
+			if (sparks.empty())
+			{
+				sparks.push_back({});
+			}
+
+			const auto usage = Swim::Rhi::BufferUsage::Storage;
+			const auto gradeBuffer =
+				graph.CreateUpload(std::as_bytes(std::span(&grade, 1)), "Screen grade", usage, 16, sizeof(GpuScreenGrade));
+			const auto lutBuffer = graph.CreateUpload(std::as_bytes(std::span(lut)), "Screen grade LUT", usage, 16, sizeof(lut[0]));
+			const auto sparkBuffer =
+				graph.CreateUpload(std::as_bytes(std::span(sparks)), "Screen sparks", usage, 16, sizeof(GpuSparkSegment));
+			const auto output = context.CreateColorTarget("Screen effects");
+			context.Compute("ScreenEffects")
+				.Texture("Source", color)
+				.Sampler("LinearClamp")
+				.Storage("Output", output)
+				.Buffer("Grade", gradeBuffer)
+				.Buffer("Lut", lutBuffer)
+				.Buffer("Sparks", sparkBuffer)
 				.Constants(constants)
 				.Dispatch(view.Width, view.Height);
 			return output;

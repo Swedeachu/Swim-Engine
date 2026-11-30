@@ -66,7 +66,8 @@ namespace Engine
 
 		// Publishes (or replaces) "Procedural/<name>" and requests residency. A replacement is
 		// a new asset; handles to the old one keep working through Resolve (materials, scene
-		// meshes, viewports and GetBindlessIndex resolve automatically).
+		// meshes, viewports and GetBindlessIndex resolve automatically). The replaced asset
+		// keeps drawing until its replacement is resident, so the name never draws nothing.
 		MeshHandle Register(std::string_view name, const ProceduralMeshes::MeshData& mesh);
 
 		MeshHandle Find(std::string_view name) const;
@@ -76,6 +77,8 @@ namespace Engine
 		void Unregister(std::string_view name);
 
 		// Retires unregistered meshes once `lastUse` completes (the renderer calls it at frame start).
+		// A replaced asset retires one flush after its replacement became resident, once the
+		// users have switched over (GetMeshReplacements is bumped at the switch).
 		void FlushReleases(Swim::Rhi::TimelinePoint lastUse);
 
 		// A cooked mesh already declared in the AssetSystem (for example by the development
@@ -94,7 +97,8 @@ namespace Engine
 		void UnregisterTexture(std::string_view name);
 
 		// The current asset for a handle whose name was registered again since (the handle
-		// itself otherwise).
+		// itself otherwise). While the current asset is not resident yet, the newest replaced
+		// one that still is.
 		MeshHandle Resolve(MeshHandle mesh) const;
 
 		// Moves the asset ahead of the residency queue (AssetResidencyService::MakeUrgent):
@@ -188,6 +192,18 @@ namespace Engine
 		std::vector<MeshHandle> released;
 		std::vector<TextureHandle> releasedTextures;
 		std::unordered_map<std::uint64_t, std::string> replaced; // Replaced asset id -> its library path.
+
+		// A replaced asset, kept until its replacement is resident and Swapping for one more
+		// flush while the users switch over.
+		template <typename Handle> struct Retiring
+		{
+			Handle Asset;
+			std::string Path;
+			bool Swapping = false;
+		};
+
+		std::vector<Retiring<MeshHandle>> retiringMeshes;
+		std::vector<Retiring<TextureHandle>> retiringTextures;
 		std::uint64_t revision = 0;
 		// CollectPageSlots, rebuilt when the meshes, the extra meshes or the heap change.
 		std::uint64_t meshesVersion = 0;

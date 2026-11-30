@@ -374,16 +374,39 @@ namespace Engine
 		auto postOutput = RecordPost(sceneInputs, screen.Output, simulatedParticles);
 
 		lap("Build: Screen space, TAA, features and post");
-		postOutput = RecordUi(sceneInputs, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports);
+		std::uint32_t frameWidth = in.Width;
+		std::uint32_t frameHeight = in.Height;
+
+		if (in.Viewport)
+		{
+			// A main viewport: world panels go on the scene, the scene is scaled into its rect of a
+			// window-sized frame (black around it), and the screen UI covers the whole window.
+			postOutput = RecordUi(sceneInputs, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::World);
+			frameWidth = in.WindowWidth;
+			frameHeight = in.WindowHeight;
+			const auto window = CreateTarget(graph, frameWidth, frameHeight, "", S::Format::RGBA8Unorm,
+				S::TextureUsage::Storage | S::TextureUsage::ColorAttachment | S::TextureUsage::Sampled | S::TextureUsage::TransferSource,
+				"Window frame");
+			AddPresentPass(graph, postOutput, window, GetPresentPipeline(S::Format::RGBA8Unorm), *present.Layout, *presentSampler, false,
+				frameWidth, frameHeight, &*in.Viewport);
+			const RenderFeatureView windowView =
+				BuildFeatureView(in.Input, settings, in.ViewProjection, in.Jitter, in.Cut, in.Temporal, frameWidth, frameHeight);
+			postOutput =
+				RecordUi(sceneInputs, window, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::Screen, &windowView);
+		}
+		else
+		{
+			postOutput = RecordUi(sceneInputs, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports);
+		}
 
 		lap("Build: UI");
 		// --- Capture and presentation -------------------------------------------------
 		if (in.Input.Capture)
 		{
-			out.Capture = R::AddTextureReadback(graph, "Frame capture", postOutput, { 0, {}, {}, { in.Width, in.Height, 1 } });
+			out.Capture = R::AddTextureReadback(graph, "Frame capture", postOutput, { 0, {}, {}, { frameWidth, frameHeight, 1 } });
 		}
 
-		RecordPresentation(graph, in.Frame, in.LateAcquire, postOutput, in.Width, in.Height);
+		RecordPresentation(graph, in.Frame, in.LateAcquire, postOutput, frameWidth, frameHeight);
 
 		lap("Build: capture and presentation");
 		const auto compiled = CompileGraph(graph, graphCache);
@@ -479,6 +502,9 @@ namespace Engine
 		}
 
 		const RenderFrameInput& input = *checked;
+		// Offscreen viewport readbacks of the last frame, through the last frame's executor (each
+		// frame slot has its own; the readbacks' handles belong to the graph it executed).
+		I.viewports->CollectReadbacks(device.GetExecutor());
 		// This frame's slot: its previous frame (FramesInFlight frames ago) must be complete
 		// before the slot's executor, staging and acquire semaphore are reused (GatherTimings
 		// waits for it). With two slots the GPU still renders the last frame while this one
@@ -520,6 +546,24 @@ namespace Engine
 
 		const std::uint32_t width = extent.Width;
 		const std::uint32_t height = extent.Height;
+		// The scene's own size: the window, or under a main viewport its rect's (held steady
+		// while the rect is resized, see ViewportSizer).
+		std::optional<PixelRect> viewport;
+		std::uint32_t sceneWidth = width;
+		std::uint32_t sceneHeight = height;
+
+		if (!input.Viewport.IsFull(width, height))
+		{
+			viewport = input.Viewport.ToPixels(width, height);
+			const auto size = I.viewportSizer.Update(viewport->Width, viewport->Height);
+			sceneWidth = size[0];
+			sceneHeight = size[1];
+		}
+		else
+		{
+			I.viewportSizer.Reset();
+		}
+
 		const auto& camera = input.Camera;
 		// After a failed frame no history can be trusted (it may never have been written): the
 		// next frame starts like a camera cut.
@@ -528,18 +572,18 @@ namespace Engine
 		const bool temporalOn = settings.TemporalAntiAliasing && settings.AntiAliasing == AntiAliasingMode::Taa;
 		I.ResetHistories(camera.Cut || historyBroken, temporalOn);
 		const std::array<float, 2> jitter =
-			temporalOn ? I.temporal->GetJitterNdc(settings.Temporal, width, height) : std::array<float, 2>{ 0.0f, 0.0f };
+			temporalOn ? I.temporal->GetJitterNdc(settings.Temporal, sceneWidth, sceneHeight) : std::array<float, 2>{ 0.0f, 0.0f };
 		const auto viewProjection = R::MultiplyRowMajor(camera.Projection, camera.View);
-
 		R::RenderGraph graph;
 		Impl::FrameBuildOutputs built;
 		S::TimelinePoint completion{};
 
 		try
 		{
-			completion = I.BuildAndExecute({ graph, device, frame, settings, input, stats, features, width, height, viewProjection, jitter,
-											   glint, lastCompletion, lap, lateAcquire, cut, temporalOn },
-				built);
+			completion =
+				I.BuildAndExecute({ graph, device, frame, settings, input, stats, features, sceneWidth, sceneHeight, viewProjection, jitter,
+									  glint, lastCompletion, lap, lateAcquire, cut, temporalOn, width, height, viewport },
+					built);
 		}
 		catch (...)
 		{

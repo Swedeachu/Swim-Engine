@@ -340,6 +340,8 @@ namespace Engine
 			ma_sound_seek_to_second(sound, params.StartSeconds);
 		}
 
+		PublishCursor(command.Slot, slot.Generation, std::max(params.StartSeconds, 0.0f));
+
 		const float volume = std::max(params.Volume, 0.0f);
 		ma_sound_set_fade_in_milliseconds(sound, params.FadeInSeconds > 0.0f ? 0.0f : volume, volume, Milliseconds(params.FadeInSeconds));
 		ma_sound_start(sound);
@@ -480,14 +482,16 @@ namespace Engine
 				slot.Starved = starved;
 			}
 
-			if (slot.Markers.empty())
+			float cursor = 0.0f;
+
+			if (ma_sound_get_cursor_in_seconds(&slot.Sound, &cursor) != MA_SUCCESS)
 			{
 				continue;
 			}
 
-			float cursor = 0.0f;
+			PublishCursor(i, slot.Generation, cursor);
 
-			if (ma_sound_get_cursor_in_seconds(&slot.Sound, &cursor) != MA_SUCCESS)
+			if (slot.Markers.empty())
 			{
 				continue;
 			}
