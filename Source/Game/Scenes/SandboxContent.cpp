@@ -700,6 +700,8 @@ namespace Game
 
 	void Sandbox::Update(double dt)
 	{
+		pause.Update(*this);
+
 		if (!rainBalls || dt <= 0.0)
 		{
 			return;

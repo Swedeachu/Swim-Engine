@@ -21,6 +21,7 @@
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
@@ -305,6 +306,33 @@ namespace Engine
 			break;
 		}
 		case ShapeType::ConvexMesh:
+		{
+			const auto& points = desc.Mesh.ConvexPoints;
+
+			if (points.size() < 4 || points.size() > 255 || !std::all_of(points.begin(), points.end(), IsFiniteVec3))
+			{
+				return {};
+			}
+
+			JPH::Array<JPH::Vec3> hull;
+			hull.reserve(points.size());
+
+			for (const auto& point : points)
+			{
+				hull.push_back(ToJolt(point));
+			}
+
+			// A small convex radius keeps the pieces of a cut wall flush with each other.
+			const auto result = JPH::ConvexHullShapeSettings(hull, 0.005f).Create();
+
+			if (result.HasError())
+			{
+				return {};
+			}
+
+			shape = result.Get();
+			break;
+		}
 		case ShapeType::TriangleMesh:
 		{
 			// Collision mesh cooking is an offline asset-compiler checkpoint. Keep

@@ -571,6 +571,7 @@ namespace Engine
 		const bool cut = camera.Cut || historyBroken || !I.previousViewProjection;
 		const bool temporalOn = settings.TemporalAntiAliasing && settings.AntiAliasing == AntiAliasingMode::Taa;
 		I.ResetHistories(camera.Cut || historyBroken, temporalOn);
+		I.ApplyCameraWarp();
 		const std::array<float, 2> jitter =
 			temporalOn ? I.temporal->GetJitterNdc(settings.Temporal, sceneWidth, sceneHeight) : std::array<float, 2>{ 0.0f, 0.0f };
 		const auto viewProjection = R::MultiplyRowMajor(camera.Projection, camera.View);

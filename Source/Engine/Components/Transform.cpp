@@ -126,6 +126,19 @@ namespace Engine
 		physicsHasTarget = true;
 	}
 
+	void Transform::WarpPhysicsPoses(const glm::mat4& warp, const glm::quat& rotation)
+	{
+		if (!physicsHasTarget)
+		{
+			return;
+		}
+
+		physicsPrevWorldPos = glm::vec3(warp * glm::vec4(physicsPrevWorldPos, 1.0f));
+		physicsTargetWorldPos = glm::vec3(warp * glm::vec4(physicsTargetWorldPos, 1.0f));
+		physicsPrevWorldRot = SafeNormalizeQuat(rotation * physicsPrevWorldRot);
+		physicsTargetWorldRot = SafeNormalizeQuat(rotation * physicsTargetWorldRot);
+	}
+
 	void Transform::ApplyPhysicsInterpolation(const entt::registry& registry, float alpha)
 	{
 		if (!physicsHasTarget)

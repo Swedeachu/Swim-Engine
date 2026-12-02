@@ -120,6 +120,9 @@ namespace Swim::Render
 		// hold the opaque result, a multisampled frame's resolve; only the back depth and the
 		// transparent sort and pass run). BeforeOpaque is not called without them.
 		bool Opaque = true;
+		// Draw only this part of the opaque and transparent passes (a portal view's visible
+		// rectangle). Clears still cover the whole targets.
+		std::optional<Rhi::ScissorRect> Scissor;
 	};
 
 	// Viewport-sized render targets (the cluster grid's viewport).

@@ -155,7 +155,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const bool isStatic = (instance.Flags & GpuSceneFlagStatic) != 0u;
 	const bool wrongLayer = isStatic ? (viewFlags & GpuViewFlagDynamicCasters) != 0u : (viewFlags & GpuViewFlagStaticCasters) != 0u;
 	if ((instance.Flags & drawable) != drawable || instance.MeshIndex >= meshCount || (excluded != 0u && instance.ObjectId + 1u == excluded) ||
-		(overlay && (viewFlags & GpuViewFlagOverlay) == 0u) || wrongLayer)
+		(overlay && (viewFlags & GpuViewFlagOverlay) == 0u) || wrongLayer ||
+		(instance.Flags & (viewFlags >> 8) & GpuSceneViewGroupMask) != 0u)
 	{
 		Count(VisibilityStatNotDrawable);
 		if (late)

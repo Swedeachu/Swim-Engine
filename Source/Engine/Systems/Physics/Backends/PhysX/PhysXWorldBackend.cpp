@@ -188,6 +188,31 @@ namespace Engine
 				break;
 			}
 			case ShapeType::ConvexMesh:
+			{
+				const auto& points = desc.Mesh.ConvexPoints;
+
+				if (points.size() < 4 || points.size() > 255 || !std::all_of(points.begin(), points.end(), IsFiniteVec3))
+				{
+					return nullptr;
+				}
+
+				physx::PxConvexMeshDesc hull;
+				hull.points.count = static_cast<physx::PxU32>(points.size());
+				hull.points.stride = sizeof(glm::vec3);
+				hull.points.data = points.data();
+				hull.flags = physx::PxConvexFlag::eCOMPUTE_CONVEX;
+				const physx::PxCookingParams cooking(physics.getTolerancesScale());
+				physx::PxConvexMesh* mesh = PxCreateConvexMesh(cooking, hull, physics.getPhysicsInsertionCallback());
+
+				if (!mesh)
+				{
+					return nullptr;
+				}
+
+				shape = physics.createShape(physx::PxConvexMeshGeometry(mesh), **materialPtr, true);
+				mesh->release(); // The shape holds its own reference.
+				break;
+			}
 			case ShapeType::TriangleMesh:
 			{
 				// Mesh cooking is intentionally an asset-compiler responsibility. The

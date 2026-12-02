@@ -500,6 +500,12 @@ namespace Engine
 		// frame. Main view only: reflection captures do not see feature geometry.
 		virtual std::uint32_t GetGeometryPasses() const { return 0; }
 
+		// Draws in the views through portals (RenderPortals.h) too, in its opaque and
+		// transparent passes. The same resources serve every view, so nothing in them may be
+		// culled, sorted or turned for the main camera, and DrawGeometry must not use View()
+		// or a scene copy: shaders read the view they are drawn in from ForwardFrame.slang.
+		virtual bool DrawsInPortals() const { return false; }
+
 		virtual RenderGeometryResources PrepareGeometry(RenderFeatureContext& context)
 		{
 			(void)context;

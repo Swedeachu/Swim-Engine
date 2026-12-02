@@ -1,5 +1,6 @@
 #include "Engine/SwimEngine.h"
 #include "Engine/Runtime/RuntimeConsole.h"
+#include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/RuntimeConsoleOverlay.h"
 
 #include "Engine/Components/CameraComponent.h"
@@ -119,6 +120,8 @@ namespace Engine
 
 			return result;
 		}
+
+		constexpr double LoadingBudget = 0.006; // Seconds of each frame for what a scene has to load.
 
 		constexpr bool PhysXCompiled =
 #if SWIM_ENABLE_PHYSX_BACKEND
@@ -533,6 +536,13 @@ namespace Engine
 		{
 			return GetFPS();
 		};
+		services.SetMouseCapture = [this](bool captured)
+		{
+			if (engineWindow && (!captured || config.PlatformInput))
+			{
+				engineWindow->SetRelativeMouseMode(captured);
+			}
+		};
 		sceneSystem->SetServices(std::move(services));
 
 		if (!config.StartupScene.empty())
@@ -778,6 +788,12 @@ namespace Engine
 
 		console = std::make_unique<RuntimeConsole>(*commandRegistry);
 		consoleOverlay = std::make_unique<RuntimeConsoleOverlay>(*uiRuntime, *console);
+
+		if (frameRenderer)
+		{
+			loadingScreen = std::make_unique<LoadingScreen>(*uiRuntime, *sceneSystem);
+			sceneSystem->SetLoadingBudget(LoadingBudget);
+		}
 	}
 
 	std::filesystem::path SwimEngine::GetUserConfigPath() const
@@ -1190,6 +1206,12 @@ namespace Engine
 		// Deferred scene switches and Stop resets apply before anything reads the scene.
 		std::optional<FrameProfiler::Scope> zone;
 		zone.emplace(profiler, "Scene begin frame");
+
+		if (loadingScreen)
+		{
+			loadingScreen->Update(realDelta);
+		}
+
 		sceneSystem->BeginFrame();
 		const auto& activeScene = sceneSystem->GetActiveScene();
 		Scene* scene = activeScene.get();
@@ -1419,7 +1441,7 @@ namespace Engine
 		FrameProfiler::Scope scope(profiler, "Physics step");
 		const auto& scene = sceneSystem->GetActiveScene();
 
-		if (scene && physicsSystem)
+		if (scene && physicsSystem && !sceneSystem->IsLoading())
 		{
 			scene->FixedUpdatePhysics(*physicsSystem, static_cast<float>(currentFrame.FixedDelta));
 		}
@@ -1526,6 +1548,7 @@ namespace Engine
 	{
 		renderBridge.reset();
 		renderToggles.reset();
+		loadingScreen.reset();
 		consoleOverlay.reset();
 		console.reset();
 		uiRuntime.reset();

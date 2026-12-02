@@ -927,7 +927,8 @@ namespace Swim::Render
 			},
 			[program = deferLocal ? desc.OpaqueDeferred : (prepass ? desc.OpaquePrepassed : desc.Opaque), prepass, deferLocal,
 				label = name + " opaque", inputs, targets, velocity, normal, indirect, reflectance, specular, material, commands, counts,
-				bins, path, bindless, sampler, slots, width, height, external = frame.External](RenderCommandContext& c)
+				bins, path, bindless, sampler, slots, width, height, external = frame.External,
+				scissor = frame.Scissor.value_or(Rhi::ScissorRect{ 0, 0, width, height })](RenderCommandContext& c)
 			{
 				const auto tables = CreateDrawTables(c, inputs, *program.Layout, *sampler, label);
 				const auto load = targets.Clear ? Rhi::LoadOp::Clear : Rhi::LoadOp::Load;
@@ -958,7 +959,7 @@ namespace Swim::Render
 				list.BeginRendering({ std::span(colors.data(), deferLocal ? 8u : 7u), &depth, { width, height } });
 				list.BindGraphicsPipeline(*program.Pipeline);
 				list.SetViewport({ 0, 0, float(width), float(height) });
-				list.SetScissor({ 0, 0, width, height });
+				list.SetScissor(scissor);
 				auto& commandBuffer = c.Get(commands);
 				auto& countBuffer = c.Get(counts);
 
@@ -1157,7 +1158,8 @@ namespace Swim::Render
 				b.ReadWrite(targets.Depth, S::DepthStencilWrite);
 			},
 			[program = desc.Transparent, label = name + " transparent", inputs, targets, indirect, reflectance, specular, rs, path,
-				bindless, sampler, capacity, slots, width, height, external = frame.External, scene](RenderCommandContext& c)
+				bindless, sampler, capacity, slots, width, height, external = frame.External, scene,
+				scissor = frame.Scissor.value_or(Rhi::ScissorRect{ 0, 0, width, height })](RenderCommandContext& c)
 			{
 				const auto tables = CreateDrawTables(c, inputs, *program.Layout, *sampler, label);
 				std::array<Rhi::RenderingAttachmentDesc, 4> colors{};
@@ -1179,7 +1181,7 @@ namespace Swim::Render
 				list.BeginRendering({ colors, &depth, { width, height } });
 				list.BindGraphicsPipeline(*program.Pipeline);
 				list.SetViewport({ 0, 0, float(width), float(height) });
-				list.SetScissor({ 0, 0, width, height });
+				list.SetScissor(scissor);
 				auto& sorted = c.Get(rs.SortedCommands);
 				auto& sortedCounts = c.Get(rs.SortedCounts);
 

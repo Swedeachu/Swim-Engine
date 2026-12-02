@@ -26,6 +26,7 @@ namespace Engine
 			std::array<Float4, 3> ToLocal;
 			Float4 Color, Rim, Params;
 			std::uint32_t Range[4];
+			std::uint32_t SphereRange[4];
 		};
 
 		constexpr float MaxWidth = 8.0f;
@@ -112,6 +113,7 @@ namespace Engine
 		std::vector<ObjectData> data;
 		std::vector<Float4> triangles;
 		std::vector<Float4> boxes;
+		std::vector<Float4> spheres;
 		float minX = std::numeric_limits<float>::max(), minY = minX, maxX = -minX, maxY = -minX;
 		float radius = 0.0f;
 		const auto& vp = view.ViewProjection;
@@ -120,7 +122,7 @@ namespace Engine
 		{
 			const auto& shape = entry.Shape;
 
-			if (shape.Triangles.size() < 3 && shape.Boxes.empty())
+			if (shape.Triangles.size() < 3 && shape.Boxes.empty() && shape.Spheres.empty())
 			{
 				continue;
 			}
@@ -145,6 +147,11 @@ namespace Engine
 			{
 				grow(box.Min);
 				grow(box.Max);
+			}
+			for (const auto& sphere : shape.Spheres)
+			{
+				grow({ sphere.Center[0] - sphere.Radius, sphere.Center[1] - sphere.Radius, sphere.Center[2] - sphere.Radius });
+				grow({ sphere.Center[0] + sphere.Radius, sphere.Center[1] + sphere.Radius, sphere.Center[2] + sphere.Radius });
 			}
 
 			bool behind = false;
@@ -189,6 +196,13 @@ namespace Engine
 			object.Range[1] = static_cast<std::uint32_t>(shape.Triangles.size() / 3);
 			object.Range[2] = static_cast<std::uint32_t>(boxes.size() / 2);
 			object.Range[3] = static_cast<std::uint32_t>(shape.Boxes.size());
+			object.SphereRange[0] = static_cast<std::uint32_t>(spheres.size());
+			object.SphereRange[1] = static_cast<std::uint32_t>(shape.Spheres.size());
+
+			for (const auto& sphere : shape.Spheres)
+			{
+				spheres.push_back({ sphere.Center[0], sphere.Center[1], sphere.Center[2], sphere.Radius });
+			}
 
 			for (std::size_t i = 0; i < std::size_t(object.Range[1]) * 3; ++i)
 			{
@@ -224,6 +238,11 @@ namespace Engine
 			boxes.push_back({ 0, 0, 0, 0 });
 		}
 
+		if (spheres.empty())
+		{
+			spheres.push_back({ 0, 0, 0, 0 });
+		}
+
 		FrameData frame{};
 		frame.Forward = { view.Forward[0], view.Forward[1], view.Forward[2], view.TanHalfFovX };
 		frame.Right = { view.Right[0], view.Right[1], view.Right[2], view.TanHalfFovY };
@@ -250,12 +269,14 @@ namespace Engine
 		const auto objectBuffer = graph.CreateUpload(std::as_bytes(std::span(data)), "Outline objects", usage, 16);
 		const auto triangleBuffer = graph.CreateUpload(std::as_bytes(std::span(triangles)), "Outline triangles", usage, 16);
 		const auto boxBuffer = graph.CreateUpload(std::as_bytes(std::span(boxes)), "Outline boxes", usage, 16);
+		const auto sphereBuffer = graph.CreateUpload(std::as_bytes(std::span(spheres)), "Outline spheres", usage, 16);
 		const auto mask = context.CreateTexture(Swim::Rhi::Format::RGBA16Float, frame.Rect[2], frame.Rect[3], "Outline mask");
 		context.Compute("OutlineMask")
 			.Buffer("Frame", frameBuffer)
 			.Buffer("Objects", objectBuffer)
 			.Buffer("Triangles", triangleBuffer)
 			.Buffer("Boxes", boxBuffer)
+			.Buffer("Spheres", sphereBuffer)
 			.Texture("Depth", context.Depth())
 			.Storage("Mask", mask)
 			.Dispatch(frame.Rect[2], frame.Rect[3]);

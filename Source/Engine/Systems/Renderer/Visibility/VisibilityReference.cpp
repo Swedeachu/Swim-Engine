@@ -76,7 +76,8 @@ namespace Swim::Render
 				(inputs.View.Flags & std::uint32_t(isStatic ? GpuViewFlags::DynamicCasters : GpuViewFlags::StaticCasters)) != 0;
 
 			if ((instance.Flags & drawable) != drawable || instance.MeshIndex >= inputs.Meshes.size() ||
-				(excluded != 0u && instance.ObjectId + 1u == excluded) || (overlay && !overlayView) || wrongLayer)
+				(excluded != 0u && instance.ObjectId + 1u == excluded) || (overlay && !overlayView) || wrongLayer ||
+				(instance.Flags & (inputs.View.Flags >> 8) & static_cast<std::uint32_t>(RenderObjectFlags::ViewGroupMask)) != 0)
 			{
 				++stats.NotDrawable;
 

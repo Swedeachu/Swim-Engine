@@ -196,6 +196,10 @@ namespace Engine
 		// alpha is in [0,1] where 0 = prev tick pose, 1 = current tick pose.
 		void ApplyPhysicsInterpolation(const entt::registry& registry, float alpha);
 
+		// Moves both interpolation poses through a rigid map (a portal): the motion between
+		// fixed ticks stays continuous on the far side instead of sweeping across the gap.
+		void WarpPhysicsPoses(const glm::mat4& warp, const glm::quat& rotation);
+
 		void SnapPhysicsToTarget(const entt::registry& registry) { ApplyPhysicsInterpolation(registry, 1.0f); }
 
 		bool HasPhysicsTarget() const { return physicsHasTarget; }

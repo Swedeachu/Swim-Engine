@@ -557,6 +557,12 @@ namespace Engine
 
 	void Scene::InternalSceneInit()
 	{
+		// Before Init and the loader: what they build may use the world directly, and physics
+		// does not step until loading is done.
+		if (services.Physics)
+		{
+			GetOrCreatePhysicsWorld(*services.Physics);
+		}
 	}
 
 	void Scene::InternalScenePostInit()

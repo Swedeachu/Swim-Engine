@@ -45,7 +45,8 @@ namespace
 			[](Engine::SceneSystem& scenes)
 			{
 				Game::Register(scenes);
-			});
+			},
+			"Sandbox");
 	}
 
 	Game::SandboxHud* FindHud(Engine::Scene& scene)
@@ -298,7 +299,7 @@ SWIM_TEST("Game.Sandbox", "StartupCommandsRunBeforeTheSceneAndStillApply")
 		{
 			Game::Register(scenes);
 		},
-		"", EngineState::Playing, { "sandbox.view 2", "sandbox.sun 55 90", "sandbox.tab 2", "timescale 0.5" });
+		"Sandbox", EngineState::Playing, { "sandbox.view 2", "sandbox.sun 55 90", "sandbox.tab 2", "timescale 0.5" });
 	SWIM_REQUIRE(engine.Started());
 	// The HUD's first frame must not report its controls' initial values as changes
 	// (the bookmark dropdown would otherwise jump back to the overview).

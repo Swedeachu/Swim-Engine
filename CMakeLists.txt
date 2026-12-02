@@ -570,6 +570,16 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(SunShaftsMask SOURCE Source/Shaders/Slang/Features/SunShafts.slang)
 	swim_add_runtime_shader(SunShaftsComposite SOURCE Source/Shaders/Slang/Features/SunShafts.slang DEFINES SUN_SHAFTS_COMPOSITE=1)
 	swim_add_runtime_shader(LensFlare SOURCE Source/Shaders/Slang/Features/LensFlare.slang)
+	swim_add_runtime_shader(PortalSurface SOURCE Source/Shaders/Slang/Portals/PortalSurface.slang)
+	# Hard light, fields, carrying beams, rays and dissolving things (Engine::EnergySurfaces).
+	swim_add_runtime_shader(EnergySurface SOURCE Source/Shaders/Slang/Features/EnergySurface.slang)
+	swim_add_runtime_shader(EnergyDissolve SOURCE Source/Shaders/Slang/Features/EnergySurface.slang DEFINES ENERGY_DISSOLVE=1)
+	# Muddy water, and air that bends what is behind it (Engine::MurkSurfaces, Engine::AirWarps).
+	swim_add_runtime_shader(MurkSurface SOURCE Source/Shaders/Slang/Features/Murk.slang)
+	swim_add_runtime_shader(AirWarp SOURCE Source/Shaders/Slang/Features/AirWarp.slang)
+	# Blobs of gel and the coat they leave (Engine::GelSurfaces).
+	swim_add_runtime_shader(GelBlobs SOURCE Source/Shaders/Slang/Features/Gel.slang)
+	swim_add_runtime_shader(GelSheets SOURCE Source/Shaders/Slang/Features/Gel.slang DEFINES GEL_SHEETS=1)
 	swim_add_runtime_shader(VolumetricCloudsMarch SOURCE Source/Shaders/Slang/Features/VolumetricClouds.slang)
 	swim_add_runtime_shader(VolumetricCloudsComposite SOURCE Source/Shaders/Slang/Features/VolumetricClouds.slang DEFINES CLOUDS_COMPOSITE=1)
 	swim_add_runtime_shader(VolumetricCloudsBake SOURCE Source/Shaders/Slang/Features/VolumetricClouds.slang DEFINES CLOUDS_BAKE=1)

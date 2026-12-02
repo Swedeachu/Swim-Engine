@@ -30,6 +30,7 @@ namespace Engine
 {
 
 	class RuntimeConsole;
+	class LoadingScreen;
 	class RuntimeConsoleOverlay;
 	class CameraSystem;
 	class FrameRenderer;
@@ -324,6 +325,7 @@ namespace Engine
 		// The runtime console (with a UI runtime): ` toggles it; lines run through commandRegistry.
 		std::unique_ptr<RuntimeConsole> console;
 		std::unique_ptr<RuntimeConsoleOverlay> consoleOverlay;
+		std::unique_ptr<LoadingScreen> loadingScreen;
 		RenderServices renderServices{};
 
 	};

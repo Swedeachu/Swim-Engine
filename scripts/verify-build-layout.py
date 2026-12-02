@@ -2147,7 +2147,7 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
     game_source = (ROOT / "Source" / "Game" / "Game.cpp").read_text(encoding="utf-8", errors="ignore")
     if "Game::Register(*engine.GetSceneSystem())" not in main_source:
         fail("application-owned scene registration is missing from main.cpp: Game::Register(*engine.GetSceneSystem())", failures)
-    for fragment in ('scenes.RegisterSceneType<Sandbox>("Sandbox")', 'scenes.SetStartupScene("Sandbox")'):
+    for fragment in ('scenes.RegisterSceneType<Sandbox>("Sandbox")', 'scenes.SetStartupScene("MainMenu")'):
         if fragment not in game_source:
             fail(f"application-owned scene registration/startup selection is missing from Game.cpp: {fragment}", failures)
 

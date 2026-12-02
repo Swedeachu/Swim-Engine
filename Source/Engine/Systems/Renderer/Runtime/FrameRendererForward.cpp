@@ -104,6 +104,7 @@ namespace Engine
 				draws.SceneCopy = resources.SceneCopy;
 				draws.StaticShadow = resources.StaticShadow;
 				draws.ShadowGeneration = resources.ShadowGeneration;
+				draws.InPortals = feature->DrawsInPortals();
 				draws.Draw = [feature, shared, passes](R::ExternalDrawContext& draw)
 				{
 					if (!feature->Enabled)
@@ -226,6 +227,7 @@ namespace Engine
 		const auto& camera = in.Input.Camera;
 		R::VisibilityFrameDesc visibilityFrame;
 		visibilityFrame.View = R::BuildGpuViewRecord(in.ViewDesc);
+		visibilityFrame.View.Flags |= R::ExcludeViewGroups(settings.HiddenViewGroups);
 		visibilityFrame.IndexPages = in.IndexPages;
 		visibilityFrame.ReadStats = false;
 		visibilityFrame.ZeroUnusedCommands = R::NeedsZeroedCommands(drawPath);
@@ -387,6 +389,8 @@ namespace Engine
 				return scene;
 			};
 		}
+
+		RecordPortals(in, out);
 
 		if (in.MsaaTargets)
 		{

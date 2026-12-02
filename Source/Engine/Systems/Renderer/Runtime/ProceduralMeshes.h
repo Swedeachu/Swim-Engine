@@ -4,6 +4,8 @@
 #include "Engine/Systems/Renderer/ForwardPlus/StandardVertex.h"
 #include "Engine/Systems/Renderer/Skinning/SkinningReference.h"
 
+#include <glm/glm.hpp>
+
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -52,6 +54,9 @@ namespace Engine::ProceduralMeshes
 	MeshData MakeAnnulus(float innerRadius, float outerRadius, std::uint32_t segments = 128, std::uint32_t rings = 4);
 	// A capsule along Y: a cylinder of `height` between the hemisphere centers.
 	MeshData MakeCapsule(float radius = 0.25f, float height = 0.5f, std::uint32_t segments = 24, std::uint32_t rings = 8);
+
+	// Adds `source`, moved and turned, to `target`.
+	void AppendMesh(MeshData& target, const MeshData& source, const glm::vec3& offset, const glm::mat3& rotation = glm::mat3(1.0f));
 
 	// The same mesh as a MeshAsset (one stream, one primitive, one LOD), ready to publish
 	// in the AssetSystem and stream through AssetResidencyService.

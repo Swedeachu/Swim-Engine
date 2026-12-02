@@ -247,7 +247,15 @@ namespace Engine
 		shadowAtlasWritten = true;
 		shadowFrame.Atlas = atlas;
 
-		if (staticLayer)
+		// Only cascades use the layer. Without one (a room lit by spots) nothing would draw it,
+		// and the graph refuses to hand back an atlas that was never written.
+		const bool hasCascades = std::find_if(staticRender.begin(), staticRender.end(),
+									 [](std::uint8_t layer)
+									 {
+										 return layer < 2;
+									 }) != staticRender.end();
+
+		if (staticLayer && hasCascades)
 		{
 			shadowFrame.StaticAtlas = graph.ImportTexture(
 				*shadowStaticTexture, shadowStaticWritten ? S::ResourceState::ShaderRead : S::ResourceState::Undefined);

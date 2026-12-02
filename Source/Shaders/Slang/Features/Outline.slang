@@ -1,6 +1,6 @@
 // Outlines of highlighted objects (Engine::Outline), two programs from one source:
 //  - OutlineMask (default): over the objects' screen rectangle, each pixel's view ray is
-//    intersected with every object's triangles and boxes (in the object's local space). The
+//    intersected with every object's triangles, boxes and spheres (in the object's local space). The
 //    nearest hit writes the object (index + 1), whether it is in front of the scene's depth,
 //    and its world normal (octahedral) to a rectangle-sized mask.
 //  - OutlineComposite (OUTLINE_COMPOSITE=1): over the whole frame (display-referred), draws
@@ -30,6 +30,7 @@ struct OutlineObject
 	float4 Rim;		   // rgb, a: strength.
 	float4 Params;	   // x: width (pixels); y: rim power; z: hidden opacity; w: cosine of the crease angle (< -1: no creases).
 	uint4 Range;	   // x: first triangle; y: triangle count; z: first box; w: box count.
+	uint4 SphereRange; // x: first sphere; y: sphere count.
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<OutlineFrame> Frame;
@@ -59,8 +60,9 @@ float3 OutlineOctDecode(float2 e)
 #if !OUTLINE_COMPOSITE
 [[vk::binding(2, 0)]] StructuredBuffer<float4> Triangles; // Three corners per triangle (xyz).
 [[vk::binding(3, 0)]] StructuredBuffer<float4> Boxes;	  // Min, max per box (xyz).
-[[vk::binding(4, 0)]] Texture2D<float> Depth;
-[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Mask;
+[[vk::binding(4, 0)]] StructuredBuffer<float4> Spheres; // xyz: centre; w: radius.
+[[vk::binding(5, 0)]] Texture2D<float> Depth;
+[[vk::binding(6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Mask;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -105,7 +107,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 			const float3 q = cross(s, e1);
 			const float v = dot(direction, q) * inv;
 			const float d = dot(e2, q) * inv;
-			if (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && d > 0.0 && d < best)
+			// The slack closes the cracks rounding leaves between triangles.
+			if (u >= -1.0e-4 && v >= -1.0e-4 && u + v <= 1.0001 && d > 0.0 && d < best)
 			{
 				best = d;
 				local = cross(e1, e2);
@@ -132,6 +135,25 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 				local = faces.x == f ? float3(1, 0, 0) : faces.y == f ? float3(0, 1, 0) : float3(0, 0, 1);
 			}
 		}
+		for (uint i = 0; i < object.SphereRange.y; ++i)
+		{
+			const float4 sphere = Spheres[object.SphereRange.x + i];
+			const float3 from = origin - sphere.xyz;
+			const float a = dot(direction, direction);
+			const float half = dot(from, direction);
+			const float inside = half * half - a * (dot(from, from) - sphere.w * sphere.w);
+			if (inside >= 0.0)
+			{
+				const float root = sqrt(inside);
+				// From inside a sphere the ray hits its far side.
+				const float d = (-half - root > 0.0 ? -half - root : -half + root) / a;
+				if (d > 0.0 && d < best)
+				{
+					best = d;
+					local = from + direction * d;
+				}
+			}
+		}
 		if (best < nearest)
 		{
 			nearest = best;
@@ -147,8 +169,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		return;
 	}
 	// In front of the scene (reverse-Z: larger is nearer), with a little slack so the
-	// object's own surface in the scene does not hide it.
-	const float4 world = float4(frame.Camera.xyz + ray * nearest, 1.0);
+	// object's own surface in the scene does not hide it. Near a silhouette the surface
+	// turns away and the jittered depth differs more, so there it needs more.
+	const float slack = min(0.002 / max(abs(dot(normal, ray)), 0.04), nearest * 0.2);
+	const float4 world = float4(frame.Camera.xyz + ray * (nearest - slack), 1.0);
 	const float clipZ = dot(frame.ViewProjection[2], world);
 	const float clipW = dot(frame.ViewProjection[3], world);
 	const float depth = clipZ / max(clipW, 1.0e-6);

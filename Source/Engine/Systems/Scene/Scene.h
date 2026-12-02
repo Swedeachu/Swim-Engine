@@ -14,6 +14,7 @@
 #include "Engine/Systems/Entity/BehaviorScheduler.h"
 
 #include "Engine/Systems/Physics/PhysicsWorld.h"
+#include "Engine/Systems/Scene/SceneLoader.h"
 #include "Engine/Systems/Scene/SceneTimers.h"
 #include "Physics/ScenePhysicsBridge.h"
 
@@ -121,6 +122,9 @@ namespace Engine
 		Swim::Commands::CommandRegistry* Commands = nullptr;
 		std::function<bool(std::string_view)> DispatchCommand;
 		std::function<int()> GetFPS;
+		// First-person scenes: hides the pointer and reports mouse motion without edges
+		// (optional; release it in the scene's Exit). Applied only while the window has focus.
+		std::function<void(bool)> SetMouseCapture;
 
 		bool HasCore() const { return Files && Jobs && IO && Assets && FrameMemory && State && Time; }
 	};
@@ -335,6 +339,11 @@ namespace Engine
 		BehaviorRegistry& GetBehaviorRegistry() const { return *Require(services.Behaviors); }
 
 		Swim::Memory::FrameArena& GetFrameArena() const { return *Require(services.FrameMemory); }
+
+		// Work to do before the scene runs, over several frames.
+		SceneLoader& GetLoader() { return loader; }
+
+		const SceneLoader& GetLoader() const { return loader; }
 
 		SceneCommandBuffer& GetCommandBuffer() const { return *Require(sceneCommandBuffer.get()); }
 
@@ -610,6 +619,7 @@ namespace Engine
 		std::vector<TriggerPair> activeTriggers;
 		EventBus events;
 		SceneTimers timers;
+		SceneLoader loader;
 
 		void OnBehaviorsDestroyed(entt::registry& reg, entt::entity entity);
 

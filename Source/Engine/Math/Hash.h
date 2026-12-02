@@ -16,4 +16,10 @@ namespace Engine
 		return (word >> 22u) ^ word;
 	}
 
+	// One of both, for seeds that are made from others. Their order matters.
+	inline std::uint32_t PcgHash(std::uint32_t a, std::uint32_t b)
+	{
+		return PcgHash(a + PcgHash(b));
+	}
+
 } // namespace Engine

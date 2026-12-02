@@ -292,7 +292,7 @@ Artifacts are produced as real CMake `OUTPUT`s with depfiles (not `PRE_BUILD` si
 ./build/linux-release/"Swim Engine"                         # window
 ./build/linux-release/"Swim Engine" --state=paused --physics=jolt
 ./build/linux-release/"Swim Engine" --headless --size=1280x720 --frames=40 \
-    --fixed-delta=0.033 --exec="sandbox.view 3" --capture=physics.ppm
+    --fixed-delta=0.033 --scene=Sandbox --exec="sandbox.view 3" --capture=physics.ppm
 ./build/linux-release/"Swim Engine" --help                  # every option
 ```
 

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace Engine
 {
@@ -66,6 +67,11 @@ namespace Engine
 	struct MeshShapeDesc
 	{
 		std::uint64_t CollisionAsset = 0;
+		// ConvexMesh: the hull of these points (shape-local, at least four and not coplanar),
+		// cooked when the shape is created. Meant for small runtime geometry (cut walls);
+		// static content should use a cooked collision asset once those exist. Bodies only:
+		// sweeps and overlaps still take primitive query shapes.
+		std::vector<glm::vec3> ConvexPoints;
 	};
 
 	struct ShapeDesc

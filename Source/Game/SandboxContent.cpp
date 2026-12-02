@@ -50,6 +50,20 @@ namespace Game
 		scene.AddTag(entity, Engine::Tags::Physics);
 	}
 
+	void SetBoxSolid(Engine::Scene& scene, entt::entity entity, bool solid)
+	{
+		const bool isSolid = scene.GetRegistry().all_of<Engine::Rigidbody>(entity);
+
+		if (solid && !isSolid)
+		{
+			AddBoxBody(scene, entity, Engine::RigidbodyType::Kinematic, glm::vec3(0.5f));
+		}
+		else if (!solid && isSolid)
+		{
+			scene.RemoveComponent<Engine::Rigidbody>(entity);
+		}
+	}
+
 	void AddSphereBody(Engine::Scene& scene, entt::entity entity, Engine::RigidbodyType type, float radius, float mass)
 	{
 		auto body = MakeBody(type, mass);

@@ -10,6 +10,8 @@
 #include "Game/Features/BoxField.h"
 #include "Game/Features/CullDemo.h"
 #include "Game/Features/WaterDemo.h"
+#include "Engine/Runtime/PauseMenu.h"
+#include "Engine/Systems/Scene/SceneLook.h"
 #include "Engine/Systems/Physics/PhysicsBuoyancy.h"
 #include "Engine/Systems/Renderer/Features/Ocean.h"
 #include "Engine/Systems/Renderer/Features/WaveWater.h"
@@ -110,6 +112,9 @@ namespace Game
 		// Volumetric clouds, sun shafts and a lens flare as renderer features.
 		void AddAtmosphereFeatures();
 
+		// Adds the sandbox's features to the renderer, or takes them out (other scenes).
+		void AttachFeatures(bool attached);
+
 		float GetSunElevation() const { return sunElevation; }
 
 		float GetSunAzimuth() const { return sunAzimuth; }
@@ -181,6 +186,8 @@ namespace Game
 		void SetHudVisible(bool value) { hudVisible = value; }
 
 		bool IsHudVisible() const { return hudVisible; }
+
+		entt::entity GetPauseCanvas() const { return pause.GetCanvas(); }
 
 		std::uint32_t GetRequestedTab() const { return requestedTab; }
 
@@ -255,6 +262,9 @@ namespace Game
 		void SpawnBallAt(const glm::vec3& position, const glm::vec3& velocity);
 
 		Palette palette;
+		Engine::SceneLook look;
+		Engine::PauseMenu pause;
+		std::vector<std::shared_ptr<Engine::RenderFeature>> sceneFeatures;
 		entt::entity cameraRig = entt::null;
 		entt::entity shooterEntity = entt::null;
 		entt::entity sun = entt::null;

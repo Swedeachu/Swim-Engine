@@ -147,6 +147,8 @@ namespace Engine
 			return;
 		}
 
+		activeScene->GetLoader().Clear();
+
 		if (activeScene->Exit() != 0)
 		{
 			std::cerr << "[SceneSystem] Scene '" << activeScene->GetName() << "' failed to Exit.\n";
@@ -174,11 +176,29 @@ namespace Engine
 		{
 			activeScene->BeginFrameTransformTracking();
 		}
+
+		if (IsLoading())
+		{
+			if (loadingBudget > 0.0)
+			{
+				activeScene->GetLoader().Run(loadingBudget);
+			}
+			else
+			{
+				activeScene->GetLoader().Finish();
+			}
+		}
+	}
+
+	const std::string& SceneSystem::GetLoadingText() const
+	{
+		static const std::string none;
+		return activeScene ? activeScene->GetLoader().GetText() : none;
 	}
 
 	void SceneSystem::Update(double dt)
 	{
-		if (activeScene)
+		if (activeScene && !IsLoading())
 		{
 			activeScene->InternalSceneUpdate(dt);
 			activeScene->Update(dt);
@@ -188,7 +208,7 @@ namespace Engine
 
 	void SceneSystem::FixedUpdate(unsigned int tickThisSecond)
 	{
-		if (activeScene)
+		if (activeScene && !IsLoading())
 		{
 			activeScene->InternalFixedUpdate(tickThisSecond);
 			activeScene->FixedUpdate(tickThisSecond);

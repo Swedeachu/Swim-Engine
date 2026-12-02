@@ -75,6 +75,7 @@ namespace Swim::Render
 		// cascade keeps them in its static layer instead of redrawing them every frame.
 		bool StaticShadow = false;
 		std::uint64_t ShadowGeneration = 0;
+		bool InPortals = false; // Drawn again in each view through a portal (opaque and transparent passes).
 		std::function<void(ExternalDrawContext&)> Draw;
 	};
 

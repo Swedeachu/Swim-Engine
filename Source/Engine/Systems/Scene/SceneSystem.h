@@ -26,6 +26,9 @@ namespace Engine
 	// becomes active (or is reloaded), Update/FixedUpdate while active, and Exit when it
 	// is left (Exit destroys its entities, so the next Init starts from scratch).
 	//
+	// What Init adds to the scene's loader (Scene::GetLoader) is done over the next frames,
+	// and Update and FixedUpdate wait for it.
+	//
 	// Engine state transitions are forwarded to the active scene (behaviour
 	// OnPlay/OnPause/OnResume/OnStop, then Scene::OnStateChanged). Entering Stopped
 	// resets the active scene to its initial state at the start of the next frame, so a
@@ -105,6 +108,17 @@ namespace Engine
 
 		void ReloadActiveScene();
 
+		// How long a frame may spend on what the active scene still has to load. With 0 (the
+		// default, for tools and tests) all of it is done at the start of the next frame.
+		void SetLoadingBudget(double seconds) { loadingBudget = seconds; }
+
+		bool IsLoading() const { return activeScene && !activeScene->GetLoader().IsDone(); }
+
+		float GetLoadingProgress() const { return activeScene ? activeScene->GetLoader().GetProgress() : 1.0f; }
+
+		// What is being done.
+		const std::string& GetLoadingText() const;
+
 		std::shared_ptr<Scene>& GetActiveScene() { return activeScene; }
 
 		const std::shared_ptr<Scene>& GetActiveScene() const { return activeScene; }
@@ -147,6 +161,7 @@ namespace Engine
 		SceneId activeSceneId{};
 		std::uint64_t nextSceneId = 1;
 		std::uint64_t reloadCount = 0;
+		double loadingBudget = 0.0;
 
 		std::string pendingScene;
 		bool pendingReload = false;

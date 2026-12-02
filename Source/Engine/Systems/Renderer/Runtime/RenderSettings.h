@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/Environment/ProceduralSky.h"
 #include "Engine/Systems/Renderer/Features/Glint.h"
 #include "Engine/Systems/Renderer/ForwardPlus/ForwardPlusRecords.h"
+#include "Engine/Systems/Renderer/GpuScene/RenderObjectFlags.h"
 #include "Engine/Systems/Renderer/PostProcess/PostProcessSettings.h"
 #include "Engine/Systems/Renderer/Reflections/PlanarReflectionTypes.h"
 #include "Engine/Systems/Renderer/Reflections/ReflectionProbeTypes.h"
@@ -68,6 +69,10 @@ namespace Engine
 		float EnvironmentIntensity = 1.0f;
 		float EnvironmentRotation = 0.0f; // Radians about +Y.
 		OverlaySettings Overlay{};
+		// View groups (RenderObjectFlags::ViewGroup0-3) the main view leaves out. They still
+		// cast shadows and show in mirrors, probes and the views through portals: with a
+		// first-person overlay model, this is the body and the model in its hands.
+		Swim::Render::RenderObjectFlags HiddenViewGroups = Swim::Render::RenderObjectFlags::None;
 		std::uint32_t EnvironmentResolution = 128;
 		// How often (seconds) the environment is re-recorded while a render feature draws
 		// into it (RenderFeature::ContributesToEnvironment, e.g. drifting clouds); 0 = every frame.
@@ -306,6 +311,7 @@ namespace Engine
 		std::uint32_t ReflectionProbeFaces = 0; // Probe cube faces captured this frame.
 		std::uint32_t PlanarReflections = 0;	// Planar reflections shading used this frame.
 		std::uint32_t PlanarCaptures = 0;		// Planar captures rendered this frame.
+		std::uint32_t PortalViews = 0;			// Views through portals rendered this frame.
 		std::uint32_t PlanarCandidates = 0;		// Reflector faces considered (before culling and merging).
 		bool Presented = false;
 		std::uint64_t SkippedFrames = 0; // Minimized, out-of-date swapchain.

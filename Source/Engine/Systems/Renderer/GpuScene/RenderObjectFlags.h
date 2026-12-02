@@ -18,6 +18,14 @@ namespace Swim::Render
 		// of view and near plane into a depth range in front of the whole scene (it never
 		// clips into nearby geometry). Lit and shadowed at its world position.
 		Overlay = 1u << 4,
+		// View groups: each view can leave any of them out (ExcludeViewGroups). A first-person
+		// body and what it carries share one that the main view leaves out, so shadows,
+		// mirrors and the views through portals still show them.
+		ViewGroup0 = 1u << 8,
+		ViewGroup1 = 1u << 9,
+		ViewGroup2 = 1u << 10,
+		ViewGroup3 = 1u << 11,
+		ViewGroupMask = 0xfu << 8,
 
 		// GpuScene-owned: the row holds a live object.
 		Live = 1u << 30,

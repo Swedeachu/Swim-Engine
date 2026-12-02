@@ -246,6 +246,9 @@ namespace Engine
 		std::unique_ptr<R::GpuVisibility> shadowVisibility;
 		std::unique_ptr<R::GpuVisibility> probeVisibility;	// Reflection probe capture views (own LOD history).
 		std::unique_ptr<R::GpuVisibility> planarVisibility; // Planar reflection captures (own LOD history).
+		std::unique_ptr<R::GpuVisibility> portalVisibility; // Views through portals.
+		RenderPortalFrame portals;
+		bool portalsFailed = false; // Their program failed: logged once, not drawn again.
 		std::uint32_t visibilitySlots = 0;
 		std::map<std::uint32_t, R::StandardPbr::Parameters> routes; // Material set -> parameters.
 
@@ -524,6 +527,24 @@ namespace Engine
 
 		// SceneInputs must outlive the frame's graph recording: the Forward+ hooks read it.
 		std::optional<R::ForwardPlusGraphResources> RecordForward(const SceneInputs& in, const FeatureGeometry& geometry, ScenePasses& out);
+
+		// Portals (FrameRendererPortals.cpp): the views through them, then their openings as
+		// opaque draws of the main frame. Called once out.Forward describes the main view.
+		struct PortalView;
+		struct PortalPass;
+
+		void RecordPortals(const SceneInputs& in, ScenePasses& out);
+
+		R::ExternalGeometryDraws DrawPortals(
+			PortalPass& pass, const PortalView& view, std::uint32_t viewWidth, std::uint32_t viewHeight);
+
+		// The NDC rectangle (min, max) of an opening that `view` can see.
+		std::optional<std::array<float, 4>> VisiblePortalBounds(const RenderPortal& portal, const PortalView& view) const;
+
+		R::ForwardPlusTargets RecordPortalView(
+			PortalPass& pass, const PortalView& parent, std::uint32_t entryIndex, const std::array<float, 4>& bounds);
+
+		void ApplyCameraWarp();
 
 		// Clears every Forward+ target; rayRight/rayUp are the view's right and up scaled by the
 		// half-angle tangents.

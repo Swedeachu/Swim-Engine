@@ -573,6 +573,11 @@ namespace Engine
 		{
 			R::ForwardPlusRenderer::RouteMaterial(*planarVisibility, set, parameters);
 		}
+
+		if (portalVisibility)
+		{
+			R::ForwardPlusRenderer::RouteMaterial(*portalVisibility, set, parameters);
+		}
 	}
 
 	void FrameRenderer::Impl::EnsureVisibility(std::uint32_t slots)
@@ -596,6 +601,8 @@ namespace Engine
 		probeVisibility = std::make_unique<R::GpuVisibility>(device, visibilityDesc);
 		visibilityDesc.DebugName = "Planar visibility";
 		planarVisibility = std::make_unique<R::GpuVisibility>(device, visibilityDesc);
+		visibilityDesc.DebugName = "Portal visibility";
+		portalVisibility = std::make_unique<R::GpuVisibility>(device, visibilityDesc);
 		visibilityDesc.MaterialBinCapacities = R::ShadowRenderer::VisibilityBinCapacities(desc.MaxObjects, 4096);
 		visibilityDesc.DebugName = "Shadow visibility";
 		shadowVisibility = std::make_unique<R::GpuVisibility>(device, visibilityDesc);
@@ -606,6 +613,7 @@ namespace Engine
 			R::ForwardPlusRenderer::RouteMaterial(*visibility, set, parameters);
 			R::ForwardPlusRenderer::RouteMaterial(*probeVisibility, set, parameters);
 			R::ForwardPlusRenderer::RouteMaterial(*planarVisibility, set, parameters);
+			R::ForwardPlusRenderer::RouteMaterial(*portalVisibility, set, parameters);
 			R::ShadowRenderer::RouteMaterial(*shadowVisibility, set, parameters);
 		}
 	}

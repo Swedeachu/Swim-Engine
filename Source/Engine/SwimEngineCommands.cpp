@@ -1,5 +1,6 @@
 #include "Engine/SwimEngine.h"
 
+#include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/RuntimeConsole.h"
 #include "Engine/Runtime/RuntimeConsoleOverlay.h"
 #include "Engine/Components/CameraComponent.h"
@@ -152,6 +153,30 @@ namespace Engine
 				{
 					sceneSystem->RequestScene(arguments.front());
 				}
+			});
+		// The same behind the loading screen: load <scene> [title].
+		commands.Register("load",
+			[this](const std::vector<std::string>& arguments)
+			{
+				if (arguments.empty())
+				{
+					return;
+				}
+
+				if (!loadingScreen)
+				{
+					sceneSystem->RequestScene(arguments.front());
+					return;
+				}
+
+				std::string title;
+
+				for (std::size_t i = 1; i < arguments.size(); ++i)
+				{
+					title += (title.empty() ? "" : " ") + arguments[i];
+				}
+
+				loadingScreen->Go(arguments.front(), std::move(title));
 			});
 		commands.Register("reload",
 			[this](const std::vector<std::string>&)

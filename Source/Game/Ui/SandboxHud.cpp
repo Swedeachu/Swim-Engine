@@ -597,8 +597,10 @@ namespace Game
 
 			for (auto [canvasEntity, canvas] : scene->GetRegistry().view<Engine::UiCanvas>().each())
 			{
-				(void)canvasEntity;
-				canvas.Visible = visible;
+				if (canvasEntity != sandbox->GetPauseCanvas()) // Shown and hidden by the pause menu.
+				{
+					canvas.Visible = visible;
+				}
 			}
 		}
 

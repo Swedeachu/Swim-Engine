@@ -1,4 +1,5 @@
 #include "Game/Scenes/Sandbox.h"
+#include "Game/DemoMenu.h"
 #include "Game/Scenes/SandboxShared.h"
 #include "Engine/Runtime/RenderToggles.h"
 #include "Engine/Platform/FileSystem.h"
@@ -328,24 +329,29 @@ namespace Game
 				boxField->FaceImage = copy;
 			}
 		}
+		sceneFeatures = { clouds, sunShafts, lensFlare, depthOfField, cameraLens, filmSensor, lensing,
+			boxField, outline, water, waveWater, ocean, cullDemo, celestial };
+	}
+
+	void Sandbox::AttachFeatures(bool attached)
+	{
 		auto* render = GetRenderServices();
 
-		if (render && render->Renderer)
+		if (!render || !render->Renderer)
 		{
-			render->Renderer->AddFeature(clouds);
-			render->Renderer->AddFeature(sunShafts);
-			render->Renderer->AddFeature(lensFlare);
-			render->Renderer->AddFeature(depthOfField);
-			render->Renderer->AddFeature(cameraLens);
-			render->Renderer->AddFeature(filmSensor);
-			render->Renderer->AddFeature(lensing);
-			render->Renderer->AddFeature(boxField);
-			render->Renderer->AddFeature(outline);
-			render->Renderer->AddFeature(water);
-			render->Renderer->AddFeature(waveWater);
-			render->Renderer->AddFeature(ocean);
-			render->Renderer->AddFeature(cullDemo);
-			render->Renderer->AddFeature(celestial);
+			return;
+		}
+
+		for (const auto& feature : sceneFeatures)
+		{
+			if (attached)
+			{
+				render->Renderer->AddFeature(feature);
+			}
+			else
+			{
+				render->Renderer->RemoveFeature(feature.get());
+			}
 		}
 	}
 
@@ -364,6 +370,8 @@ namespace Game
 
 	int Sandbox::Init()
 	{
+		look.Enter(*this);
+
 		if (++builds == 1)
 		{
 			if (auto* render = GetRenderServices(); render && render->Settings)
@@ -374,6 +382,8 @@ namespace Game
 			AddAtmosphereFeatures();
 		}
 
+		AttachFeatures(true);
+		BuildPauseMenu(pause, *this, "Sandbox");
 		impacts = 0;
 		strongestImpact = 0.0f;
 		rainTimer = 0.0f;
@@ -504,6 +514,9 @@ namespace Game
 		infoButton = {};
 		labFloor = nullptr;
 		blackHole = entt::null;
+		AttachFeatures(false);
+		pause.Reset();
+		look.Leave(*this);
 		return 0;
 	}
 

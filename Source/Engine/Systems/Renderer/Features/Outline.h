@@ -10,7 +10,7 @@ namespace Engine
 {
 
 	// Crisp screen-space outlines of highlighted objects, with an optional fresnel rim glow
-	// on their surface. Each object is a triangle mesh and/or a set of boxes in its own local
+	// on their surface. Each object is triangles, boxes and/or spheres in its own local
 	// space, placed by a transform. Every frame the objects' screen rectangle is ray-cast on
 	// the GPU (exact silhouettes, no geometry pass) into a small mask of object, normal and
 	// visibility, and the composite draws an anti-aliased outer outline of the given pixel
@@ -31,10 +31,19 @@ namespace Engine
 			std::array<float, 3> Max{ 1.0f, 1.0f, 1.0f };
 		};
 
+		// Exact, so use one for anything drawn as a smooth ball: a coarse mesh of it would lie
+		// inside what is drawn, and its outline would count as hidden here and there.
+		struct Sphere
+		{
+			std::array<float, 3> Center{ 0.0f, 0.0f, 0.0f };
+			float Radius = 0.5f;
+		};
+
 		struct Object
 		{
 			std::vector<std::array<float, 3>> Triangles; // Local-space positions, three per triangle.
 			std::vector<Box> Boxes;						 // Local-space boxes.
+			std::vector<Sphere> Spheres;				 // Local-space; the transform may stretch them.
 			// Local to world, row-major 3x4 (world = M * float4(local, 1)): rotation, scale and
 			// translation.
 			std::array<float, 12> Transform{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };

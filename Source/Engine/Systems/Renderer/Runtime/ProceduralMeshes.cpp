@@ -478,6 +478,31 @@ namespace Engine::ProceduralMeshes
 		return mesh;
 	}
 
+	void AppendMesh(MeshData& target, const MeshData& source, const glm::vec3& offset, const glm::mat3& rotation)
+	{
+		const auto turn = [&](float x, float y, float z)
+		{
+			return rotation * glm::vec3(x, y, z);
+		};
+		const auto base = static_cast<std::uint32_t>(target.Vertices.size());
+
+		for (auto vertex : source.Vertices)
+		{
+			const glm::vec3 p = turn(vertex.Position[0], vertex.Position[1], vertex.Position[2]) + offset;
+			const glm::vec3 n = turn(vertex.Normal[0], vertex.Normal[1], vertex.Normal[2]);
+			const glm::vec3 t = turn(vertex.Tangent[0], vertex.Tangent[1], vertex.Tangent[2]);
+			vertex.Position = { p.x, p.y, p.z };
+			vertex.Normal = { n.x, n.y, n.z };
+			vertex.Tangent = { t.x, t.y, t.z, vertex.Tangent[3] };
+			target.Vertices.push_back(vertex);
+		}
+
+		for (const std::uint32_t index : source.Indices)
+		{
+			target.Indices.push_back(base + index);
+		}
+	}
+
 	Swim::Assets::MeshAsset ToMeshAsset(const MeshData& mesh)
 	{
 		if (mesh.Vertices.empty() || mesh.Indices.empty() || mesh.Indices.size() % 3 != 0)

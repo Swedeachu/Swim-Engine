@@ -4,6 +4,7 @@
 #include "Engine/Assets/TextureAsset.h"
 #include "Engine/Math/ViewportRect.h"
 #include "Engine/Systems/Renderer/Runtime/RenderFeature.h"
+#include "Engine/Systems/Renderer/Runtime/RenderPortals.h"
 #include "Engine/Systems/Renderer/Runtime/RenderSettings.h"
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
 #include "Engine/Systems/Renderer/Shadows/ShadowPlanner.h"
@@ -236,6 +237,12 @@ namespace Engine
 
 		// The last submitted frame (the lastUse of anything released now).
 		Swim::Rhi::TimelinePoint GetLastCompletion() const { return lastCompletion; }
+
+		// What the frames from now on draw as portals (see RenderPortals.h). An empty frame
+		// removes them: a scene that sets portals clears them when it exits.
+		void SetPortals(RenderPortalFrame frame);
+
+		const RenderPortalFrame& GetPortals() const;
 
 		void BeginFrame();
 

@@ -1,4 +1,6 @@
 #pragma once
+#include "Engine/Systems/Renderer/GpuScene/RenderObjectFlags.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -28,6 +30,7 @@ namespace Swim::Render
 		// objects (StaticCasters) or only the others (DynamicCasters) are drawable.
 		StaticCasters = 1u << 7,
 		DynamicCasters = 1u << 8,
+		// Bits 16-19: the view groups this view leaves out (ExcludeViewGroups).
 		// Both histories reset: what a camera cut or teleport sets.
 		CameraCut = ResetLodHistory | ResetOcclusionHistory,
 	};
@@ -35,6 +38,12 @@ namespace Swim::Render
 	constexpr std::uint32_t operator|(GpuViewFlags left, GpuViewFlags right)
 	{
 		return static_cast<std::uint32_t>(left) | static_cast<std::uint32_t>(right);
+	}
+
+	// View flags that leave out the RenderObjectFlags::ViewGroup bits in `groups`.
+	constexpr std::uint32_t ExcludeViewGroups(RenderObjectFlags groups)
+	{
+		return static_cast<std::uint32_t>(groups & RenderObjectFlags::ViewGroupMask) << 8;
 	}
 
 	// One std430 view for GPU visibility (Shaders/Slang/GpuScene/GpuVisibility.slang).
