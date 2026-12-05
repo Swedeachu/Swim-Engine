@@ -130,6 +130,19 @@ namespace Swim::Replay
 		bool IsSmoothed() const { return PositionHalfLife > 0.0f || RotationHalfLife > 0.0f; }
 	};
 
+	// A camera that replaces a recording's own for a while (an edit's camera-path layer): a rig
+	// with the project paths it follows (Rig.Path, Rig.LookPath name entries of Paths). Its key
+	// times are its owner's (a layer clip's source seconds).
+	struct CameraLayer
+	{
+		CameraRig Rig;
+		std::map<std::string, CameraPath> Paths;
+
+		// The rig places the camera (position keys, a path or an orbit): without that the layer
+		// shows nothing of its own and the clip's camera stays.
+		bool PlacesCamera() const { return !Rig.Position.Empty() || !Rig.Path.empty() || Rig.IsOrbit(); }
+	};
+
 	struct CameraCut
 	{
 		double Time = 0.0;

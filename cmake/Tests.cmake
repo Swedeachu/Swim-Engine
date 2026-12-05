@@ -73,6 +73,14 @@ function(swim_configure_tests)
 		return()
 	endif()
 
+	# The suites cover every optional engine module (CMakeLists.txt SWIM_WITH_*).
+	foreach(module SWIM_WITH_REPLAY_EDITOR SWIM_WITH_VIDEO_EXPORT SWIM_WITH_SHADER_LAB SWIM_WITH_TOOL_TRANSPORT)
+		if(NOT ${module})
+			message(STATUS "SwimTests is not built: it needs ${module}")
+			return()
+		endif()
+	endforeach()
+
 	# --- Header-boundary gates ---------------------------------------------
 
 	swim_add_header_boundary(SwimPlatformPublicHeaders
@@ -274,7 +282,8 @@ function(swim_configure_tests)
 	if(SWIM_BUILD_ENGINE AND DEFINED SWIM_ENGINE_SOURCES AND NOT SWIM_OFFLINE_DEPENDENCY_STUBS)
 		swim_collect_test_suite_sources(SWIM_ENGINE_RUNTIME_SUITES Engine Game)
 		list(APPEND SWIM_TEST_SUITE_SOURCES ${SWIM_ENGINE_RUNTIME_SUITES})
-		list(APPEND SWIM_TEST_MODULE_SOURCES ${SWIM_ENGINE_SOURCES} ${SWIM_GAME_SOURCES})
+		list(APPEND SWIM_TEST_MODULE_SOURCES ${SWIM_ENGINE_SOURCES} ${SWIM_GAME_SOURCES}
+			"${SWIM_ENGINE_BINARY_DIR}/Generated/Engine/EngineShaderPackStub.cpp")
 		list(APPEND SWIM_TEST_LINK_LIBRARIES EnTT::EnTT spdlog::spdlog glm::glm)
 		if(WIN32)
 			list(APPEND SWIM_TEST_LINK_LIBRARIES ws2_32) # Tooling/Runtime loopback transport.
@@ -389,6 +398,15 @@ function(swim_configure_tests)
 		)
 		if(SWIM_TEST_DECODES_AUDIO)
 			target_compile_definitions(SwimTests PRIVATE SWIM_AUDIO_DECODE_MINIAUDIO=1)
+		endif()
+		# Video export encoders, as the runtime gets them (CMakeLists.txt).
+		if(SWIM_MEDIA_FOUNDATION_AVAILABLE)
+			target_link_libraries(SwimTests PRIVATE mfplat mfreadwrite mfuuid d3d11)
+			target_compile_definitions(SwimTests PRIVATE SWIM_VIDEO_MEDIA_FOUNDATION=1)
+		endif()
+		if(SWIM_FFMPEG_AVAILABLE)
+			target_link_libraries(SwimTests PRIVATE Swim::FFmpeg)
+			target_compile_definitions(SwimTests PRIVATE SWIM_VIDEO_FFMPEG=1)
 		endif()
 	endif()
 	if(SWIM_VULKAN_RHI_AVAILABLE)
@@ -577,12 +595,15 @@ function(swim_configure_tests)
 		endif()
 	endif()
 
-	source_group(TREE ${PROJECT_SOURCE_DIR} FILES
-		${SWIM_TEST_FRAMEWORK_SOURCES}
-		${SWIM_TEST_FIXTURE_SOURCES}
-		${SWIM_TEST_SUITE_SOURCES}
-		${SWIM_TEST_MODULE_SOURCES}
-	)
+	# Generated sources may live outside the source tree (a build folder elsewhere): grouped by tree only what is in it.
+	set(SWIM_TEST_GROUPED_SOURCES "")
+	foreach(source IN LISTS SWIM_TEST_FRAMEWORK_SOURCES SWIM_TEST_FIXTURE_SOURCES SWIM_TEST_SUITE_SOURCES SWIM_TEST_MODULE_SOURCES)
+		string(FIND "${source}" "${PROJECT_SOURCE_DIR}/" at)
+		if(at EQUAL 0)
+			list(APPEND SWIM_TEST_GROUPED_SOURCES "${source}")
+		endif()
+	endforeach()
+	source_group(TREE ${PROJECT_SOURCE_DIR} FILES ${SWIM_TEST_GROUPED_SOURCES})
 	swim_set_solution_folder(SwimTests "${SWIM_SOLUTION_FOLDER_TESTS}")
 
 	set_property(TARGET SwimTests PROPERTY VS_DEBUGGER_WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

@@ -181,6 +181,14 @@ namespace Swim::Replay
 			return;
 		}
 
+		keyframe = keyframe || !previous;
+		frames.push_back({ frame.Time, offset, keyframe });
+		Enqueue(keyframe ? ChunkKeyframe : ChunkDelta, EncodeFrame(frame, previous, keyframe));
+	}
+
+	std::vector<std::uint8_t> ReplayWriter::EncodeFrame(
+		const ReplayFrame& frame, const std::vector<NodeState>* previous, bool keyframe, std::vector<const NodeState*>* written)
+	{
 		Writer w;
 		w.Raw(frame.Time);
 		static const std::vector<NodeState> none;
@@ -195,6 +203,11 @@ namespace Swim::Replay
 			for (const auto& node : frame.Nodes)
 			{
 				WriteNodeDelta(w, empty, node);
+
+				if (written)
+				{
+					written->push_back(&node);
+				}
 			}
 		}
 		else
@@ -215,6 +228,11 @@ namespace Swim::Replay
 				}
 				else if (b == base.end() || n->Id < b->Id)
 				{
+					if (written)
+					{
+						written->push_back(&*n);
+					}
+
 					WriteNodeDelta(changed, empty, *n++);
 					++changedCount;
 				}
@@ -222,6 +240,11 @@ namespace Swim::Replay
 				{
 					if (!(*b == *n))
 					{
+						if (written)
+						{
+							written->push_back(&*n);
+						}
+
 						WriteNodeDelta(changed, *b, *n);
 						++changedCount;
 					}
@@ -243,8 +266,20 @@ namespace Swim::Replay
 		}
 
 		WriteEvents(w, frame.Events);
-		frames.push_back({ frame.Time, offset, keyframe });
-		Enqueue(keyframe ? ChunkKeyframe : ChunkDelta, std::move(w.Bytes));
+		return std::move(w.Bytes);
+	}
+
+	void ReplayWriter::WriteMarker(const RecordedMarker& marker)
+	{
+		if (!open)
+		{
+			return;
+		}
+
+		Writer w;
+		ReplayCodec::WriteMarker(w, marker);
+		markers.push_back(marker);
+		Enqueue(ChunkMarker, std::move(w.Bytes));
 	}
 
 	bool ReplayWriter::Close()
@@ -282,6 +317,14 @@ namespace Swim::Replay
 		for (const auto& name : names)
 		{
 			w.String(name);
+		}
+
+		// After the names (readers that predate markers stop before them).
+		w.Varint(markers.size());
+
+		for (const RecordedMarker& marker : markers)
+		{
+			ReplayCodec::WriteMarker(w, marker);
 		}
 
 		const std::uint64_t indexOffset = offset;

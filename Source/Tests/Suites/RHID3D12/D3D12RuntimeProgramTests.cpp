@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
+#include "Tests/Fixtures/ShaderPackFixture.h"
 #include "Tests/Suites/RHID3D12/D3D12Smoke.h"
 
 #include <filesystem>
@@ -60,6 +61,8 @@ namespace
 
 		std::cerr << "[D3D12 runtime programs] compute programs loaded: " << loaded << '\n';
 		SWIM_CHECK(loaded > 0);
+		// The shipped path: the same programs from a mounted pack, with no folder.
+		Testing::CheckProgramsLoadFromPack(*device, root, { "ExportConvert", "IndirectCullEarly" });
 	}
 
 	[[maybe_unused]] const bool registered = []

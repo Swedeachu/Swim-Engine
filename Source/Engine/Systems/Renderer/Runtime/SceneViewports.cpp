@@ -24,6 +24,7 @@ namespace Engine
 
 		constexpr std::uint32_t DrawsBinding = 0;
 		constexpr std::uint32_t VerticesBinding = 1;
+		constexpr std::uint32_t OverlaysBinding = 2;
 		constexpr std::uint32_t BindlessSpace = 1;
 		constexpr S::Format ColorFormat = S::Format::RGBA8UnormSrgb;
 
@@ -45,6 +46,8 @@ namespace Engine
 
 		constexpr std::uint32_t DrawLit = 1u;
 		constexpr std::uint32_t DrawTranslucent = 2u;
+		constexpr std::uint32_t DrawFlat = 4u;
+		constexpr std::uint32_t ModeOverlay = 2u;
 
 		// clipFromLocal^-1 (0, 0, 1, 0): with reverse-Z, the point (or direction) every view ray
 		// comes from, with the sign that points at the viewer.
@@ -77,7 +80,9 @@ namespace Engine
 			std::array<float, 4> Ambient;
 			std::array<float, 4> ClearColor;
 			std::uint32_t Mode;
-			std::uint32_t Reserved[3];
+			float ViewWidth;
+			float ViewHeight;
+			std::uint32_t OutputFlags; // Bit 0: encode sRGB in the shader.
 		};
 
 		// Rows of the inverse transpose of the upper 3x3 (cofactors; scale goes in the normalize).
@@ -177,6 +182,25 @@ namespace Engine
 		pipeline.BlendAttachments = Over;
 		pipeline.DepthStencil.DepthWrite = false;
 		pipeline.DebugName = "Scene viewport (translucent)";
+		return pipeline;
+	}
+
+	S::GraphicsPipelineDesc SceneViewports::OverlayPipelineDesc(S::ShaderProgram& program, S::PipelineLayout& layout, bool depthTest)
+	{
+		S::GraphicsPipelineDesc pipeline = TranslucentPipelineDesc(program, layout);
+		pipeline.DepthStencil.DepthTest = depthTest;
+		pipeline.DepthStencil.DepthWrite = false;
+		pipeline.DebugName = depthTest ? "Scene viewport overlay (depth tested)" : "Scene viewport overlay";
+		return pipeline;
+	}
+
+	S::GraphicsPipelineDesc SceneViewports::OverlayTargetPipelineDesc(S::ShaderProgram& program, S::PipelineLayout& layout)
+	{
+		static constexpr std::array<S::Format, 1> Formats{ S::Format::RGBA8Unorm };
+		S::GraphicsPipelineDesc pipeline = OverlayPipelineDesc(program, layout, false);
+		pipeline.ColorFormats = Formats;
+		pipeline.DepthStencilFormat = S::Format::Undefined;
+		pipeline.DebugName = "Scene overlay";
 		return pipeline;
 	}
 
@@ -458,6 +482,9 @@ namespace Engine
 			std::size_t FirstCall = 0;
 			std::size_t CallCount = 0;
 			std::size_t OpaqueCalls = 0; // The first calls; translucent ones follow, back to front.
+			std::size_t FirstOverlay = 0;
+			std::size_t OverlayCount = 0;
+			bool OverlayDepth = false;
 		};
 
 		// One viewport's ready scenes this frame.
@@ -466,6 +493,7 @@ namespace Engine
 			std::vector<GpuDraw> Draws;
 			std::vector<Call> Calls;
 			std::vector<Region> Regions;
+			std::vector<OverlayRecord> Overlays;
 		};
 
 		// Where scene items' meshes and textures come from.
@@ -504,6 +532,8 @@ namespace Engine
 			region.Constants.LightColor = { scene.LightColor[0], scene.LightColor[1], scene.LightColor[2], 0.0f };
 			region.Constants.Ambient = { scene.Ambient[0], scene.Ambient[1], scene.Ambient[2], 0.0f };
 			region.Constants.ClearColor = scene.ClearColor;
+			region.Constants.ViewWidth = static_cast<float>(scene.Region[2]);
+			region.Constants.ViewHeight = static_cast<float>(scene.Region[3]);
 			const auto clipFromWorld = R::MultiplyRowMajor(scene.Projection, scene.View);
 			// Reverse-Z depth of each translucent item's origin: the smallest is the farthest.
 			std::vector<std::pair<float, const SceneViewportItem*>> order;
@@ -562,6 +592,13 @@ namespace Engine
 				draw.Sampler = item.PointSampled ? source.MaterialPoint : source.MaterialLinear;
 				draw.AlphaCutoff = item.AlphaCutoff;
 				draw.Flags = (item.Lit ? DrawLit : 0u) | (translucent ? DrawTranslucent : 0u);
+
+				if (scene.Clay)
+				{
+					draw.Tint = { scene.ClayColor[0], scene.ClayColor[1], scene.ClayColor[2], item.Tint[3] };
+					draw.Texture = 0u; // White.
+					draw.Flags = DrawLit | DrawFlat | (translucent ? DrawTranslucent : 0u);
+				}
 				const auto drawIndex = static_cast<std::uint32_t>(batch.Draws.size());
 				batch.Draws.push_back(draw);
 				const auto submeshes = source.Geometry.GetSubmeshes(mesh);
@@ -582,6 +619,10 @@ namespace Engine
 			}
 
 			region.CallCount = calls.size() - region.FirstCall;
+			region.FirstOverlay = batch.Overlays.size();
+			BuildOverlayRecords(scene.Overlay, clipFromWorld, batch.Overlays);
+			region.OverlayCount = batch.Overlays.size() - region.FirstOverlay;
+			region.OverlayDepth = scene.Overlay.DepthTest;
 
 			if (opaqueItems == order.size())
 			{
@@ -641,6 +682,7 @@ namespace Engine
 			R::GraphTexture Texture;
 			R::GraphTexture Depth;
 			R::GraphBuffer Draws;
+			R::GraphBuffer Overlays;
 			std::vector<Region> Regions;
 			std::vector<Call> Calls;
 			PageLookup Pages;
@@ -680,8 +722,8 @@ namespace Engine
 					throw std::runtime_error(pass.Name + " descriptor table could not be created");
 				}
 
-				const std::array<S::DescriptorWrite, 2> writes{ BufferWrite(c, DrawsBinding, pass.Draws),
-					BufferWrite(c, VerticesBinding, pass.Pages(page)) };
+				const std::array<S::DescriptorWrite, 3> writes{ BufferWrite(c, DrawsBinding, pass.Draws),
+					BufferWrite(c, VerticesBinding, pass.Pages(page)), BufferWrite(c, OverlaysBinding, pass.Overlays) };
 				table->Write(writes);
 				vertexTable = &static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 				list.BindDescriptorTable(0, *vertexTable);
@@ -742,6 +784,17 @@ namespace Engine
 
 					list.DrawIndexed(call.IndexCount, 1, call.FirstIndex, call.VertexOffset, call.Draw);
 				}
+
+				if (region.OverlayCount > 0 && program.OverlayPipeline)
+				{
+					bindPipeline(
+						region.OverlayDepth && program.OverlayDepthPipeline ? *program.OverlayDepthPipeline : *program.OverlayPipeline);
+					translucentBound = true; // The next region binds the opaque pipeline again.
+					constants.Mode = ModeOverlay;
+					list.PushConstants(
+						S::ShaderStageMask::Vertex | S::ShaderStageMask::Fragment, 0, std::as_bytes(std::span(&constants, 1)));
+					list.Draw(static_cast<std::uint32_t>(region.OverlayCount * 6), 1, 0, static_cast<std::uint32_t>(region.FirstOverlay));
+				}
 			}
 
 			list.EndRendering();
@@ -760,6 +813,14 @@ namespace Engine
 
 			const auto name = desc.DebugName;
 			const auto drawBuffer = graph.CreateUpload(std::as_bytes(std::span(batch.Draws)), name + " draws", S::BufferUsage::Storage, 16);
+
+			if (batch.Overlays.empty())
+			{
+				batch.Overlays.push_back({}); // Keeps the overlay buffer non-empty.
+			}
+
+			const auto overlayBuffer =
+				graph.CreateUpload(std::as_bytes(std::span(batch.Overlays)), name + " overlay", S::BufferUsage::Storage, 16);
 			S::TextureDesc depthDesc;
 			depthDesc.Extent = { desc.Width, desc.Height, 1 };
 			depthDesc.PixelFormat = S::Format::D32Float;
@@ -776,7 +837,7 @@ namespace Engine
 				pageBuffers.push_back(buffer);
 			}
 
-			ViewportPass pass{ program, name, texture, depth, drawBuffer, std::move(batch.Regions), std::move(batch.Calls),
+			ViewportPass pass{ program, name, texture, depth, drawBuffer, overlayBuffer, std::move(batch.Regions), std::move(batch.Calls),
 				std::move(lookup), load, desc.Width, desc.Height, &bindlessTable };
 			graph.AddPass(
 				name, S::QueueType::Graphics,
@@ -793,6 +854,7 @@ namespace Engine
 
 					b.Write(depth, S::ResourceState::DepthStencilWrite);
 					b.Read(drawBuffer, S::ResourceState::ShaderRead);
+					b.Read(overlayBuffer, S::ResourceState::ShaderRead);
 
 					for (const auto buffer : pageBuffers)
 					{
@@ -872,6 +934,63 @@ namespace Engine
 		}
 
 		return textures;
+	}
+
+	void SceneViewports::RecordOverlay(R::RenderGraph& graph, R::GraphTexture target, std::uint32_t width, std::uint32_t height,
+		const SceneOverlay& overlay, const std::array<float, 16>& viewProjection, S::GraphicsPipeline& pipeline, S::PipelineLayout& layout,
+		S::DescriptorTable& bindlessTable, bool encodeSrgb)
+	{
+		std::vector<OverlayRecord> records;
+		BuildOverlayRecords(overlay, viewProjection, records);
+
+		if (records.empty() || width == 0 || height == 0)
+		{
+			return;
+		}
+
+		const auto count = static_cast<std::uint32_t>(records.size());
+		const auto buffer = graph.CreateUpload(std::as_bytes(std::span(records)), "Scene overlay", S::BufferUsage::Storage, 16);
+		GpuConstants constants{};
+		constants.Mode = ModeOverlay;
+		constants.ViewWidth = static_cast<float>(width);
+		constants.ViewHeight = static_cast<float>(height);
+		constants.OutputFlags = encodeSrgb ? 1u : 0u;
+		graph.AddPass(
+			"Scene overlay", S::QueueType::Graphics,
+			[&](R::RenderGraphBuilder& b)
+			{
+				b.ReadWrite(target, S::ResourceState::ColorAttachment);
+				b.Read(buffer, S::ResourceState::ShaderRead);
+			},
+			[=, &pipeline, &layout, &bindlessTable](R::RenderCommandContext& c)
+			{
+				S::TextureViewDesc colorView;
+				colorView.PixelFormat = S::Format::RGBA8Unorm;
+				std::array<S::RenderingAttachmentDesc, 1> colors{};
+				colors[0].View = &c.CreateView(target, colorView);
+				colors[0].Load = S::LoadOp::Load;
+				auto& list = c.Commands();
+				list.BeginRendering({ colors, nullptr, { width, height } });
+				list.BindGraphicsPipeline(pipeline);
+				list.BindDescriptorTable(BindlessSpace, bindlessTable);
+				auto table = c.CreateDescriptorTable({ &layout, 0, 0, "Scene overlay" });
+
+				if (!table)
+				{
+					throw std::runtime_error("Scene overlay descriptor table could not be created");
+				}
+
+				// The mesh bindings are unused in overlay mode; the records fill them.
+				const std::array<S::DescriptorWrite, 3> writes{ BufferWrite(c, DrawsBinding, buffer),
+					BufferWrite(c, VerticesBinding, buffer), BufferWrite(c, OverlaysBinding, buffer) };
+				table->Write(writes);
+				list.BindDescriptorTable(0, static_cast<S::DescriptorTable&>(c.Retain(std::move(table))));
+				list.SetViewport({ 0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f });
+				list.SetScissor({ 0, 0, width, height });
+				list.PushConstants(S::ShaderStageMask::Vertex | S::ShaderStageMask::Fragment, 0, std::as_bytes(std::span(&constants, 1)));
+				list.Draw(count * 6);
+				list.EndRendering();
+			});
 	}
 
 	void SceneViewports::RecordReadback(R::RenderGraph& graph, Viewport& viewport, R::GraphTexture texture)

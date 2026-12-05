@@ -189,6 +189,21 @@ namespace Engine
 			});
 		RenderFeatureContext context(in.Graph, stage, in.FeatureView, settings, color, in.Targets.Depth, I.FeatureServices());
 
+		// The render mask for the features that read it, at the BeforePostProcess and
+		// AfterPostProcess stages (ScreenLooks::RecordMask).
+		if (stage != RenderFeatureStage::BeforeTemporal && std::any_of(ordered.begin(), ordered.end(),
+																  [](const RenderFeature* f)
+																  {
+																	  return f->UsesRenderMask();
+																  }))
+		{
+			ScreenLookInputs maskInputs;
+			maskInputs.ObjectId = in.Targets.ObjectId;
+			maskInputs.Instances = in.Scene.Instances;
+			maskInputs.InstanceRows = in.Scene.RowCount;
+			context.SetMask(ScreenLooks::RecordMask(context, maskInputs));
+		}
+
 		for (auto* feature : ordered)
 		{
 			// A broken feature (missing program, wrong bindings) is switched off with a
@@ -246,6 +261,12 @@ namespace Engine
 			resolved = I.temporal->Record(graph, temporalFrame).Output;
 		}
 
+		if (draw3D && targets.Velocity)
+		{
+			resolved = RecordMotionBlur(graph, featureView, settings, resolved, targets.Depth, *targets.Velocity, I.FeatureServices());
+		}
+
+		resolved = I.subframes.Record(graph, featureView, settings, resolved, I.FeatureServices());
 		resolved = RunFeatures(in, RenderFeatureStage::BeforePostProcess, resolved);
 
 		auto postOutput = CreateTarget(graph, in.Width, in.Height, "", S::Format::RGBA8Unorm,
@@ -255,6 +276,7 @@ namespace Engine
 		postFrame.Source = resolved;
 		postFrame.Output = postOutput;
 		postFrame.Settings = settings.Post;
+
 		postFrame.Settings.Output.Encoding = R::OutputEncoding::Srgb;
 		postFrame.DeltaTime = std::clamp(std::isfinite(input.DeltaTime) ? input.DeltaTime : 0.0f, 0.0f, 1.0f);
 		I.post->Record(graph, postFrame);
@@ -265,6 +287,31 @@ namespace Engine
 		{
 			postOutput =
 				RecordScreenAntiAliasing(graph, featureView, settings, postOutput, targets.Depth, targets.Normal, I.FeatureServices());
+		}
+
+		// Editing looks (RenderSettings::Looks and the edit's deep glow, Effects.Glow) on the
+		// display-referred frame, before the display-referred features and transitions.
+		if (draw3D && ScreenLooks::Active(settings) && I.looksEnabled)
+		{
+			RenderFeatureContext context(graph, RenderFeatureStage::AfterPostProcess, featureView, settings, postOutput, targets.Depth,
+				I.FeatureServices());
+			ScreenLookInputs looksInputs;
+			looksInputs.ObjectId = targets.ObjectId;
+			looksInputs.Instances = in.Scene.Instances;
+			looksInputs.InstanceRows = in.Scene.RowCount;
+			looksInputs.Velocity = targets.Velocity;
+
+			try
+			{
+				I.looks.Record(context, looksInputs);
+				postOutput = context.Color();
+			}
+			catch (const std::exception& error)
+			{
+				// A broken program is switched off with a log line instead of failing every frame.
+				I.looksEnabled = false;
+				Logging::Write(Logging::Level::Error, std::string("[Render] Screen looks disabled: ") + error.what());
+			}
 		}
 
 		{
@@ -310,9 +357,9 @@ namespace Engine
 		if (pass != UiPass::World && I.viewports->GetStats().Viewports > 0)
 		{
 			viewportTextures = I.viewports->Record(graph, *I.geometry, in.Geometry, *I.residency,
-				{ I.sceneViewportPipeline.get(), I.sceneViewport.Layout.get(), I.sceneViewportTranslucentPipeline.get() },
-				I.bindless->GetTable(), I.materialSampler,
-				I.pointMaterialSampler);
+				{ I.sceneViewportPipeline.get(), I.sceneViewport.Layout.get(), I.sceneViewportTranslucentPipeline.get(),
+					I.sceneViewportOverlayPipeline.get(), I.sceneViewportOverlayDepthPipeline.get() },
+				I.bindless->GetTable(), I.materialSampler, I.pointMaterialSampler);
 			viewportsPending = true;
 		}
 

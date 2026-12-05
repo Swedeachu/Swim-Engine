@@ -1,5 +1,6 @@
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
 
+#include "Engine/IO/Pack.h"
 #include "Tools/ShaderCompiler/ShaderReflection.h"
 #include "Engine/RuntimeShaderCatalog.h"
 #include "Tools/ShaderCompiler/ShaderNativeBindings.h"
@@ -17,6 +18,14 @@ namespace Engine
 
 	namespace
 	{
+
+		// Where runtime programs live inside packs (swim_add_pack, cmake/Shaders.cmake).
+		constexpr std::string_view PackFolder = "Shaders/Runtime/";
+
+		std::string PackName(const std::filesystem::path& relative)
+		{
+			return std::string(PackFolder) + relative.generic_string();
+		}
 
 		std::vector<std::byte> ReadBytes(const std::filesystem::path& path)
 		{
@@ -60,7 +69,9 @@ namespace Engine
 		: device(deviceValue), root(std::move(rootValue)),
 		  bytecodeExtension(Swim::Rhi::ShaderBytecodeExtension(deviceValue.GetAdapterInfo().Api))
 	{
-		if (root.empty() || !std::filesystem::is_directory(root))
+		Internal::MountEngineShaderPack();
+
+		if (!root.empty() && !std::filesystem::is_directory(root))
 		{
 			throw std::runtime_error("ShaderLibrary: shader directory '" + root.string() + "' does not exist");
 		}
@@ -81,16 +92,7 @@ namespace Engine
 			throw std::invalid_argument("ShaderLibrary: registration needs a unique identifier and artifact paths");
 		}
 
-		if (desc.Bytecode.is_relative())
-		{
-			desc.Bytecode = root / desc.Bytecode;
-		}
-
-		if (desc.Reflection.is_relative())
-		{
-			desc.Reflection = root / desc.Reflection;
-		}
-
+		// Relative artifacts stay relative: Read finds them in the root, else in the packs.
 		const std::string name = desc.Name;
 		registrations.emplace(name, std::move(desc));
 	}
@@ -139,10 +141,9 @@ namespace Engine
 			return nullptr;
 		}
 
-		std::error_code error;
-		RuntimeShaderDesc desc{ key, root / (key + bytecodeExtension), root / (key + ".reflection.json") };
+		RuntimeShaderDesc desc{ key, key + bytecodeExtension, key + ".reflection.json" };
 
-		if (!std::filesystem::is_regular_file(desc.Bytecode, error) || !std::filesystem::is_regular_file(desc.Reflection, error))
+		if (!Exists(desc.Bytecode) || !Exists(desc.Reflection))
 		{
 			return nullptr;
 		}
@@ -159,8 +160,48 @@ namespace Engine
 			return false;
 		}
 
+		return Exists(desc->Bytecode) && Exists(desc->Reflection);
+	}
+
+	std::filesystem::path ShaderLibrary::OnDisk(const std::filesystem::path& artifact) const
+	{
+		if (artifact.is_absolute())
+		{
+			return artifact;
+		}
+
 		std::error_code error;
-		return std::filesystem::is_regular_file(desc->Bytecode, error) && std::filesystem::is_regular_file(desc->Reflection, error);
+		return !root.empty() && std::filesystem::is_regular_file(root / artifact, error) ? root / artifact : std::filesystem::path{};
+	}
+
+	bool ShaderLibrary::Exists(const std::filesystem::path& artifact) const
+	{
+		std::error_code error;
+
+		if (const auto disk = OnDisk(artifact); !disk.empty())
+		{
+			return std::filesystem::is_regular_file(disk, error);
+		}
+
+		return Swim::IO::PacksContain(PackName(artifact));
+	}
+
+	std::vector<std::byte> ShaderLibrary::Read(const std::filesystem::path& artifact) const
+	{
+		if (const auto disk = OnDisk(artifact); !disk.empty())
+		{
+			return ReadBytes(disk);
+		}
+
+		auto bytes = Swim::IO::ReadFromPacks(PackName(artifact));
+
+		if (!bytes || bytes->empty())
+		{
+			throw std::runtime_error("ShaderLibrary: cannot find " + artifact.generic_string() +
+				(root.empty() ? std::string(" in the shader packs") : " in " + root.string() + " or the shader packs"));
+		}
+
+		return std::move(*bytes);
 	}
 
 	const ShaderLibrary::Loaded& ShaderLibrary::Load(std::string_view name) const
@@ -182,17 +223,9 @@ namespace Engine
 		const auto& bytecode = desc->Bytecode;
 		const auto& reflectionPath = desc->Reflection;
 		Loaded loaded;
-		loaded.Bytes = ReadBytes(bytecode);
-		std::ifstream reflectionFile(reflectionPath, std::ios::binary);
-
-		if (!reflectionFile)
-		{
-			throw std::runtime_error("ShaderLibrary: cannot open " + reflectionPath.string());
-		}
-
-		std::ostringstream reflectionText;
-		reflectionText << reflectionFile.rdbuf();
-		const auto json = reflectionText.str();
+		loaded.Bytes = Read(bytecode);
+		const auto reflectionBytes = Read(reflectionPath);
+		const std::string json(reinterpret_cast<const char*>(reflectionBytes.data()), reflectionBytes.size());
 		const auto reflection = Swim::ShaderCompiler::ParseSlangReflectionJson(json);
 
 		if (!reflection)
@@ -214,7 +247,9 @@ namespace Engine
 		{
 			auto nativePath = bytecode;
 			nativePath += ".reflection.json";
-			const auto registers = Swim::ShaderCompiler::LoadSlangReflectionJson(nativePath);
+			const auto nativeBytes = Read(nativePath);
+			const std::string nativeJson(reinterpret_cast<const char*>(nativeBytes.data()), nativeBytes.size());
+			const auto registers = Swim::ShaderCompiler::ParseSlangReflectionJson(nativeJson);
 
 			if (!registers)
 			{
@@ -228,13 +263,13 @@ namespace Engine
 				throw std::runtime_error("ShaderLibrary: " + std::string(name) + " registers: " + natives.Error);
 			}
 
-			if (const auto error = Swim::ShaderCompiler::LoadNativeSizeQueries(nativePath, natives.Bindings); !error.empty())
+			if (const auto error = Swim::ShaderCompiler::ParseNativeSizeQueries(nativeJson, natives.Bindings); !error.empty())
 			{
 				throw std::runtime_error("ShaderLibrary: " + std::string(name) + " size queries: " + error);
 			}
 
 			loaded.Interface.NativeBindings = std::move(natives.Bindings);
-			auto inputs = Swim::ShaderCompiler::LoadNativeVertexInputs(nativePath);
+			auto inputs = Swim::ShaderCompiler::ParseNativeVertexInputs(nativeJson);
 
 			if (!inputs)
 			{
@@ -379,6 +414,8 @@ namespace Engine
 			return holds(overridden) ? std::filesystem::path(overridden) : std::filesystem::path{};
 		}
 
+		// A loose set beside the executable (development builds deploy one; shipped builds
+		// read the packs instead).
 		if (const auto deployed = executableDirectory / "Shaders" / "Runtime"; holds(deployed))
 		{
 			return deployed;

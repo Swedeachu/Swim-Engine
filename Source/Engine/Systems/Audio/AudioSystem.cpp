@@ -1,5 +1,7 @@
 #include "Engine/Systems/Audio/AudioSystemImpl.h"
 
+#include "Engine/Systems/Audio/AudioEffects.h"
+
 namespace Engine
 {
 
@@ -494,6 +496,36 @@ namespace Engine
 		}
 	}
 
+	std::shared_ptr<AudioEffectChain> AudioSystem::CreateEffectChain() const
+	{
+		return std::make_shared<AudioEffectChain>(impl->desc.SampleRate, impl->desc.Channels);
+	}
+
+	void AudioSystem::SetEffects(VoiceHandle handle, std::shared_ptr<AudioEffectChain> chain)
+	{
+		if (impl->Find(handle))
+		{
+			Command command;
+			command.Type = CommandType::VoiceEffects;
+			command.Slot = handle.Index;
+			command.Generation = handle.Generation;
+			command.Effects = std::move(chain);
+			impl->Send(std::move(command));
+		}
+	}
+
+	void AudioSystem::SetBusEffects(BusHandle bus, std::shared_ptr<AudioEffectChain> chain)
+	{
+		if (bus.Id < impl->buses.size())
+		{
+			Command command;
+			command.Type = CommandType::BusEffects;
+			command.Bus = bus.Id;
+			command.Effects = std::move(chain);
+			impl->Send(std::move(command));
+		}
+	}
+
 	void AudioSystem::SetPosition(VoiceHandle handle, const glm::vec3& position, const glm::vec3& velocity)
 	{
 		if (impl->Find(handle))
@@ -530,7 +562,7 @@ namespace Engine
 		return static_cast<double>(packed & 0xFFFFFFFFu) * 1.0e-6;
 	}
 
-	BusHandle AudioSystem::AddBus(std::string name, BusHandle parent)
+	BusHandle AudioSystem::AddBus(std::string name, BusHandle parent, bool saved)
 	{
 		auto& I = *impl;
 
@@ -553,7 +585,7 @@ namespace Engine
 		command.Parent = I.buses.back().Parent;
 		I.Send(std::move(command));
 
-		if (I.commands)
+		if (I.commands && saved)
 		{
 			auto& variable = I.commands->AddFloat("audio_volume_" + name, 1.0, 0.0, 1.0, "Volume of the " + name + " bus", Category,
 				Swim::Commands::VariableFlags::Saved);

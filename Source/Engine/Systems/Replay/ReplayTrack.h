@@ -178,6 +178,9 @@ namespace Swim::Replay
 		// Bezier. With neither set the segment keeps its usual straight or spline shape.
 		std::optional<Vec3> SpatialIn;
 		std::optional<Vec3> SpatialOut;
+		// A beat anchor: the timeline time this key should land on. RetimeToAnchors fits the
+		// time scale so the content keyed here plays at that time, and moves the key there.
+		std::optional<double> Anchor;
 
 		bool HasDefaultHandles() const
 		{
@@ -304,6 +307,33 @@ namespace Swim::Replay
 			TrackKey<T> key{ time, std::move(value), ease.Kind };
 			key.Overshoot = ease.Overshoot;
 			return static_cast<std::size_t>(Keys.insert(at, std::move(key)) - Keys.begin());
+		}
+
+		// Sets (or with nullopt clears) the beat anchor of the key nearest to time within
+		// tolerance. False when there is no such key.
+		bool SetAnchor(double time, std::optional<double> anchor, double tolerance = Epsilon)
+		{
+			TrackKey<T>* best = nullptr;
+			double bestDistance = tolerance;
+
+			for (auto& key : Keys)
+			{
+				const double distance = std::abs(key.Time - time);
+
+				if (distance <= bestDistance)
+				{
+					best = &key;
+					bestDistance = distance;
+				}
+			}
+
+			if (!best || (anchor && !std::isfinite(*anchor)))
+			{
+				return false;
+			}
+
+			best->Anchor = anchor;
+			return true;
 		}
 
 		// Removes the key nearest to time within tolerance.

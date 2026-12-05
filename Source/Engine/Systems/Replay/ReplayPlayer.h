@@ -73,12 +73,18 @@ namespace Swim::Replay
 
 		ReplayReader& GetReader() { return reader; }
 
+		// The recording's markers with Time in recording seconds from its start (the time
+		// ReplayProject::ToRecordingTime gives), sorted by time.
+		std::vector<RecordedMarker> GetMarkers() const;
+
 		ReplayProject& GetProject() { return project; }
 
 		const ReplayProject& GetProject() const { return project; }
 
 		// The recording's names plus names the project introduced.
 		NameTable& GetNames() { return names; }
+
+		const NameTable& GetNames() const { return names; }
 
 		// Transport (timeline seconds).
 		void Play() { playing = true; }
@@ -140,6 +146,10 @@ namespace Swim::Replay
 		// The store file holding an asset's bytes (for players that open files, such as audio).
 		std::optional<std::filesystem::path> GetAssetFile(AssetId id) const;
 
+		// Where an asset's bytes are, as LoadAssetData finds them (the store's file, else the
+		// range in the recording), so another thread can read them with a stream of its own.
+		std::optional<AssetBytesAt> FindAssetData(AssetId id) const;
+
 		// Key-only assets nothing here can draw from bytes (the recording has none and the store
 		// lacks them): the host may offer a one-time repair (ReplayAssetStore::Repair).
 		std::vector<AssetRecord> GetKeyOnlyAssets() const;
@@ -156,6 +166,13 @@ namespace Swim::Replay
 		// Recorded world pose of a node at any timeline time (for camera targets in tools).
 		std::optional<Transform> SampleNode(NodeId id, double timelineTime);
 
+		// Shows a camera layer in place of the project's own camera (its cuts and shots) until
+		// cleared (nullptr). Its key times map to timeline time as scale * key + offset (scale
+		// above 0, else 1). The camera is re-evaluated now; the layer is copied.
+		void SetCameraOverride(const CameraLayer* layer, double scale = 1.0, double offset = 0.0);
+
+		bool HasCameraOverride() const { return cameraOverride.has_value(); }
+
 	  private:
 		void Evaluate(double recordingTime, bool collectEvents);
 
@@ -167,7 +184,8 @@ namespace Swim::Replay
 
 		// A smoothed rig's position and look point at timeline time from the spring run over the
 		// recent history (CameraRig::PositionHalfLife / RotationHalfLife).
-		void SmoothRig(const CameraRig& rig, const Shot* shot, const CameraPath* shotPath, float recordedFov, Vec3& position, Vec3& aim);
+		void SmoothRig(const ReplayProject& rigs, const CameraRig& rig, const Shot* shot, const CameraPath* shotPath, float recordedFov,
+			Vec3& position, Vec3& aim);
 
 		double RecordingTimeAt(double timelineTime) const;
 
@@ -192,6 +210,19 @@ namespace Swim::Replay
 		std::vector<NodeState> stateB; // frameA + 1 when haveB.
 		std::vector<ReplayEvent> eventsB;
 		bool haveB = false;
+
+		// The frames on either side of A and B (frameA - 1 and frameA + 2): positions follow a
+		// C1 curve through them, so slow motion has no corner at every recorded frame.
+		struct Around
+		{
+			std::vector<NodeState> Prev;
+			std::vector<NodeState> Next;
+			std::vector<ReplayEvent> NextEvents;
+			bool HavePrev = false;
+			bool HaveNext = false;
+		};
+
+		Around around;
 		std::vector<ReplayEvent> pendingEvents;
 		std::map<std::string, Value> presentedEnvironment;
 
@@ -211,6 +242,9 @@ namespace Swim::Replay
 		};
 
 		RigHistory rigHistory;
+
+		// SetCameraOverride's layer, retimed: one rig (OverrideRig) and its paths.
+		std::optional<ReplayProject> cameraOverride;
 	};
 
 } // namespace Swim::Replay

@@ -2,6 +2,7 @@
 
 #include "Engine/Systems/Renderer/Environment/ProceduralSky.h"
 #include "Engine/Systems/Renderer/Features/Glint.h"
+#include "Engine/Systems/Renderer/Features/ScreenLookSettings.h"
 #include "Engine/Systems/Renderer/ForwardPlus/ForwardPlusRecords.h"
 #include "Engine/Systems/Renderer/GpuScene/RenderObjectFlags.h"
 #include "Engine/Systems/Renderer/PostProcess/PostProcessSettings.h"
@@ -9,6 +10,7 @@
 #include "Engine/Systems/Renderer/Reflections/ReflectionProbeTypes.h"
 #include "Engine/Systems/Renderer/ScreenSpace/ScreenSpaceSettings.h"
 #include "Engine/Systems/Renderer/Shadows/ShadowPlanner.h"
+#include "Engine/Systems/Renderer/Temporal/MotionBlurSettings.h"
 #include "Engine/Systems/Renderer/Temporal/TemporalSettings.h"
 
 #include <array>
@@ -177,11 +179,22 @@ namespace Engine
 			float Vignette = 0.0f;		   // 0..1 darkening toward the corners.
 			float Letterbox = 0.0f;		   // 0..1 of the black bars that frame LetterboxAspect.
 			float LetterboxAspect = 2.39f; // Width / height inside the bars (pillarbox when wider than the frame).
+			// A deep glow: more, wider bloom in post-processing (not this pass).
+			float Glow = 0.0f;			// 0..1.
+			float GlowRadius = 0.5f;	// 0..1: bloom levels used.
+			float GlowThreshold = 1.0f; // Bloom threshold while it is on (the lower of this and Post's).
+			// A lens flare added in this pass: a core, a halo, a horizontal streak and ghosts
+			// mirrored through the frame centre.
+			float Flare = 0.0f;									 // 0..2 brightness.
+			std::array<float, 2> FlareCenter{ 0.5f, 0.3f };		 // Normalized frame point.
+			float FlareSize = 0.1f;								 // Core radius, fraction of the frame height.
+			float FlareStreak = 1.0f;							 // 0..2: streak length.
+			std::array<float, 3> FlareColor{ 1.0f, 0.8f, 0.6f }; // Linear RGB.
 
 			bool Active() const
 			{
 				return MotionBlur > 0.0f || ZoomBlur > 0.0f || ChromaticAberration > 0.0f || Exposure != 0.0f || Flash > 0.0f ||
-					Fade > 0.0f || Vignette > 0.0f || Letterbox > 0.0f;
+					Fade > 0.0f || Vignette > 0.0f || Letterbox > 0.0f || Flare > 0.0f;
 			}
 		};
 
@@ -265,7 +278,15 @@ namespace Engine
 		};
 
 		ScreenFxSettings Fx{};
+		// Editing looks (glow, halation, film bloom, god rays, trails, pixel sorting, datamosh,
+		// lens and curves) on the display-referred frame, before the screen effects: ScreenLooks.
+		ScreenLookSettings Looks{};
 		Swim::Render::TemporalSettings Temporal{};
+		Swim::Render::MotionBlurSettings MotionBlur{};
+		Swim::Render::SubframeSettings Subframes{};
+		// Seconds particles advance this frame instead of FrameRenderInput::SimulationDeltaTime
+		// (a replay passes the recording time that went by, so slow motion slows them too).
+		std::optional<float> ParticleDeltaTime;
 		Swim::Render::ScreenSpaceSettings ScreenSpace{};
 		Swim::Render::PostProcessSettings Post{};
 

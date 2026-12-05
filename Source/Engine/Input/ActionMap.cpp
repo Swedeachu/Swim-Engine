@@ -1,5 +1,6 @@
 #include "Engine/Input/ActionMap.h"
 #include "Engine/Input/InputNames.h"
+#include "Engine/Systems/Tooling/Json.h"
 
 #include <algorithm>
 #include <cmath>
@@ -52,6 +53,20 @@ namespace Swim::Input
 			}
 
 			return bindings;
+		}
+
+		uint8_t HeldModifiers(const InputSystem& input)
+		{
+			using Platform::ScanCode;
+			const auto down = [&input](ScanCode left, ScanCode right)
+			{
+				return input.IsScanCodeDown(left) || input.IsScanCodeDown(right);
+			};
+
+			return static_cast<uint8_t>((down(ScanCode::LeftControl, ScanCode::RightControl) ? InputModifier::Ctrl : 0) |
+				(down(ScanCode::LeftShift, ScanCode::RightShift) ? InputModifier::Shift : 0) |
+				(down(ScanCode::LeftAlt, ScanCode::RightAlt) ? InputModifier::Alt : 0) |
+				(down(ScanCode::LeftSuper, ScanCode::RightSuper) ? InputModifier::Super : 0));
 		}
 
 	} // namespace
@@ -285,6 +300,135 @@ namespace Swim::Input
 		return conflicts;
 	}
 
+	std::vector<ActionMap::Conflict> ActionMap::FindAllConflicts() const
+	{
+		std::vector<Conflict> conflicts;
+
+		for (std::size_t i = 0; i < actions.size(); ++i)
+		{
+			for (const auto& binding : actions[i].Bindings)
+			{
+				for (const ActionId other : FindConflicts(static_cast<ActionId>(i), binding))
+				{
+					if (other > i)
+					{
+						conflicts.push_back({ static_cast<ActionId>(i), other, binding });
+					}
+				}
+			}
+		}
+
+		return conflicts;
+	}
+
+	std::string ActionMap::SaveBindingsJson() const
+	{
+		using Tooling::Json;
+		Json bindings = Json::MakeObject();
+
+		for (std::size_t i = 0; i < actions.size(); ++i)
+		{
+			if (HasDefaultBindings(static_cast<ActionId>(i)))
+			{
+				continue;
+			}
+
+			Json list = Json::MakeArray();
+
+			for (const auto& binding : actions[i].Bindings)
+			{
+				if (auto text = FormatBinding(binding); !text.empty())
+				{
+					list.Push(std::move(text));
+				}
+			}
+
+			bindings[actions[i].Desc.Name] = std::move(list);
+		}
+
+		for (const auto& [name, texts] : pendingBinds)
+		{
+			Json list = Json::MakeArray();
+
+			for (const auto& text : texts)
+			{
+				if (text != "none")
+				{
+					list.Push(text);
+				}
+			}
+
+			bindings[name] = std::move(list);
+		}
+
+		Json root = Json::MakeObject();
+		root["bindings"] = std::move(bindings);
+		return root.Dump(2);
+	}
+
+	bool ActionMap::LoadBindingsJson(std::string_view text)
+	{
+		const auto json = Tooling::Json::TryParse(text);
+
+		if (!json || !json->IsObject() || !(*json)["bindings"].IsObject())
+		{
+			return false;
+		}
+
+		for (auto& action : actions)
+		{
+			action.Bindings = action.Desc.DefaultBindings;
+		}
+
+		pendingBinds.clear();
+		bool complete = true;
+
+		for (const auto& [name, list] : (*json)["bindings"].GetObject())
+		{
+			std::vector<std::string> texts;
+			std::vector<InputBinding> bindings;
+
+			for (const auto& entry : list.GetArray())
+			{
+				InputBinding binding;
+
+				if (entry.IsString() && ParseBinding(entry.AsString(), binding))
+				{
+					texts.push_back(entry.AsString());
+					bindings.push_back(binding);
+				}
+				else
+				{
+					complete = false;
+				}
+			}
+
+			complete = complete && list.IsArray();
+
+			if (const ActionId action = FindAction(name); action != InvalidAction)
+			{
+				for (auto& binding : bindings)
+				{
+					binding.Action = action;
+				}
+
+				actions[action].Bindings = std::move(bindings);
+			}
+			else
+			{
+				if (texts.empty())
+				{
+					texts.push_back("none");
+				}
+
+				pendingBinds.insert_or_assign(name, std::move(texts));
+			}
+		}
+
+		NotifyChanged();
+		return complete;
+	}
+
 	void ActionMap::Update(const InputSystem& input, const CommandRunner& runCommand)
 	{
 		int32_t blockBelow = std::numeric_limits<int32_t>::min();
@@ -298,39 +442,79 @@ namespace Swim::Input
 		}
 
 		const float wheel = input.GetMouseScrollDelta();
+		const uint8_t modifiers = HeldModifiers(input);
+		const auto isLive = [&](const Action& action)
+		{
+			const auto& context = contexts[action.Desc.Context].Desc;
+			return context.Active && context.Priority >= blockBelow;
+		};
+		const auto inputValue = [&](const InputBinding& binding, float deadzone)
+		{
+			switch (binding.Type)
+			{
+			case InputBindingType::Key:
+				return input.IsKeyDown(binding.Key) ? 1.0f : 0.0f;
+			case InputBindingType::ScanCode:
+				return input.IsScanCodeDown(binding.PhysicalKey) ? 1.0f : 0.0f;
+			case InputBindingType::MouseButton:
+				return input.IsMouseButtonDown(binding.Mouse) ? 1.0f : 0.0f;
+			case InputBindingType::MouseWheel:
+				return wheel * binding.Scale > 0.0f ? 1.0f : 0.0f;
+			case InputBindingType::GamepadButton:
+				return input.IsAnyGamepadButtonDown(binding.Gamepad) ? 1.0f : 0.0f;
+			case InputBindingType::GamepadAxis:
+			{
+				const float axis = input.GetAnyGamepadAxis(binding.Axis) * (binding.Scale >= 0.0f ? 1.0f : -1.0f);
+				return axis > deadzone ? axis : 0.0f;
+			}
+			}
+
+			return 0.0f;
+		};
+
+		// Chords whose modifiers are held exactly and whose input is active, in live contexts:
+		// bindings of the same input without modifiers yield to them this frame.
+		heldChords.clear();
+
+		if (modifiers != InputModifier::None)
+		{
+			for (const auto& action : actions)
+			{
+				if (!isLive(action))
+				{
+					continue;
+				}
+
+				for (const auto& binding : action.Bindings)
+				{
+					if (binding.Modifiers == modifiers && inputValue(binding, action.Desc.Deadzone) > 0.0f)
+					{
+						InputBinding plain = binding;
+						plain.Modifiers = InputModifier::None;
+						heldChords.push_back(plain);
+					}
+				}
+			}
+		}
 
 		for (auto& action : actions)
 		{
-			const auto& context = contexts[action.Desc.Context].Desc;
-			const bool live = context.Active && context.Priority >= blockBelow;
+			const bool live = isLive(action);
 			float value = 0.0f;
 
 			for (const auto& binding : action.Bindings)
 			{
-				switch (binding.Type)
+				if (binding.Modifiers != InputModifier::None ? binding.Modifiers != modifiers
+															 : std::any_of(heldChords.begin(), heldChords.end(),
+																   [&binding](const InputBinding& chord)
+																   {
+																	   return SameInput(chord, binding);
+																   }))
 				{
-				case InputBindingType::Key:
-					value = std::max(value, input.IsKeyDown(binding.Key) ? 1.0f : 0.0f);
-					break;
-				case InputBindingType::ScanCode:
-					value = std::max(value, input.IsScanCodeDown(binding.PhysicalKey) ? 1.0f : 0.0f);
-					break;
-				case InputBindingType::MouseButton:
-					value = std::max(value, input.IsMouseButtonDown(binding.Mouse) ? 1.0f : 0.0f);
-					break;
-				case InputBindingType::MouseWheel:
-					value = std::max(value, wheel * binding.Scale > 0.0f ? 1.0f : 0.0f);
-					break;
-				case InputBindingType::GamepadButton:
-					value = std::max(value, input.IsAnyGamepadButtonDown(binding.Gamepad) ? 1.0f : 0.0f);
-					break;
-				case InputBindingType::GamepadAxis:
-				{
-					const float axis = input.GetAnyGamepadAxis(binding.Axis) * (binding.Scale >= 0.0f ? 1.0f : -1.0f);
-					value = std::max(value, axis > action.Desc.Deadzone ? axis : 0.0f);
-					break;
+					continue;
 				}
-				}
+
+				value = std::max(value, inputValue(binding, action.Desc.Deadzone));
 			}
 
 			const bool held = value > 0.0f;

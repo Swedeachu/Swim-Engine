@@ -294,6 +294,13 @@ namespace
 			front.AlphaCutoff = 0.01f;
 			front.Translucent = true;
 			scene.Items = { front, back };
+
+			// Odd regions: the clay look with a depth-tested overlay; every fourth an untested one.
+			scene.Clay = region % 2 == 1;
+			scene.Overlay.DepthTest = region % 4 == 1;
+			scene.Overlay.Grid({ 0.0f, -0.5f, 0.0f }, 1.0f, 0.25f, { 1, 1, 1, 0.4f });
+			scene.Overlay.Point({ 0.0f, 0.0f, 0.0f }, { 1, 0, 0, 1 }, 6.0f);
+			scene.Overlay.Triangle({ 0, 0, 0 }, { 0.3f, 0, 0 }, { 0, 0.3f, 0 }, { 0, 1, 0, 0.5f });
 			viewports.Draw(handle, std::move(scene));
 		}
 
@@ -456,6 +463,12 @@ namespace
 		};
 		addCanvas(Swim::UI::UiCanvasMode::Screen, glm::vec3(0.0f));
 		addCanvas(Swim::UI::UiCanvasMode::WorldPanel, glm::vec3(0.0f, 2.0f, 2.0f));
+		// A main-view overlay (a grid, a path and a key) draws with the UI.
+		Engine::SceneOverlay overlay;
+		overlay.Grid({ 0.0f, 0.0f, 0.0f }, 4.0f, 1.0f, { 1, 1, 1, 0.3f }, 4);
+		overlay.Line({ -1.0f, 1.0f, 0.0f }, { 1.0f, 1.5f, 0.0f }, { 1, 0.8f, 0.2f, 1 }, 3.0f);
+		overlay.Point({ 1.0f, 1.5f, 0.0f }, { 1, 1, 1, 1 }, 9.0f, Engine::OverlayPointShape::Diamond);
+		renderer->SetOverlay(std::move(overlay));
 
 		// Dragging the rect every frame, then back to the whole window.
 		const auto start = renderer->GetStats().Frame;

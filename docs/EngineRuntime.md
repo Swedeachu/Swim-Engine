@@ -108,6 +108,18 @@ Scenes feed the renderer through components that the `SceneRenderBridge` reads:
 
 The indirect draw path uses `DrawIndexedIndirectCount` when the device supports it. It falls back to zero-filled `DrawIndexedIndirect` on SwiftShader (vendor 0x1AE0), with `SWIM_FORCE_INDIRECT_FALLBACK=1`, or with `FrameRendererDesc::ForceIndirectFallback`.
 
+## Editor views and input
+
+- **Pointer:** `InputSystem::SetCursorShape` (system shapes) or `SetCursorImage` (a shared `Platform::CursorImage`: RGBA8, at most 256 pixels a side, hot spot inside) holds until changed; setting a shape drops the image. The engine applies it once a frame after the update. `Window` caches one OS cursor per shape and per distinct image (64 images at most) and compares against the platform's current cursor, so a cursor changed elsewhere is put back.
+- **Shortcuts:** `ActionMap` bindings take modifiers (`InputBinding::Modifiers`, text `Ctrl+Shift+Z`). A binding with modifiers needs exactly those held; one without yields that frame to a live chord on the same input (Ctrl+Z over Z). `FindAllConflicts`, `SaveBindingsJson` (changes from the defaults) and `LoadBindingsJson` (defaults, then the file) sit beside the existing reset and `bind` console support.
+- **Preview cameras:** `OrbitCamera` (`Renderer/Runtime/ViewportCamera.h`) orbits, pans and zooms around a target, or looks straight down orthographically (`SetTopDown`). `Build(width, height)` gives the row-major view and reverse-Z projection for a `SceneViewportScene`.
+- **Clay:** `SceneViewportScene::Clay` draws every item untextured in `ClayColor`, flat shaded and lit.
+- **Overlays:** `SceneOverlay` (`Renderer/Runtime/SceneOverlay.h`) holds world-space lines, polylines, points (circle, square, diamond), filled triangles and grids, sized in pixels and antialiased.
+  - A viewport draws `SceneViewportScene::Overlay` after the region's meshes, optionally depth tested.
+  - `FrameRenderer::SetOverlay` draws one over the main view after post and before the UI.
+  - `PickOverlay`, `ProjectToPixels`, `PointerRay` and `WorldPerPixel` work in an `OverlayView` (view, projection and pixel size).
+  - `TranslateGizmo` draws axis arrows, plane squares and a screen-plane centre into an overlay, hit-tests them, and drags along an axis or across a plane, with optional grid snapping.
+
 ## Assets
 
 Development builds read loose assets from the repository's `Assets/` folder directly: CMake bakes its path into the engine (`SWIM_DEVELOPMENT_ASSET_ROOT`), the engine cooks new or changed `.gltf`/`.glb` sources on startup into `Assets/Cooked/` next to them, and `SwimAssetCooker` (and `scripts/recook-sassets.*`) cooks the same folder. There is one cooked cache and nothing is copied next to the executable. `--assets=<dir>` overrides the root; `-DSWIM_DEPLOY_ASSETS=ON` copies `Assets/` next to the executable after each build for packaged runs (the engine then reads `<exe dir>/Assets`).

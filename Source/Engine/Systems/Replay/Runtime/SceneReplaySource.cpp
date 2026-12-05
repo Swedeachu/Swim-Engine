@@ -7,6 +7,7 @@
 #include "Engine/Components/Transform.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
+#include "Engine/Systems/Renderer/Features/RenderMask.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Scene/Scene.h"
@@ -307,6 +308,7 @@ namespace Engine
 
 		// Per recording session.
 		std::uint64_t Session = 0;
+		std::uint64_t Evictions = 0; // ReplayCapture::GetEvictions when the ids below were checked.
 		std::unordered_map<std::uint64_t, AssetId> MeshAssets;
 		std::unordered_map<std::uint64_t, AssetId> TextureAssets;
 
@@ -417,11 +419,14 @@ namespace Engine
 				{ "metallicRoughnessTexture", &desc->MetallicRoughnessTexture }, { "normalTexture", &desc->NormalTexture },
 				{ "emissiveTexture", &desc->EmissiveTexture }, { "occlusionTexture", &desc->OcclusionTexture } };
 
+			std::vector<AssetId> used;
+
 			for (const auto& [field, handle] : textures)
 			{
 				if (const AssetId texture = TextureAsset(capture, *handle); texture != NoAsset)
 				{
 					j[field] = texture;
+					used.push_back(texture);
 				}
 			}
 
@@ -447,6 +452,7 @@ namespace Engine
 			const std::string text = j.Dump();
 			const std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
 			RecordedMaterial recorded{ hash, capture.Asset(AssetKind::Material, "material:" + desc->Name, bytes, hash), *desc };
+			capture.Depends(recorded.Asset, used); // Its textures live as long as it does.
 			MaterialIdentities[hash] = recorded;
 			return &(MaterialAssets[set] = std::move(recorded));
 		}
@@ -543,6 +549,26 @@ namespace Engine
 			s.MaterialIdentities.clear();
 			s.EmitterAssets.clear();
 			s.SoundAssets.clear();
+			s.Evictions = capture.GetEvictions();
+		}
+		else if (s.Evictions != capture.GetEvictions())
+		{
+			// A rolling recording forgot assets: drop their ids (registered again when next used).
+			s.Evictions = capture.GetEvictions();
+			const auto gone = [&](const auto& entry)
+			{
+				return !capture.HasAsset(entry.second);
+			};
+			const auto goneMaterial = [&](const auto& entry)
+			{
+				return !capture.HasAsset(entry.second.Asset);
+			};
+			std::erase_if(s.MeshAssets, gone);
+			std::erase_if(s.TextureAssets, gone);
+			std::erase_if(s.EmitterAssets, gone);
+			std::erase_if(s.SoundAssets, gone);
+			std::erase_if(s.MaterialAssets, goneMaterial);
+			std::erase_if(s.MaterialIdentities, goneMaterial);
 		}
 
 		if (s.Desc.Cameras)
@@ -642,6 +668,7 @@ namespace Engine
 		const NameId meshKind = capture.Name(Names::Mesh);
 		const NameId ownerKey = capture.Name("owner");
 		const NameId shadowKey = capture.Name("castShadows");
+		const NameId maskKey = capture.Name("mask");
 
 		for (const auto [entity, transform, renderer] : registry.view<Transform, MeshRenderer>().each())
 		{
@@ -671,6 +698,11 @@ namespace Engine
 				node.Assets = { s.MeshAsset(capture, renderer.Parts[part].Mesh), material ? material->Asset : NoAsset };
 				node.Props.clear();
 				node.Set(shadowKey, HasAny(renderer.Flags, Swim::Render::RenderObjectFlags::CastShadows));
+
+				if (const auto mask = GetRenderMask(renderer.Flags); mask != RenderMaskLayer::World)
+				{
+					node.Set(maskKey, static_cast<std::int64_t>(mask));
+				}
 
 				if (material)
 				{

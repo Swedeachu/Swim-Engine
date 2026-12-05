@@ -6,6 +6,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace Swim::Replay
 {
@@ -755,6 +756,195 @@ namespace Swim::Replay
 		{
 			RetimeMarkers(project, old, d, contentEnd);
 		}
+
+		return result;
+	}
+
+	namespace
+	{
+
+		// Calls f(name, track, content) for every keyed track of the project; content is true
+		// for node edits (they key moments of the recording).
+		template <typename Project, typename F> void ForEachTrack(Project& project, F&& f)
+		{
+			for (auto& [id, node] : project.Nodes)
+			{
+				const std::string prefix = "node:" + std::to_string(id) + "/";
+				f(prefix + "visible", node.Visible, true);
+				f(prefix + "position", node.Position, true);
+				f(prefix + "rotation", node.Rotation, true);
+				f(prefix + "scale", node.Scale, true);
+
+				for (auto& [name, track] : node.Props)
+				{
+					f(prefix + "prop:" + name, track, true);
+				}
+			}
+
+			for (auto& [name, rig] : project.Cameras)
+			{
+				const std::string prefix = "camera:" + name + "/";
+				f(prefix + "position", rig.Position, false);
+				f(prefix + "rotation", rig.Rotation, false);
+				f(prefix + "progress", rig.Progress, false);
+				f(prefix + "lookAt", rig.LookAt, false);
+				f(prefix + "lookDirection", rig.LookDirection, false);
+				f(prefix + "lookProgress", rig.LookProgress, false);
+				f(prefix + "fov", rig.Fov, false);
+				f(prefix + "roll", rig.Roll, false);
+				f(prefix + "focusDistance", rig.FocusDistance, false);
+				f(prefix + "aperture", rig.Aperture, false);
+				f(prefix + "orbitCenter", rig.OrbitCenter, false);
+				f(prefix + "orbitRadius", rig.OrbitRadius, false);
+				f(prefix + "orbitHeight", rig.OrbitHeight, false);
+				f(prefix + "orbitAngle", rig.OrbitAngle, false);
+				f(prefix + "orbitSpeed", rig.OrbitSpeed, false);
+				f(prefix + "swayRotation", rig.SwayRotation, false);
+				f(prefix + "swayPosition", rig.SwayPosition, false);
+				f(prefix + "swayFrequency", rig.SwayFrequency, false);
+				f(prefix + "swayReact", rig.SwayReact, false);
+			}
+
+			for (auto& [name, track] : project.Environment)
+			{
+				f("env:" + name, track, false);
+			}
+		}
+
+		// The timeline time in [from, to] that now shows recording time r (the remap rises
+		// over the region: bisection).
+		double TimelineTimeOf(const ReplayProject& project, double r, double from, double to)
+		{
+			double low = from;
+			double high = to;
+
+			for (int i = 0; i < 64 && high - low > 1.0e-9; ++i)
+			{
+				const double mid = 0.5 * (low + high);
+				(project.ToRecordingTime(mid) < r ? low : high) = mid;
+			}
+
+			return 0.5 * (low + high);
+		}
+
+	} // namespace
+
+	std::vector<KeyAnchor> CollectKeyAnchors(const ReplayProject& project)
+	{
+		std::vector<KeyAnchor> anchors;
+		ForEachTrack(project,
+			[&](const std::string& name, const auto& track, bool)
+			{
+				for (const auto& key : track.Keys)
+				{
+					if (key.Anchor)
+					{
+						anchors.push_back({ name, key.Time, *key.Anchor });
+					}
+				}
+			});
+		std::sort(anchors.begin(), anchors.end(),
+			[](const KeyAnchor& a, const KeyAnchor& b)
+			{
+				return a.Time < b.Time;
+			});
+		return anchors;
+	}
+
+	bool SetKeyAnchor(ReplayProject& project, std::string_view track, double time, std::optional<double> anchor, double tolerance)
+	{
+		bool set = false;
+		ForEachTrack(project,
+			[&](const std::string& name, auto& keys, bool)
+			{
+				if (!set && name == track)
+				{
+					set = keys.SetAnchor(time, anchor, tolerance);
+				}
+			});
+		return set;
+	}
+
+	AnchorRetimeResult RetimeToAnchors(ReplayProject& project, const AnchorRetimeDesc& d, double recordingLength)
+	{
+		std::vector<std::pair<double, double>> pairs;
+		double last = d.From;
+
+		for (const KeyAnchor& a : CollectKeyAnchors(project))
+		{
+			if (a.Time >= d.From && (d.To <= d.From || a.Time <= d.To) && a.Anchor > d.From)
+			{
+				pairs.emplace_back(a.Anchor, a.Time);
+				last = std::max({ last, a.Anchor, a.Time });
+			}
+		}
+
+		for (const auto& [now, target] : d.ContentAnchors)
+		{
+			if (now >= d.From && (d.To <= d.From || now <= d.To) && target > d.From)
+			{
+				pairs.emplace_back(target, now);
+				last = std::max({ last, target, now });
+			}
+		}
+
+		if (pairs.empty())
+		{
+			throw std::invalid_argument("no anchored keys in the range");
+		}
+
+		std::sort(pairs.begin(), pairs.end());
+		RegionSyncDesc sync;
+		sync.From = d.From;
+		sync.To = d.To > d.From ? d.To : last + 1.0;
+		sync.Pairs = pairs;
+		sync.Smooth = d.Smooth;
+		sync.MinScale = d.MinScale;
+		sync.MaxScale = d.MaxScale;
+		sync.RetimeMarkerKind = d.RetimeMarkerKind;
+		ReplayProject old;
+		old.TimeRemap = project.TimeRemap;
+		AnchorRetimeResult result;
+		result.Sync = SyncRegion(project, sync, recordingLength);
+
+		// Keys follow the content they key; anchored keys whose anchor held land on it exactly.
+		ForEachTrack(project,
+			[&](const std::string&, auto& track, bool content)
+			{
+				bool moved = false;
+
+				for (auto& key : track.Keys)
+				{
+					if (key.Time < sync.From || key.Time > sync.To)
+					{
+						continue;
+					}
+
+					const double now = TimelineTimeOf(project, old.ToRecordingTime(key.Time), sync.From, sync.To);
+
+					if (key.Anchor && std::abs(now - *key.Anchor) < 1.0e-3)
+					{
+						key.Time = *key.Anchor;
+						++result.Anchored;
+						moved = true;
+					}
+					else if (content && std::abs(now - key.Time) > 1.0e-9)
+					{
+						key.Time = now;
+						++result.MovedKeys;
+						moved = true;
+					}
+				}
+
+				if (moved)
+				{
+					std::stable_sort(track.Keys.begin(), track.Keys.end(),
+						[](const auto& a, const auto& b)
+						{
+							return a.Time < b.Time;
+						});
+				}
+			});
 
 		return result;
 	}

@@ -489,12 +489,13 @@ namespace Swim::UI
 		impl->Clock += seconds;
 		DispatchCallbacks();
 		impl->PullBindings(); // After dispatch: edits were pushed, now show changes made elsewhere.
+		const bool tweens = impl->AdvanceTweens(seconds); // Before resolving: tweened opacity shows this frame.
 		impl->ResolveVisuals();
 		const bool transitions = impl->AdvanceTransitions(seconds);
 		const bool controls = impl->AnimateControls(seconds);
 		impl->UpdateTooltips(seconds);
 		const bool tooltip = impl->TooltipTarget && !impl->TooltipShown && !impl->TooltipSuppressed;
-		return transitions || controls || tooltip;
+		return tweens || transitions || controls || tooltip;
 	}
 
 	bool UiDocument::IsAnimating() const
@@ -502,6 +503,11 @@ namespace Swim::UI
 		if (impl->TooltipTarget && !impl->TooltipShown && !impl->TooltipSuppressed)
 		{
 			return true; // A tooltip delay is running.
+		}
+
+		if (!impl->Tweens.empty())
+		{
+			return true;
 		}
 
 		if (impl->TransitioningCount > 0)

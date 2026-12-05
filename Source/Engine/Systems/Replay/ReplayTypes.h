@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -116,6 +117,22 @@ namespace Swim::Replay
 		bool Erase(NameId key);
 
 		bool operator==(const NodeState&) const = default;
+	};
+
+	// A typed moment in a recording that editing tools find again: the host names the kinds
+	// ("hit", "kill", "despawn"...), the engine only stores and indexes them. Time is in
+	// recording seconds (the recorder's clock, like frame times).
+	struct RecordedMarker
+	{
+		double Time = 0.0;
+		std::string Kind;
+		NodeId Subject = NoNode;							   // Who it is about (NoNode: nobody).
+		std::vector<NodeId> Others;							   // Who else (a target, an attacker...).
+		float Value = 0.0f;									   // Strength, damage, score... (weights suggestions).
+		std::vector<std::string> Tags;						   // Free labels ("headshot", "combo"...).
+		std::vector<std::pair<std::string, std::string>> Data; // A small key/value payload.
+
+		bool operator==(const RecordedMarker&) const = default;
 	};
 
 	// A one-shot happening: a sound, a burst, a hit. Played when playback crosses

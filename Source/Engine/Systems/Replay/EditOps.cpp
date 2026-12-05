@@ -2,15 +2,23 @@
 
 #include "Engine/Systems/Replay/ReplayAudio.h"
 #include "Engine/Systems/Replay/ReplayFile.h"
+#include "Engine/Systems/Scene/ModelImporter/ObjImport.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
 
 namespace Swim::Replay
 {
+
+	using Tooling::Json;
 
 	namespace
 	{
@@ -162,6 +170,26 @@ namespace Swim::Replay
 
 		bool Accepts(const EditProject& project, const EditTrack& track, const EditClip& clip)
 		{
+			if (clip.Camera)
+			{
+				return track.Kind == TrackKind::Camera;
+			}
+
+			if (track.Kind == TrackKind::Camera)
+			{
+				return false;
+			}
+
+			if (clip.Text || !clip.Picture.empty())
+			{
+				return track.Kind == TrackKind::Video;
+			}
+
+			if (clip.Shader)
+			{
+				return track.Kind == TrackKind::Video || track.Kind == TrackKind::Adjustment;
+			}
+
 			if (clip.Source.empty())
 			{
 				return track.Kind == TrackKind::Adjustment;
@@ -192,7 +220,25 @@ namespace Swim::Replay
 
 		std::string NextTrackId(const EditSequence& sequence, TrackKind kind)
 		{
-			const char letter = kind == TrackKind::Video ? 'V' : kind == TrackKind::Audio ? 'A' : kind == TrackKind::Adjustment ? 'X' : 'F';
+			char letter = 'F';
+
+			switch (kind)
+			{
+			case TrackKind::Video:
+				letter = 'V';
+				break;
+			case TrackKind::Audio:
+				letter = 'A';
+				break;
+			case TrackKind::Adjustment:
+				letter = 'X';
+				break;
+			case TrackKind::Camera:
+				letter = 'C';
+				break;
+			default:
+				break;
+			}
 
 			for (int n = 1;; ++n)
 			{
@@ -207,9 +253,9 @@ namespace Swim::Replay
 
 	} // namespace
 
-	void ApplyEdit(EditProject& project, const std::function<void(EditProject&)>& change)
+	void ApplyEdit(EditProject& project, const std::function<void(EditProject&)>& change, std::string_view label)
 	{
-		project.Checkpoint();
+		project.Checkpoint(label);
 
 		try
 		{
@@ -255,6 +301,86 @@ namespace Swim::Replay
 		return item->Duration;
 	}
 
+	namespace
+	{
+
+		// Copies a glTF model into media/models/<name>/ (its own folder, so a cooker can scan
+		// it): a .glb alone, a .gltf with the buffers and images it names by relative path.
+		std::filesystem::path CopyModel(const EditProject& project, const std::filesystem::path& file)
+		{
+			std::error_code ec;
+			const std::filesystem::path models = project.MediaFolder() / "models";
+			std::filesystem::path folder = models / file.stem();
+
+			for (int n = 2; std::filesystem::exists(folder / file.filename(), ec); ++n)
+			{
+				if (std::filesystem::file_size(folder / file.filename(), ec) == std::filesystem::file_size(file, ec))
+				{
+					return folder / file.filename(); // The same model again.
+				}
+
+				folder = models / (file.stem().string() + "-" + std::to_string(n));
+			}
+
+			std::vector<std::filesystem::path> files{ file.filename() };
+			std::string ext = file.extension().string();
+			std::transform(ext.begin(), ext.end(), ext.begin(),
+				[](unsigned char ch)
+				{
+					return static_cast<char>(std::tolower(ch));
+				});
+
+			if (ext == ".gltf")
+			{
+				std::ifstream in(file, std::ios::binary);
+				const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+				const auto json = Json::TryParse(text);
+
+				if (!json)
+				{
+					throw EditError("not a glTF file: " + file.string());
+				}
+
+				for (const char* list : { "buffers", "images" })
+				{
+					for (const Json& entry : (*json)[list].GetArray())
+					{
+						const std::string uri = entry["uri"].AsString();
+
+						if (uri.empty() || uri.starts_with("data:") || uri.find("://") != std::string::npos)
+						{
+							continue;
+						}
+
+						const std::filesystem::path relative = std::filesystem::path(uri).lexically_normal();
+
+						if (relative.is_absolute() || (!relative.empty() && *relative.begin() == ".."))
+						{
+							continue; // Stays where it is: only files beside or below the model are copied.
+						}
+
+						files.push_back(relative);
+					}
+				}
+			}
+
+			for (const std::filesystem::path& relative : files)
+			{
+				const std::filesystem::path target = folder / relative;
+				std::filesystem::create_directories(target.parent_path(), ec);
+				std::filesystem::copy_file(file.parent_path() / relative, target, std::filesystem::copy_options::skip_existing, ec);
+
+				if (ec)
+				{
+					throw EditError("cannot copy " + (file.parent_path() / relative).string() + ": " + ec.message());
+				}
+			}
+
+			return folder / file.filename();
+		}
+
+	} // namespace
+
 	ImportReport ImportMedia(
 		EditProject& project, const std::filesystem::path& file, BinKind kind, ReplayAssetStore* store, double duration, bool copy)
 	{
@@ -267,8 +393,41 @@ namespace Swim::Replay
 		}
 
 		std::string path = file.string();
+		std::string extension = file.extension().string();
+		std::transform(extension.begin(), extension.end(), extension.begin(),
+			[](unsigned char ch)
+			{
+				return static_cast<char>(std::tolower(ch));
+			});
 
-		if (copy && !project.GetFolder().empty())
+		if (kind == BinKind::Model && extension == ".obj")
+		{
+			// OBJ becomes glTF in a model folder of its own (media/models/<name>/), then is
+			// handled like any glTF model.
+			const std::filesystem::path models =
+				project.GetFolder().empty() ? file.parent_path() / (file.stem().string() + "-gltf") : project.MediaFolder() / "models";
+			std::filesystem::path folder = project.GetFolder().empty() ? models : models / file.stem();
+
+			for (int n = 2; !project.GetFolder().empty() && std::filesystem::exists(folder, ec); ++n)
+			{
+				folder = models / (file.stem().string() + "-" + std::to_string(n));
+			}
+
+			const auto gltf = folder / (file.stem().string() + ".gltf");
+			std::string error;
+
+			if (!Engine::ConvertObjToGltf(file, gltf, &error))
+			{
+				throw EditError(error);
+			}
+
+			path = project.GetFolder().empty() ? gltf.string() : std::filesystem::relative(gltf, project.GetFolder(), ec).generic_string();
+		}
+		else if (kind == BinKind::Model && copy && !project.GetFolder().empty())
+		{
+			path = std::filesystem::relative(CopyModel(project, file), project.GetFolder(), ec).generic_string();
+		}
+		else if (copy && !project.GetFolder().empty())
 		{
 			std::filesystem::create_directories(project.MediaFolder(), ec);
 			std::filesystem::path target = project.MediaFolder() / file.filename();
@@ -317,11 +476,18 @@ namespace Swim::Replay
 		}
 
 		BinItem item;
-		item.Id = project.NewId(kind == BinKind::Recording ? "rec" : kind == BinKind::Audio ? "aud" : kind == BinKind::Lut ? "lut" : "img");
+		item.Id = project.NewId(kind == BinKind::Recording ? "rec"
+				: kind == BinKind::Audio				   ? "aud"
+				: kind == BinKind::Lut					   ? "lut"
+				: kind == BinKind::Model				   ? "mdl"
+														   : "img");
 		item.Kind = kind;
 		item.Name = file.stem().string();
 		item.Path = path;
 		item.Duration = std::max(duration, 0.0);
+		const auto original = std::filesystem::absolute(file, ec).u8string();
+		item.Original.assign(original.begin(), original.end());
+		item.Hash = HashMediaFile(file);
 		project.Bin.push_back(item);
 		report.Id = item.Id;
 		return report;
@@ -424,6 +590,270 @@ namespace Swim::Replay
 		const ClipId id = clip.Id;
 		Place(track, std::move(clip));
 		return id;
+	}
+
+	ClipId AddCameraLayerClip(EditProject& project, EditSequence& sequence, std::string_view trackId, double at, double duration)
+	{
+		RequireFinite(at, "time");
+		RequireFinite(duration, "duration");
+
+		if (duration < MinDuration)
+		{
+			throw EditError("camera layers need a positive duration");
+		}
+
+		std::string id(trackId);
+
+		if (id.empty())
+		{
+			for (auto it = sequence.Tracks.rbegin(); it != sequence.Tracks.rend() && id.empty(); ++it)
+			{
+				if (it->Kind == TrackKind::Camera)
+				{
+					id = it->Id;
+				}
+			}
+
+			if (id.empty())
+			{
+				id = AddTrack(sequence, TrackKind::Camera);
+			}
+		}
+
+		EditTrack& track = RequireTrack(sequence, id);
+
+		if (track.Kind != TrackKind::Camera)
+		{
+			throw EditError("camera layers go on camera tracks");
+		}
+
+		EditClip clip;
+		clip.Id = project.NewClipId();
+		clip.Name = "Camera";
+		clip.Start = std::max(at, 0.0);
+		clip.Duration = duration;
+		clip.SourceIn = 0.0;
+		clip.Camera.emplace();
+		ClearRange(project, track, clip.Start, clip.End());
+		const ClipId clipId = clip.Id;
+		Place(track, std::move(clip));
+		return clipId;
+	}
+
+	ClipId AddTextClip(
+		EditProject& project, EditSequence& sequence, std::string_view trackId, double start, double duration, TextLayer text)
+	{
+		RequireFinite(start, "time");
+		RequireFinite(duration, "duration");
+		EditTrack& track = RequireTrack(sequence, trackId);
+
+		if (track.Kind != TrackKind::Video || duration < MinDuration)
+		{
+			throw EditError("text clips go on video tracks with a positive duration");
+		}
+
+		EditClip clip;
+		clip.Id = project.NewClipId();
+		clip.Name = text.Text.empty() ? std::string("Text") : text.Text.substr(0, text.Text.find('\n'));
+		clip.Start = std::max(start, 0.0);
+		clip.Duration = duration;
+		clip.Text = std::move(text);
+		ClearRange(project, track, clip.Start, clip.End());
+		const ClipId id = clip.Id;
+		Place(track, std::move(clip));
+		return id;
+	}
+
+	std::string HashMediaFile(const std::filesystem::path& file)
+	{
+		std::ifstream in(file, std::ios::binary);
+
+		if (!in)
+		{
+			return {};
+		}
+
+		std::uint64_t hash = 14695981039346656037ull;
+		std::vector<char> buffer(1 << 16);
+
+		while (in)
+		{
+			in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+
+			for (std::streamsize i = 0; i < in.gcount(); ++i)
+			{
+				hash = (hash ^ static_cast<unsigned char>(buffer[static_cast<std::size_t>(i)])) * 1099511628211ull;
+			}
+		}
+
+		char text[32];
+		std::snprintf(text, sizeof(text), "fnv1a64:%016llx", static_cast<unsigned long long>(hash));
+		return text;
+	}
+
+	std::vector<MissingMedia> FindMissingMedia(const EditProject& project)
+	{
+		std::vector<MissingMedia> missing;
+		std::error_code ec;
+
+		for (const BinItem& item : project.Bin)
+		{
+			if (!std::filesystem::exists(project.Resolve(item.Path), ec))
+			{
+				const bool original = !item.Original.empty() &&
+					std::filesystem::is_regular_file(std::filesystem::path(std::u8string(item.Original.begin(), item.Original.end())), ec);
+				missing.push_back({ item.Id, item.Kind, item.Path, item.Original, original });
+			}
+		}
+
+		return missing;
+	}
+
+	RelinkReport RelinkMedia(EditProject& project, std::string_view id, const std::filesystem::path& file, bool copy)
+	{
+		const BinItem* found = project.FindBin(id);
+
+		if (!found)
+		{
+			throw EditError("no bin item " + std::string(id));
+		}
+
+		const BinItem old = *found;
+		RelinkReport report;
+		const std::string hash = HashMediaFile(file);
+
+		if (hash.empty())
+		{
+			throw EditError("no file " + file.string());
+		}
+
+		report.HashMatches = old.Hash.empty() || old.Hash == hash;
+		// A fresh import puts the file where an import would (copy, OBJ conversion), then takes
+		// the item's place; the new entry it made goes again.
+		const auto imported = ImportMedia(project, file, old.Kind, nullptr, old.Duration, copy);
+		auto& bin = project.Bin;
+		const auto fresh = std::find_if(bin.begin(), bin.end(),
+			[&](const BinItem& item)
+			{
+				return item.Id == imported.Id;
+			});
+		BinItem relinked = *fresh;
+		bin.erase(fresh);
+
+		for (BinItem& item : bin)
+		{
+			if (item.Id == old.Id)
+			{
+				item.Path = relinked.Path;
+				item.Original = relinked.Original;
+				item.Hash = relinked.Hash;
+				report.Path = item.Path;
+			}
+		}
+
+		return report;
+	}
+
+	ClipId AddPictureClip(
+		EditProject& project, EditSequence& sequence, std::string_view trackId, std::string_view image, double start, double duration)
+	{
+		RequireFinite(start, "time");
+		RequireFinite(duration, "duration");
+		EditTrack& track = RequireTrack(sequence, trackId);
+		const BinItem* item = project.FindBin(image);
+
+		if (!item || item->Kind != BinKind::Image)
+		{
+			throw EditError("no image in the bin: " + std::string(image));
+		}
+
+		if (track.Kind != TrackKind::Video || duration < MinDuration)
+		{
+			throw EditError("picture clips go on video tracks with a positive duration");
+		}
+
+		EditClip clip;
+		clip.Id = project.NewClipId();
+		clip.Name = item->Name;
+		clip.Start = std::max(start, 0.0);
+		clip.Duration = duration;
+		clip.Picture = item->Id;
+		ClearRange(project, track, clip.Start, clip.End());
+		const ClipId id = clip.Id;
+		Place(track, std::move(clip));
+		return id;
+	}
+
+	ClipId AddShaderClip(
+		EditProject& project, EditSequence& sequence, std::string_view trackId, double start, double duration, ShaderClip shader)
+	{
+		RequireFinite(start, "time");
+		RequireFinite(duration, "duration");
+		EditTrack& track = RequireTrack(sequence, trackId);
+
+		if ((track.Kind != TrackKind::Video && track.Kind != TrackKind::Adjustment) || duration < MinDuration || shader.Shader.empty())
+		{
+			throw EditError("shader clips name a shader and go on video or adjustment tracks with a positive duration");
+		}
+
+		EditClip clip;
+		clip.Id = project.NewClipId();
+		clip.Name = shader.Shader;
+		clip.Start = std::max(start, 0.0);
+		clip.Duration = duration;
+		clip.Shader = std::move(shader);
+		ClearRange(project, track, clip.Start, clip.End());
+		const ClipId id = clip.Id;
+		Place(track, std::move(clip));
+		return id;
+	}
+
+	std::string AddObject(EditProject& project, EditClip& clip, SceneObject object)
+	{
+		const BinItem* item = project.FindBin(object.Model);
+
+		if (!item || item->Kind != BinKind::Model)
+		{
+			throw EditError("no model in the bin: " + object.Model);
+		}
+
+		if (clip.Source.empty() || clip.Text || clip.Shader || !clip.Picture.empty())
+		{
+			throw EditError("scene objects go on recording clips");
+		}
+
+		int n = 1;
+
+		for (const SceneObject& o : clip.Objects)
+		{
+			if (o.Id.starts_with("obj-"))
+			{
+				n = std::max(n, std::atoi(o.Id.c_str() + 4) + 1);
+			}
+		}
+
+		object.Id = "obj-" + std::to_string(n);
+
+		if (object.Name.empty())
+		{
+			object.Name = item->Name;
+		}
+
+		clip.Objects.push_back(std::move(object));
+		return clip.Objects.back().Id;
+	}
+
+	SceneObject* FindObject(EditClip& clip, std::string_view id)
+	{
+		for (SceneObject& o : clip.Objects)
+		{
+			if (o.Id == id)
+			{
+				return &o;
+			}
+		}
+
+		return nullptr;
 	}
 
 	ClipId SplitClip(EditProject& project, EditSequence& sequence, ClipId id, double time)
@@ -597,9 +1027,11 @@ namespace Swim::Replay
 		}
 	}
 
-	double SnapTime(const EditSequence& sequence, double time, double tolerance, std::optional<double> playhead, ClipId ignore)
+	double SnapTime(const EditSequence& sequence, double time, double tolerance, std::optional<double> playhead, ClipId ignore,
+		std::span<const double> extra)
 	{
 		std::vector<double> targets{ 0.0 };
+		targets.insert(targets.end(), extra.begin(), extra.end());
 
 		if (playhead)
 		{
@@ -629,6 +1061,31 @@ namespace Swim::Replay
 		}
 
 		return Snap(time, targets, tolerance);
+	}
+
+	double SnapClipStart(const EditSequence& sequence, ClipId clip, double start, double tolerance, std::optional<double> playhead,
+		std::span<const double> extra)
+	{
+		const EditClip* c = sequence.FindClip(clip);
+
+		if (!c || !(tolerance > 0.0))
+		{
+			return start;
+		}
+
+		// Each edge's snapped position, as a start; an edge with no target in reach does not count.
+		const double end = start + c->Duration;
+		const double byStart = SnapTime(sequence, start, tolerance, playhead, clip, extra);
+		const double byEnd = SnapTime(sequence, end, tolerance, playhead, clip, extra);
+		const double startMove = byStart != start ? std::abs(byStart - start) : Unbounded;
+		const double endMove = byEnd != end ? std::abs(byEnd - end) : Unbounded;
+
+		if (startMove == Unbounded && endMove == Unbounded)
+		{
+			return start;
+		}
+
+		return startMove <= endMove ? byStart : byEnd - c->Duration;
 	}
 
 	std::vector<ClipboardClip> CopyClips(const EditSequence& sequence, const std::vector<ClipId>& clips)

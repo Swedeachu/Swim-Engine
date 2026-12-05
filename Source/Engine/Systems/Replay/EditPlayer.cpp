@@ -1,5 +1,8 @@
 #include "Engine/Systems/Replay/EditPlayer.h"
 
+#include "Engine/Systems/Replay/EditAudioEffects.h"
+#include "Engine/Systems/Replay/ReplayMotion.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -66,7 +69,8 @@ namespace Swim::Replay
 
 				if (const EditClip* clip = track.At(time); clip && clip->Enabled)
 				{
-					hit.Effects = Layer(hit.Effects, clip->Effects.Evaluate(clip->SourceAt(time)));
+					const double source = clip->SourceAt(time);
+					hit.Effects = Layer(hit.Effects, EvaluateEffectStack(clip->Stack, source, clip->Effects.Evaluate(source)));
 
 					if (!clip->Lut.empty())
 					{
@@ -102,7 +106,13 @@ namespace Swim::Replay
 					return std::nullopt;
 				}
 
-				hit.Effects = Layer(hit.Effects, clip.Effects.Evaluate(source));
+				hit.Effects = Layer(hit.Effects, EvaluateEffectStack(clip.Stack, source, clip.Effects.Evaluate(source)));
+
+				if (const TransformState own = EvaluateClipTransform(clip.Transform, clip.Stack, source);
+					!clip.Transform.Empty() || !own.IsIdentity())
+				{
+					hit.Transform = own;
+				}
 
 				if (!clip.Lut.empty())
 				{
@@ -116,7 +126,8 @@ namespace Swim::Replay
 				hit.Track = k;
 				hit.Time = time;
 				hit.Source = source;
-				hit.Effects = clip.Effects.Evaluate(source);
+				hit.Effects = EvaluateEffectStack(clip.Stack, source, clip.Effects.Evaluate(source));
+				hit.Transform = EvaluateClipTransform(clip.Transform, clip.Stack, source);
 				hit.Lut = clip.Lut;
 			}
 
@@ -140,7 +151,7 @@ namespace Swim::Replay
 
 				const EditClip* clip = track.At(time);
 
-				if (!clip || !clip->Enabled)
+				if (!clip || !clip->Enabled || clip->Text || clip->Shader || !clip->Picture.empty())
 				{
 					continue;
 				}
@@ -171,7 +182,7 @@ namespace Swim::Replay
 					continue;
 				}
 
-				if (const EditClip* c = track.At(time); c && c->Enabled)
+				if (const EditClip* c = track.At(time); c && c->Enabled && !c->Text && !c->Shader && c->Picture.empty())
 				{
 					clip = c;
 					return k;
@@ -269,7 +280,251 @@ namespace Swim::Replay
 			return nullptr;
 		}
 
+		struct ShaderTransition
+		{
+			EditTransitionView View;
+			EditHit From;
+			EditHit To;
+		};
+
+		// A registered transition whose window covers a time, on the clip on top at its cut.
+		std::optional<ShaderTransition> FindShaderTransition(const EditProject& project, const EditSequence& sequence, double time)
+		{
+			for (int k = static_cast<int>(sequence.Tracks.size()) - 1; k >= 0; --k)
+			{
+				const EditTrack& track = sequence.Tracks[static_cast<std::size_t>(k)];
+
+				if (track.Kind != TrackKind::Video || track.Muted)
+				{
+					continue;
+				}
+
+				for (const EditClip& clip : track.Clips)
+				{
+					const Transition& t = clip.Enter;
+					const TransitionSpec* spec = clip.Enabled && !t.Name.empty() && t.Duration > 0.0 ? FindTransition(t.Name) : nullptr;
+
+					if (!spec)
+					{
+						continue;
+					}
+
+					const TransitionWindow window = TransitionWindowAt(t, clip.Start);
+
+					if (time < window.Start || time >= window.End)
+					{
+						continue;
+					}
+
+					const EditClip* top = nullptr;
+					TopTrackAt(sequence, clip.Start + Epsilon, top);
+					std::optional<EditHit> to = top == &clip ? MakeHit(project, sequence, k, clip, time, 0) : std::nullopt;
+
+					if (!to)
+					{
+						continue;
+					}
+
+					// From: the clip before on the track played on past its end, else what is below.
+					std::optional<EditHit> from;
+
+					for (const EditClip& other : track.Clips)
+					{
+						if (other.Enabled && &other != &clip && std::abs(other.End() - clip.Start) < Epsilon)
+						{
+							from = MakeHit(project, sequence, k, other, time, 0);
+						}
+					}
+
+					if (!from)
+					{
+						from = ResolveIn(project, sequence, time, k, 0);
+					}
+
+					ShaderTransition s;
+					s.From = *from;
+					s.To = *to;
+					EditTransitionView& v = s.View;
+					const double length = std::max(window.End - window.Start, 1.0e-6);
+					v.Active = true;
+					v.Name = spec->Id;
+					v.Program = spec->Program;
+					v.LinearProgress = static_cast<float>(std::clamp((time - window.Start) / length, 0.0, 1.0));
+					v.Progress = std::clamp(ApplyEase(t.Easing.Kind, v.LinearProgress, t.Easing.Overshoot), 0.0f, 1.0f);
+					v.Seconds = static_cast<float>(time - window.Start);
+					v.Params = PackTransitionParams(*spec, t);
+					v.Align = t.Align;
+					v.Cut = clip.Start;
+					v.Start = window.Start;
+					v.End = window.End;
+					v.FromClip = s.From.Clip ? s.From.Clip->Id : NoClip;
+					v.ToClip = s.To.Clip ? s.To.Clip->Id : NoClip;
+					v.FromSource = s.From.Source;
+					v.ToSource = s.To.Source;
+					v.FromLive = time < clip.Start;
+					return s;
+				}
+			}
+
+			return std::nullopt;
+		}
+
 	} // namespace
+
+	std::vector<EditObjectView> ResolveObjects(const EditProject& project, const EditHit& hit)
+	{
+		std::vector<EditObjectView> objects;
+
+		if (!hit.Clip)
+		{
+			return objects;
+		}
+
+		for (const SceneObject& object : hit.Clip->Objects)
+		{
+			if (!object.Visible)
+			{
+				continue;
+			}
+
+			EditObjectView v = EvaluateObject(object, hit.Source);
+			v.Clip = hit.Clip->Id;
+			const BinItem* item = project.FindBin(object.Model);
+			v.ModelPath = item ? project.Resolve(item->Path).string() : std::string();
+			objects.push_back(std::move(v));
+		}
+
+		return objects;
+	}
+
+	std::vector<EditTextView> ResolveTexts(const EditProject& project, const EditSequence& sequence, double time)
+	{
+		(void)project;
+		std::vector<EditTextView> texts;
+		time = Finite(time, 0.0);
+
+		for (const EditTrack& track : sequence.Tracks)
+		{
+			if (track.Kind != TrackKind::Video || track.Muted)
+			{
+				continue;
+			}
+
+			const EditClip* clip = track.At(time);
+
+			if (!clip || !clip->Enabled || !clip->Text)
+			{
+				continue;
+			}
+
+			EditTextView v;
+			v.Clip = clip->Id;
+			v.Layer = *clip->Text;
+			v.Source = clip->SourceAt(time);
+			v.Transform = EvaluateClipTransform(clip->Transform, clip->Stack, v.Source);
+			v.Position = clip->Text->WorldPosition.Evaluate(v.Source).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+			v.Rotation = clip->Text->WorldRotation.Evaluate(v.Source).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+			v.Scale = clip->Text->WorldScale.Evaluate(v.Source).value_or(1.0f);
+			texts.push_back(std::move(v));
+		}
+
+		return texts;
+	}
+
+	std::vector<EditPictureView> ResolvePictures(const EditProject& project, const EditSequence& sequence, double time)
+	{
+		std::vector<EditPictureView> pictures;
+		time = Finite(time, 0.0);
+		const EditClip* video = nullptr;
+		const int top = TopTrackAt(sequence, time, video);
+
+		for (std::size_t k = 0; k < sequence.Tracks.size(); ++k)
+		{
+			const EditTrack& track = sequence.Tracks[k];
+
+			if (track.Kind != TrackKind::Video || track.Muted)
+			{
+				continue;
+			}
+
+			const EditClip* clip = track.At(time);
+			const BinItem* item = clip && clip->Enabled ? project.FindBin(clip->Picture) : nullptr;
+
+			if (!item)
+			{
+				continue;
+			}
+
+			EditPictureView v;
+			v.Clip = clip->Id;
+			v.Track = track.Id;
+			v.Image = item->Id;
+			v.Path = project.Resolve(item->Path);
+			v.Source = clip->SourceAt(time);
+			v.Transform = EvaluateClipTransform(clip->Transform, clip->Stack, v.Source);
+			v.Blend = clip->Blend;
+			v.Below = static_cast<int>(k) < top;
+			pictures.push_back(std::move(v));
+		}
+
+		return pictures;
+	}
+
+	std::vector<EditShaderView> ResolveShaders(const EditProject& project, const EditSequence& sequence, double time)
+	{
+		(void)project;
+		std::vector<EditShaderView> shaders;
+		time = Finite(time, 0.0);
+
+		for (const EditTrack& track : sequence.Tracks)
+		{
+			if ((track.Kind != TrackKind::Video && track.Kind != TrackKind::Adjustment) || track.Muted)
+			{
+				continue;
+			}
+
+			const EditClip* clip = track.At(time);
+
+			if (!clip || !clip->Enabled || !clip->Shader)
+			{
+				continue;
+			}
+
+			const ShaderClip& s = *clip->Shader;
+			EditShaderView v;
+			v.Clip = clip->Id;
+			v.Track = track.Id;
+			v.Shader = s.Shader;
+			v.Local = time - clip->Start;
+			v.Progress = clip->Duration > 0.0 ? std::clamp(v.Local / clip->Duration, 0.0, 1.0) : 0.0;
+			v.Opacity = EvaluateClipTransform(clip->Transform, clip->Stack, v.Local).Opacity;
+			v.Images = s.Images;
+			v.Shape = s.Shape;
+			v.Position = s.Position.Evaluate(v.Local).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+			v.Rotation = s.Rotation.Evaluate(v.Local).value_or(Vec3{ 0.0f, 0.0f, 0.0f });
+			v.Scale = s.Scale.Evaluate(v.Local).value_or(Vec3{ 1.0f, 1.0f, 1.0f });
+			v.Steps = std::clamp(s.Steps, 1u, 256u);
+			v.Mask = s.Mask;
+
+			for (const auto& [channel, track] : s.Values)
+			{
+				if (const auto value = track.Evaluate(v.Local))
+				{
+					v.Values[channel] = *value;
+				}
+			}
+
+			shaders.push_back(std::move(v));
+		}
+
+		return shaders;
+	}
+
+	EditTransitionView ResolveTransition(const EditProject& project, const EditSequence& sequence, double time)
+	{
+		const auto found = FindShaderTransition(project, sequence, Finite(time, 0.0));
+		return found ? found->View : EditTransitionView{};
+	}
 
 	EditHit ResolveVideo(const EditProject& project, const EditSequence& sequence, double time, int belowTrack)
 	{
@@ -315,6 +570,8 @@ namespace Swim::Replay
 				a.FadeOut = clip.FadeOut;
 				a.Muted = clip.Muted || !clip.Enabled;
 				a.Pan = std::clamp(track.Pan, -1.0f, 1.0f);
+				a.Effects = AudioEffectKeysOf(clip.Stack);
+				a.Bus = track.Id;
 				const double overlap = clip.Enter.Duration;
 
 				// A crossfade into this clip plays the one before on past its end, fading out.
@@ -356,6 +613,16 @@ namespace Swim::Replay
 			{
 				return entry.second.Opening.valid();
 			}));
+	}
+
+	bool EditPlayer::Holds(const ReplayPlayer* player) const
+	{
+		return player &&
+			std::any_of(slots.begin(), slots.end(),
+				[&](const auto& entry)
+				{
+					return entry.second.Player.get() == player;
+				});
 	}
 
 	void EditPlayer::Abandon(Slot& slot)
@@ -511,6 +778,7 @@ namespace Swim::Replay
 			Opened opened = open();
 			slot.Player = std::move(opened.Player);
 			slot.Error = std::move(opened.Error);
+			slot.Layer = NoClip; // A new player has no camera override.
 		}
 		else
 		{
@@ -530,6 +798,7 @@ namespace Swim::Replay
 		Opened opened = slot.Opening.get();
 		slot.Player = std::move(opened.Player);
 		slot.Error = std::move(opened.Error);
+		slot.Layer = NoClip; // A new player has no camera override.
 
 		// Edited while it opened: the clip's current project (cameras, edits, remap).
 		if (slot.Player && slot.Revision != project->GetRevision())
@@ -599,6 +868,89 @@ namespace Swim::Replay
 		return found != slots.end() ? found->second.Error : std::string();
 	}
 
+	const EditClip* ResolveCameraLayer(const EditSequence& sequence, double time, int aboveTrack)
+	{
+		for (int k = static_cast<int>(sequence.Tracks.size()) - 1; k > aboveTrack && k >= 0; --k)
+		{
+			const EditTrack& track = sequence.Tracks[static_cast<std::size_t>(k)];
+
+			if (track.Kind != TrackKind::Camera || track.Muted)
+			{
+				continue;
+			}
+
+			if (const EditClip* clip = track.At(time); clip && clip->Enabled && clip->Camera && clip->Camera->PlacesCamera())
+			{
+				return clip;
+			}
+		}
+
+		return nullptr;
+	}
+
+	const EditClip* EditPlayer::DriveCamera(const EditHit& hit)
+	{
+		if (!hit.Clip || !hit.Sequence || !PlayerFor(hit)) // Opens it (or adopts a background open) first.
+		{
+			return nullptr;
+		}
+
+		return DriveCamera(*hit.Sequence, hit.Track, *hit.Clip, hit.Time, hit.Source);
+	}
+
+	const EditClip* EditPlayer::DriveCamera(const EditSequence& sequence, int track, const EditClip& clip, double time, double source)
+	{
+		const auto slot = slots.find(clip.Id);
+		ReplayPlayer* player = slot != slots.end() ? slot->second.Player.get() : nullptr;
+
+		if (!player)
+		{
+			return nullptr;
+		}
+
+		Slot& s = slot->second;
+		const EditClip* layer = ResolveCameraLayer(sequence, time, track);
+
+		if (!layer)
+		{
+			if (s.Layer != NoClip)
+			{
+				player->SetCameraOverride(nullptr);
+				s.Layer = NoClip;
+			}
+
+			return nullptr;
+		}
+
+		// The clip's source (its player's time) from the layer's key time k: both are linear in
+		// sequence time, so player time = a * k + b. A frozen or reversed side has no such map:
+		// the layer's time now is pinned to the player's (re-installed as it moves).
+		double a = clip.Freeze || layer->Freeze ? 0.0 : clip.Speed / layer->Speed;
+		double b = 0.0;
+
+		if (std::isfinite(a) && a > 0.0)
+		{
+			b = clip.SourceIn + (layer->Start - clip.Start) * clip.Speed - a * layer->SourceIn;
+		}
+		else
+		{
+			a = 1.0;
+			b = source - layer->SourceAt(time);
+		}
+
+		if (s.Layer != layer->Id || s.LayerRevision != project->GetRevision() || std::abs(a - s.LayerScale) > 1.0e-9 ||
+			std::abs(b - s.LayerOffset) > 1.0e-6)
+		{
+			player->SetCameraOverride(&*layer->Camera, a, b);
+			s.Layer = layer->Id;
+			s.LayerRevision = project->GetRevision();
+			s.LayerScale = a;
+			s.LayerOffset = b;
+		}
+
+		return layer;
+	}
+
 	ReplayPlayer* EditPlayer::PlayerFor(const EditHit& hit)
 	{
 		return hit.Clip ? TryPlayer(hit.Clip->Id) : nullptr;
@@ -637,9 +989,14 @@ namespace Swim::Replay
 		view.Next = nullptr;
 		view.NextClip = NoClip;
 		const EditClip* best = nullptr;
+		int bestTrack = -1;
+		// Background opens start further ahead, so a big recording is open by the preload window.
+		const double ahead = desc.BackgroundOpen ? std::max(desc.OpenAheadSeconds, desc.PreloadSeconds) : desc.PreloadSeconds;
 
-		for (const EditTrack& track : sequence.Tracks)
+		for (std::size_t t = 0; t < sequence.Tracks.size(); ++t)
 		{
+			const EditTrack& track = sequence.Tracks[t];
+
 			if (track.Kind != TrackKind::Video || track.Muted)
 			{
 				continue;
@@ -647,7 +1004,7 @@ namespace Swim::Replay
 
 			for (const EditClip& clip : track.Clips)
 			{
-				if (clip.Start > time + Epsilon && clip.Start - time <= desc.PreloadSeconds && (!best || clip.Start < best->Start))
+				if (clip.Start > time + Epsilon && clip.Start - time <= ahead && (!best || clip.Start < best->Start))
 				{
 					const EditClip* top = nullptr;
 					TopTrackAt(sequence, clip.Start + Epsilon, top);
@@ -655,9 +1012,16 @@ namespace Swim::Replay
 					if (top == &clip && !IsNested(clip))
 					{
 						best = &clip;
+						bestTrack = static_cast<int>(t);
 					}
 				}
 			}
+		}
+
+		if (best && best->Start - time > desc.PreloadSeconds)
+		{
+			TryPlayer(best->Id); // Opening early; positioned once the preload window comes.
+			return;
 		}
 
 		ReplayPlayer* player = best ? TryPlayer(best->Id) : nullptr; // Background: once it is open.
@@ -666,6 +1030,9 @@ namespace Swim::Replay
 		{
 			return;
 		}
+
+		// Its camera at the cut is the layer's over it, if any (preloads around it look there).
+		DriveCamera(sequence, bestTrack, *best, best->Start + Epsilon, best->SourceIn);
 
 		// Positioned at its start once (frames decoded), so the cut needs no seek.
 		const double start = std::clamp(best->SourceIn, 0.0, std::max(player->GetLength(), 0.0));
@@ -875,8 +1242,24 @@ namespace Swim::Replay
 			}
 		}
 
+		view.Transition = {};
+
+		if (auto shader = FindShaderTransition(*project, *sequence, time))
+		{
+			view.Transition = shader->View;
+			primary = shader->View.FromLive ? shader->From : shader->To;
+			secondary = shader->View.FromLive ? shader->To : shader->From;
+			weight = 0.0f;
+			fade = 0.0f;
+		}
+
+		const EditClip* layer = DriveCamera(primary);
+		const EditClip* secondaryLayer = DriveCamera(secondary);
 		Place(primary, dt);
 		Place(secondary, dt);
+		view.CameraLayer = layer ? layer->Id : NoClip;
+		view.CameraLayerSource = layer ? layer->SourceAt(primary.Time) : 0.0;
+		view.SecondaryCameraLayer = secondaryLayer ? secondaryLayer->Id : NoClip;
 		const ClipId primaryClip = primary.Clip ? primary.Clip->Id : NoClip;
 
 		if (primaryClip != view.PrimaryClip)
@@ -890,6 +1273,8 @@ namespace Swim::Replay
 		view.SecondaryClip = secondary.Clip ? secondary.Clip->Id : NoClip;
 		view.Secondary = PlayerFor(secondary);
 		view.Weight = weight;
+		view.Transform = primary.Transform;
+		view.SecondaryTransform = secondary.Transform;
 		view.FadeColor = fadeColor;
 		view.FadeAmount = fade;
 		const EditHit& look = secondary.Clip && weight >= 0.5f ? secondary : primary;
@@ -897,6 +1282,7 @@ namespace Swim::Replay
 		transitions.Fade = fade;
 		transitions.FadeColor = fadeColor;
 		view.Effects = CombineEffects(look.Effects, transitions);
+		view.Speed = RecordingRate(primary);
 		view.Lut.clear();
 
 		if (!look.Lut.empty())
@@ -905,6 +1291,11 @@ namespace Swim::Replay
 			view.Lut = project->Resolve(lut ? lut->Path : look.Lut);
 		}
 
+		view.Texts = ResolveTexts(*project, *sequence, time);
+		view.Shaders = ResolveShaders(*project, *sequence, time);
+		view.Pictures = ResolvePictures(*project, *sequence, time);
+		view.Objects = ResolveObjects(*project, primary);
+		view.SecondaryObjects = ResolveObjects(*project, secondary);
 		view.Fx = SampleFx(time);
 		Preload(*sequence);
 		Trim();

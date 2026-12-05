@@ -121,6 +121,17 @@ namespace Swim::Platform
 
 		CursorShape GetCursorShape() const;
 
+		// A custom pointer image (tool cursors), with the same rules as SetCursorShape. Each
+		// distinct image becomes an OS cursor once and is cached; setting the shown image again
+		// only hashes its pixels. A later SetCursorShape replaces it. False for an invalid
+		// image (empty, larger than CursorImage::MaxSize, too few pixels, hot spot outside)
+		// or when the platform refuses it; the pointer is then left as it was.
+		bool SetCursorImage(const uint8_t* rgba, uint32_t width, uint32_t height, int32_t hotX, int32_t hotY);
+
+		bool SetCursorImage(const CursorImage& image);
+
+		bool HasCursorImage() const; // A custom image is the current pointer.
+
 		// Keeps the pointer inside the window while it has focus.
 		void SetCursorConfined(bool confined);
 

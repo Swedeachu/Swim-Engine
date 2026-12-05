@@ -8,6 +8,7 @@
 #include "Engine/Logging/Log.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
+#include "Engine/Systems/Renderer/Features/RenderMask.h"
 #include "Engine/Systems/Renderer/Features/CameraEffects.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
@@ -212,6 +213,8 @@ namespace Engine
 		bool OwnCache = true;
 		// Entities created before their assets were resident, with their latest state.
 		std::unordered_map<NodeId, NodeState> Late;
+		// Emitters whose description is still decoding (asynchronous cache): filled in by Update.
+		std::unordered_map<NodeId, AssetId> LateEmitters;
 		// Nodes added but not created yet (AddBudgetMs), with their latest state.
 		std::unordered_map<NodeId, NodeState> Queued;
 		// The last camera pose presented (cut detection), and how many Updates remain in which
@@ -230,6 +233,23 @@ namespace Engine
 
 		std::unordered_map<NodeId, Variant> Variants;
 		SceneReplayPresenterStats Stats;
+
+		// Debug level 2: where Create's time goes this Update (milliseconds), and the asset
+		// work it did on the frame (cache lookups that waited, meshes the library resolved).
+		struct CreateTimes
+		{
+			bool On = false;
+			double Entity = 0.0;   // CreateEntity and the Transform.
+			double Assets = 0.0;   // Mesh and material lookups.
+			double Variant = 0.0;  // Per-node material variants.
+			double Renderer = 0.0; // Adding the MeshRenderer (scene and GPU scene hooks).
+			double Other = 0.0;	   // Lights and emitters.
+			double Emitters = 0.0; // Of Other: emitter lookups (decoding their bytes).
+			double Slowest = 0.0;
+			NodeId SlowestNode = 0;
+			std::size_t Waited = 0;
+			std::size_t Variants = 0;
+		} Times;
 
 		struct SavedCamera
 		{
@@ -320,8 +340,11 @@ namespace Engine
 
 		// ready: false when a mesh or material is still on its way (asynchronous cache); the
 		// renderer then has no parts yet (callers keep an entity's current parts meanwhile).
-		MeshRenderer Renderer(const NodeState& node, bool* ready = nullptr)
+		MeshRenderer Renderer(const NodeState& node, bool* ready = nullptr, bool timed = false)
 		{
+			using Clock = std::chrono::steady_clock;
+			const auto lookups = timed ? Clock::now() : Clock::time_point{};
+			const std::size_t waitedBefore = timed ? Assets().GetStats().Waited : 0;
 			MeshRenderer renderer;
 			MeshRendererPart part;
 			ReplayAssetCache& assets = Assets();
@@ -337,11 +360,25 @@ namespace Engine
 				*ready = resident;
 			}
 
+			if (timed)
+			{
+				Times.Assets += std::chrono::duration<double, std::milli>(Clock::now() - lookups).count();
+				Times.Waited += static_cast<std::size_t>(assets.GetStats().Waited - waitedBefore);
+			}
+
 			if (part.Mesh.IsValid() && resident)
 			{
 				if (node.Assets.size() > 1 && part.MaterialSet != Swim::Render::GpuInstanceRecord::InvalidIndex)
 				{
+					const auto variant = timed ? Clock::now() : Clock::time_point{};
+					const std::size_t variants = Variants.size();
 					part.MaterialSet = MaterialFor(node, part.MaterialSet);
+
+					if (timed)
+					{
+						Times.Variant += std::chrono::duration<double, std::milli>(Clock::now() - variant).count();
+						Times.Variants += Variants.size() > variants ? 1u : 0u;
+					}
 				}
 
 				renderer.Parts.push_back(part);
@@ -357,6 +394,12 @@ namespace Engine
 			if (Bool(node, "castShadows", true))
 			{
 				renderer.Flags = renderer.Flags | RenderObjectFlags::CastShadows;
+			}
+
+			// The render mask layer the node was tagged with (Features/RenderMask.h).
+			if (const auto mask = Int(node, "mask", 0); mask > 0 && mask < 8)
+			{
+				renderer.Flags = WithRenderMask(renderer.Flags, static_cast<RenderMaskLayer>(mask));
 			}
 
 			return renderer;
@@ -531,6 +574,13 @@ namespace Engine
 		// The entity for a mesh, light or emitter node.
 		void Create(const NodeState& node)
 		{
+			using Clock = std::chrono::steady_clock;
+			const bool timed = Times.On;
+			const auto begin = timed ? Clock::now() : Clock::time_point{};
+			const auto since = [](Clock::time_point from)
+			{
+				return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+			};
 			const std::string& kind = KindName(node.Kind);
 			const bool mesh = kind == Names::Mesh;
 			const bool light = kind == Names::Light;
@@ -541,10 +591,24 @@ namespace Engine
 
 			++Stats.Added;
 
+			if (timed)
+			{
+				Times.Entity += since(begin);
+			}
+
+			const auto rest = timed ? Clock::now() : Clock::time_point{};
+
 			if (mesh)
 			{
 				bool ready = true;
-				scene.AddComponent(entity, Renderer(node, &ready));
+				MeshRenderer renderer = Renderer(node, &ready, timed);
+				const auto added = timed ? Clock::now() : Clock::time_point{};
+				scene.AddComponent(entity, std::move(renderer));
+
+				if (timed)
+				{
+					Times.Renderer += since(added);
+				}
 
 				if (!ready)
 				{
@@ -560,14 +624,38 @@ namespace Engine
 			else
 			{
 				ParticleEmitter particles;
+				const auto lookup = timed ? Clock::now() : Clock::time_point{};
 
 				if (const auto* desc = node.Assets.empty() ? nullptr : ResolveEmitter(node.Assets[0]))
 				{
 					particles.Desc = *desc;
 				}
+				else if (!node.Assets.empty() && !Assets().IsReady(*Desc.Player, node.Assets[0]))
+				{
+					LateEmitters[node.Id] = node.Assets[0];
+				}
+
+				if (timed)
+				{
+					Times.Emitters += since(lookup);
+				}
 
 				particles.Emitting = node.Visible && Bool(node, "emitting", true);
 				scene.AddComponent(entity, std::move(particles));
+			}
+
+			if (timed)
+			{
+				if (!mesh)
+				{
+					Times.Other += since(rest);
+				}
+
+				if (const double total = since(begin); total > Times.Slowest)
+				{
+					Times.Slowest = total;
+					Times.SlowestNode = node.Id;
+				}
 			}
 		}
 
@@ -673,30 +761,130 @@ namespace Engine
 			return;
 		}
 
+		using Clock = std::chrono::steady_clock;
+		const auto start = Clock::now();
+		const std::size_t queuedBefore = s.Queued.size();
+		s.Times.On = Logging::GetDebugLevel() >= 2;
 		s.DrainQueue();
+		const auto drained = Clock::now();
 		entt::registry& registry = s.Desc.Scene->GetRegistry();
+		const std::size_t lateBeforeScan = s.Late.size();
+		std::size_t resolved = 0;
 
-		for (auto it = s.Late.begin(); s.Cache && it != s.Late.end();)
+		for (auto it = s.LateEmitters.begin(); s.Cache && it != s.LateEmitters.end();)
 		{
-			bool ready = false;
-			MeshRenderer renderer = s.Renderer(it->second, &ready);
-
-			if (!ready)
+			if (!s.Cache->IsReady(*s.Desc.Player, it->second))
 			{
 				++it;
 				continue;
 			}
 
 			const auto found = s.Entities.find(it->first);
+			const auto* desc = s.ResolveEmitter(it->second);
 
-			if (found != s.Entities.end() && registry.valid(found->second) && registry.all_of<MeshRenderer>(found->second))
+			if (desc && found != s.Entities.end() && registry.valid(found->second) && registry.all_of<ParticleEmitter>(found->second))
 			{
-				registry.replace<MeshRenderer>(found->second, std::move(renderer));
+				registry.patch<ParticleEmitter>(found->second,
+					[&](ParticleEmitter& particles)
+					{
+						particles.Desc = *desc;
+						++particles.Revision;
+					});
 			}
 
-			++s.Stats.LateResolved;
-			it = s.Late.erase(it);
+			it = s.LateEmitters.erase(it);
 		}
+
+		if (s.Cache && !s.Late.empty())
+		{
+			// Late entities mostly wait on a few shared assets: each is looked up (and requested
+			// again if it was trimmed) once per Update, not once per entity.
+			ReplayAssetCache& assets = *s.Cache;
+			const bool wait = !assets.IsAsync();
+			std::unordered_map<std::uint64_t, bool> resident;
+			const auto ready = [&](std::size_t slot, AssetId id)
+			{
+				const auto [it, added] = resident.try_emplace((std::uint64_t(slot) << 32) | id);
+
+				if (added)
+				{
+					if (slot == 0)
+					{
+						(void)assets.Mesh(*s.Desc.Player, id, wait, s.Holder());
+					}
+					else
+					{
+						(void)assets.Material(*s.Desc.Player, id, wait, s.Holder());
+					}
+
+					it->second = assets.IsReady(*s.Desc.Player, id);
+				}
+
+				return it->second;
+			};
+
+			// Swapping parts in is spread like creation (AddBudgetMs; at least one per Update), so
+			// a shared mesh arriving for thousands of entities does not stall one frame.
+			for (auto it = s.Late.begin(); it != s.Late.end();)
+			{
+				const std::vector<AssetId>& ids = it->second.Assets;
+
+				if ((ids.size() > 0 && !ready(0, ids[0])) || (ids.size() > 1 && !ready(1, ids[1])))
+				{
+					++it;
+					continue;
+				}
+
+				if (resolved > 0 && s.Desc.AddBudgetMs > 0.0 &&
+					std::chrono::duration<double, std::milli>(Clock::now() - drained).count() >= s.Desc.AddBudgetMs)
+				{
+					break;
+				}
+
+				bool done = false;
+				MeshRenderer renderer = s.Renderer(it->second, &done);
+
+				if (!done)
+				{
+					++it;
+					continue;
+				}
+
+				const auto found = s.Entities.find(it->first);
+
+				if (found != s.Entities.end() && registry.valid(found->second) && registry.all_of<MeshRenderer>(found->second))
+				{
+					registry.replace<MeshRenderer>(found->second, std::move(renderer));
+				}
+
+				++s.Stats.LateResolved;
+				++resolved;
+				it = s.Late.erase(it);
+			}
+		}
+
+		if (Logging::GetDebugLevel() >= 2)
+		{
+			const auto end = Clock::now();
+			const double total = std::chrono::duration<double, std::milli>(end - start).count();
+
+			if (total >= 4.0)
+			{
+				const auto& t = s.Times;
+				char text[512];
+				std::snprintf(text, sizeof(text),
+					"[SceneReplayPresenter] update %.1f ms: adds %.1f ms (%zu of %zu queued), late %.1f ms (%zu resolved of %zu); "
+					"creates: entity %.2f, assets %.2f (%zu waited), variants %.2f (%zu new), renderer %.2f, other %.2f (emitter "
+					"lookups %.2f) ms, slowest %.2f ms (node %llu)",
+					total, std::chrono::duration<double, std::milli>(drained - start).count(), queuedBefore - s.Queued.size(), queuedBefore,
+					std::chrono::duration<double, std::milli>(end - drained).count(), resolved, lateBeforeScan, t.Entity, t.Assets,
+					t.Waited, t.Variant, t.Variants, t.Renderer, t.Other, t.Emitters, t.Slowest,
+					static_cast<unsigned long long>(t.SlowestNode));
+				Logging::Write(Logging::Level::Debug, text);
+			}
+		}
+
+		s.Times = {};
 
 		// A cut snapped the exposure to a view missing the entities that were late then; now
 		// that they are drawn, snap again rather than adapt for a second.
@@ -755,6 +943,7 @@ namespace Engine
 
 		s.Entities.clear();
 		s.Late.clear();
+		s.LateEmitters.clear();
 		s.Queued.clear();
 		s.ReleaseVariants();
 		s.LastPose.reset();
@@ -931,9 +1120,15 @@ namespace Engine
 				{
 					if (node.Assets != before.Assets || s.Int(node, "revision", 0) != s.Int(before, "revision", 0))
 					{
+						s.LateEmitters.erase(node.Id);
+
 						if (const auto* desc = node.Assets.empty() ? nullptr : s.ResolveEmitter(node.Assets[0]))
 						{
 							particles.Desc = *desc;
+						}
+						else if (!node.Assets.empty() && !s.Assets().IsReady(*s.Desc.Player, node.Assets[0]))
+						{
+							s.LateEmitters[node.Id] = node.Assets[0];
 						}
 
 						++particles.Revision;
@@ -956,6 +1151,7 @@ namespace Engine
 
 		const auto found = s.Entities.find(node.Id);
 		s.Late.erase(node.Id);
+		s.LateEmitters.erase(node.Id);
 		s.Queued.erase(node.Id);
 		s.ReleaseVariant(node.Id);
 

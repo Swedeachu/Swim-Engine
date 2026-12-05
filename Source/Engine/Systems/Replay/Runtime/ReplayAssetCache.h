@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -47,6 +48,27 @@ namespace Engine
 		std::uint64_t KeptForMaterials = 0;				  // Idle textures Trim kept because a live material samples them.
 		std::uint64_t MaterialsMadeAtOnce = 0;			  // New materials over ready textures made in the lookup (no frame of waiting).
 		std::uint64_t Promoted = 0;						  // Warmed decodes moved ahead because a presenter needed them to draw.
+	};
+
+	// How ReplayAssetCache::Warm picks and orders what it queues.
+	struct ReplayWarmDesc
+	{
+		// Nearest this point first (decode and registration go in that order). Unset: the
+		// player's camera as its view shows it (a camera override included), else node order.
+		std::optional<Swim::Replay::Vec3> Camera;
+		// Also what shows up to this many seconds after the player's time (sampled every Step,
+		// without moving the player), so what appears just after a cut is ready at it too.
+		double Ahead = 0.0;
+		double Step = 0.25;
+	};
+
+	// How much of a set of nodes' assets is resident.
+	struct ReplayReadiness
+	{
+		std::size_t Assets = 0; // Distinct meshes, textures, materials and particle descriptions.
+		std::size_t Ready = 0;
+
+		bool IsReady() const { return Ready == Assets; }
 	};
 
 	// An asset that is not ready yet, and what it waits for.
@@ -106,9 +128,23 @@ namespace Engine
 
 		std::size_t Warm(Swim::Replay::ReplayPlayer& player);
 
+		// Warm over the player's view, nearest the camera first, and what shows Ahead seconds on.
+		// Call it on the next clip's player once it is positioned at its in-point (and again while
+		// it waits, so idle entries are not trimmed). Returns how many assets were queued.
+		std::size_t Warm(Swim::Replay::ReplayPlayer& player, const ReplayWarmDesc& desc);
+
+		// What of the nodes' assets (the player's view by default) is resident: a cut to the
+		// player draws everything at once when IsReady. Asks nothing to load.
+		ReplayReadiness GetReadiness(Swim::Replay::ReplayPlayer& player, std::span<const Swim::Replay::NodeState> nodes) const;
+
+		ReplayReadiness GetReadiness(Swim::Replay::ReplayPlayer& player) const;
+
 		// Once per frame on the main thread: registers decoded assets until the budget is spent.
+		// Bytes are read and decoded on a few worker threads meanwhile.
 		void Update();
 
+		// The registration budget per Update (ReplayAssetCacheDesc::BudgetMs). Raise it while a cut
+		// is coming and the next clip is not ready (GetReadiness), lower it again after.
 		void SetWarmBudget(double milliseconds);
 
 		// Assets queued or decoding and not resident yet.

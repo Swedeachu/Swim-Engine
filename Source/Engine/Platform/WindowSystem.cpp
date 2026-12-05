@@ -674,6 +674,21 @@ namespace Swim::Platform
 			std::vector<SDL_DialogFileFilter> SdlFilters;
 			std::string Start;
 		};
+
+		void SDLCALL FinishDialog(void* userdata, const char* const* files, int)
+		{
+			std::unique_ptr<DialogRequest> owned(static_cast<DialogRequest*>(userdata));
+			std::optional<std::filesystem::path> chosen;
+
+			if (files && files[0])
+			{
+				const std::string_view text(files[0]);
+				chosen = std::filesystem::path(std::u8string(text.begin(), text.end()));
+			}
+
+			std::lock_guard lock(owned->Queue->Mutex);
+			owned->Queue->Results.emplace_back(std::move(owned->Callback), std::move(chosen));
+		}
 	} // namespace
 
 	void WindowSystem::ShowOpenFileDialog(Window* parent, std::vector<FileDialogFilter> filters, const std::filesystem::path& start,
@@ -689,23 +704,17 @@ namespace Swim::Platform
 		const auto startText = start.u8string();
 		request->Start.assign(startText.begin(), startText.end());
 		SDL_Window* window = parent ? Internal::WindowAccess::GetSdlWindow(*parent) : nullptr;
-		SDL_ShowOpenFileDialog(
-			[](void* userdata, const char* const* files, int)
-			{
-				std::unique_ptr<DialogRequest> owned(static_cast<DialogRequest*>(userdata));
-				std::optional<std::filesystem::path> chosen;
-
-				if (files && files[0])
-				{
-					const std::string_view text(files[0]);
-					chosen = std::filesystem::path(std::u8string(text.begin(), text.end()));
-				}
-
-				std::lock_guard lock(owned->Queue->Mutex);
-				owned->Queue->Results.emplace_back(std::move(owned->Callback), std::move(chosen));
-			},
-			request, window, request->SdlFilters.empty() ? nullptr : request->SdlFilters.data(),
+		SDL_ShowOpenFileDialog(FinishDialog, request, window, request->SdlFilters.empty() ? nullptr : request->SdlFilters.data(),
 			static_cast<int>(request->SdlFilters.size()), request->Start.empty() ? nullptr : request->Start.c_str(), false);
+	}
+
+	void WindowSystem::ShowOpenFolderDialog(Window* parent, const std::filesystem::path& start, FileDialogCallback callback)
+	{
+		auto* request = new DialogRequest{ impl->Dialogs, std::move(callback), {}, {}, {} };
+		const auto startText = start.u8string();
+		request->Start.assign(startText.begin(), startText.end());
+		SDL_Window* window = parent ? Internal::WindowAccess::GetSdlWindow(*parent) : nullptr;
+		SDL_ShowOpenFolderDialog(FinishDialog, request, window, request->Start.empty() ? nullptr : request->Start.c_str(), false);
 	}
 
 	std::filesystem::path WindowSystem::GetUserFolder(UserFolder folder)
@@ -913,6 +922,20 @@ namespace Swim::Platform
 					input.Type = InputEventType::TextInput;
 					input.Window = static_cast<WindowId>(event.text.windowID);
 					if (event.text.text) { input.Text = event.text.text; }
+					if (inputHandler) { inputHandler(input); }
+					break;
+				}
+				case SDL_EVENT_DROP_FILE:
+				case SDL_EVENT_DROP_POSITION:
+				case SDL_EVENT_DROP_COMPLETE:
+				{
+					InputEvent input{};
+					input.Type = event.type == SDL_EVENT_DROP_FILE ? InputEventType::FileDrop
+						: event.type == SDL_EVENT_DROP_POSITION	   ? InputEventType::DropHover
+																   : InputEventType::DropEnd;
+					input.Window = static_cast<WindowId>(event.drop.windowID);
+					input.Position = { event.drop.x, event.drop.y };
+					if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) { input.Text = event.drop.data; }
 					if (inputHandler) { inputHandler(input); }
 					break;
 				}

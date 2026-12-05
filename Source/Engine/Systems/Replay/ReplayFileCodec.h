@@ -21,6 +21,7 @@ namespace Swim::Replay::ReplayCodec
 		ChunkKeyframe = 3,
 		ChunkDelta = 4,
 		ChunkIndex = 5,
+		ChunkMarker = 6, // One RecordedMarker (also listed after the names in the index).
 	};
 
 	// Node field mask in delta chunks.
@@ -479,6 +480,141 @@ namespace Swim::Replay::ReplayCodec
 			{
 				return n.Id < k;
 			});
+	}
+
+	inline void WriteMarker(Writer& w, const RecordedMarker& m)
+	{
+		w.Raw(m.Time);
+		w.String(m.Kind);
+		w.Varint(m.Subject);
+		w.Varint(m.Others.size());
+
+		for (const NodeId other : m.Others)
+		{
+			w.Varint(other);
+		}
+
+		w.Raw(m.Value);
+		w.Varint(m.Tags.size());
+
+		for (const std::string& tag : m.Tags)
+		{
+			w.String(tag);
+		}
+
+		w.Varint(m.Data.size());
+
+		for (const auto& [key, value] : m.Data)
+		{
+			w.String(key);
+			w.String(value);
+		}
+	}
+
+	inline void SortMarkers(std::vector<RecordedMarker>& markers)
+	{
+		std::stable_sort(markers.begin(), markers.end(),
+			[](const RecordedMarker& a, const RecordedMarker& b)
+			{
+				return a.Time < b.Time;
+			});
+	}
+
+	inline RecordedMarker ReadMarker(Reader& r)
+	{
+		RecordedMarker m;
+		m.Time = r.Raw<double>();
+		m.Kind = r.String();
+		m.Subject = static_cast<NodeId>(r.Varint());
+
+		for (std::uint64_t i = 0, n = r.Varint(); i < n && r.Ok(); ++i)
+		{
+			m.Others.push_back(static_cast<NodeId>(r.Varint()));
+		}
+
+		m.Value = r.Raw<float>();
+
+		for (std::uint64_t i = 0, n = r.Varint(); i < n && r.Ok(); ++i)
+		{
+			m.Tags.push_back(r.String());
+		}
+
+		for (std::uint64_t i = 0, n = r.Varint(); i < n && r.Ok(); ++i)
+		{
+			std::string key = r.String();
+			m.Data.emplace_back(std::move(key), r.String());
+		}
+
+		return m;
+	}
+
+	// Applies a keyframe or delta chunk's payload to state (sorted by id; a keyframe replaces
+	// it) and appends its events. time receives the frame's time when given.
+	inline bool DecodeFrame(const std::uint8_t* data, std::size_t size, bool keyframe, std::vector<NodeState>& state,
+		std::vector<ReplayEvent>* events, double* time = nullptr)
+	{
+		Reader r(data, size);
+		const double at = r.Raw<double>();
+
+		if (time)
+		{
+			*time = at;
+		}
+
+		if (keyframe)
+		{
+			state.clear();
+			const std::uint64_t count = r.Varint();
+
+			for (std::uint64_t i = 0; i < count && r.Ok(); ++i)
+			{
+				NodeState node;
+				node.Id = r.Varint();
+				ReadNodeDelta(r, node);
+				state.push_back(std::move(node));
+			}
+
+			std::sort(state.begin(), state.end(),
+				[](const NodeState& a, const NodeState& b)
+				{
+					return a.Id < b.Id;
+				});
+		}
+		else
+		{
+			const std::uint64_t removed = r.Varint();
+
+			for (std::uint64_t i = 0; i < removed && r.Ok(); ++i)
+			{
+				const NodeId id = r.Varint();
+				const auto found = FindNode(state, id);
+
+				if (found != state.end() && found->Id == id)
+				{
+					state.erase(found);
+				}
+			}
+
+			const std::uint64_t changed = r.Varint();
+
+			for (std::uint64_t i = 0; i < changed && r.Ok(); ++i)
+			{
+				const NodeId id = r.Varint();
+				auto found = FindNode(state, id);
+
+				if (found == state.end() || found->Id != id)
+				{
+					NodeState node;
+					node.Id = id;
+					found = state.insert(found, std::move(node));
+				}
+
+				ReadNodeDelta(r, *found);
+			}
+		}
+
+		ReadEvents(r, events);
+		return r.Ok();
 	}
 
 } // namespace Swim::Replay::ReplayCodec

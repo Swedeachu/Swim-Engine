@@ -24,6 +24,32 @@ namespace Engine
 	// field-of-view punch) go on the replay camera instead: Swim::Replay::ApplyCameraFx.
 	void ApplySequenceFx(const Swim::Replay::FxState& fx, RenderSettings& settings);
 
+	// Everything an edit puts into a frame's render settings, applied and taken back out as one
+	// layer over the host's own settings. Use it instead of the free functions when the settings
+	// persist between frames (they are not rebuilt from the host's each frame): the free functions
+	// leave a sequence's blur and fog behind once its effects end. Apply each frame the edit
+	// shows (the edit's view at the playhead, so an effect out of range or seeked away is gone);
+	// Clear when it stops showing (its project closes, the host leaves for a menu): effects,
+	// grade, looks, FX, motion blur and the particle clock reset, and the blur strength and fog
+	// go back to the host's.
+	class SequenceEffectsLayer
+	{
+	  public:
+		void Apply(const Swim::Replay::EffectState& effects, const Swim::Replay::FxState& fx, RenderSettings& settings,
+			std::shared_ptr<const ColorLut> lut = nullptr);
+
+		// Takes the layer out of settings (nothing when it is not applied).
+		void Clear(RenderSettings& settings);
+
+		bool IsApplied() const { return applied; }
+
+	  private:
+		bool applied = false;
+		float hostBlur = 0.0f;	 // The host's blur strength under the layer.
+		float writtenBlur = 0.0f; // What the layer last wrote (another value: the host changed it).
+		Swim::Render::FogSettings hostFog{};
+	};
+
 	// Loads the sequence's LUT file once per path (ReplaySequence::Lut).
 	class SequenceLut
 	{

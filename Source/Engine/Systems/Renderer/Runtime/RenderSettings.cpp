@@ -52,6 +52,19 @@ namespace Engine
 				clampFinite(edge, -1.0e7f, 1.0e7f, 0.0f);
 			}
 		}
+		auto& blur = MotionBlur;
+		clampFinite(blur.Exposure, 0.0f, 64.0f, 0.0f);
+		clampFinite(blur.Strength, 0.0f, 4.0f, 0.0f);
+		clampFinite(blur.MaxBlur, 2.0f, 256.0f, 64.0f);
+		blur.Samples = std::clamp(blur.Samples + (blur.Samples & 1u), 4u, 32u);
+		Subframes.Count = std::clamp(Subframes.Count, 1u, 64u);
+		Subframes.Index = std::min(Subframes.Index, Subframes.Count - 1u);
+
+		if (ParticleDeltaTime && !std::isfinite(*ParticleDeltaTime))
+		{
+			ParticleDeltaTime.reset();
+		}
+
 		auto& fx = Effects;
 		clampFinite(fx.MotionBlur, 0.0f, 2000.0f, 0.0f);
 		clampFinite(fx.MotionBlurAngle, -36000.0f, 36000.0f, 0.0f);
@@ -65,6 +78,19 @@ namespace Engine
 		clampFinite(fx.Vignette, 0.0f, 1.0f, 0.0f);
 		clampFinite(fx.Letterbox, 0.0f, 1.0f, 0.0f);
 		clampFinite(fx.LetterboxAspect, 0.1f, 10.0f, 2.39f);
+		clampFinite(fx.Glow, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.GlowRadius, 0.0f, 1.0f, 0.5f);
+		clampFinite(fx.GlowThreshold, 0.0f, 100.0f, 1.0f);
+		clampFinite(fx.Flare, 0.0f, 2.0f, 0.0f);
+		clampFinite(fx.FlareCenter[0], -1.0f, 2.0f, 0.5f);
+		clampFinite(fx.FlareCenter[1], -1.0f, 2.0f, 0.3f);
+		clampFinite(fx.FlareSize, 0.001f, 1.0f, 0.1f);
+		clampFinite(fx.FlareStreak, 0.0f, 2.0f, 1.0f);
+
+		for (float& c : fx.FlareColor)
+		{
+			clampFinite(c, 0.0f, 16.0f, 1.0f);
+		}
 
 		for (auto* color : { &fx.FlashColor, &fx.FadeColor })
 		{

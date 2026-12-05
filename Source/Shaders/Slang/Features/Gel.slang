@@ -138,11 +138,13 @@ Blend BlendAt(uint index, float3 p)
 	blend.Color = float3(0.0, 0.0, 0.0);
 	blend.Motion = float3(0.0, 0.0, 0.0);
 	const BlobRecord blob = Blobs[index];
-	AddBlob(blend, index, p);
-	for (uint i = 0u; i < 4u; ++i)
+	// Itself, then its neighbours in the order Near0[0], Near1[0], Near0[1]... One loop, so the
+	// buffer is read at one place (GPU-assisted validation instruments every read site).
+	[loop]
+	for (uint k = 0u; k < 9u; ++k)
 	{
-		AddBlob(blend, blob.Near0[i], p);
-		AddBlob(blend, blob.Near1[i], p);
+		const uint other = k == 0u ? index : (k & 1u) != 0u ? blob.Near0[(k - 1u) >> 1u] : blob.Near1[(k - 2u) >> 1u];
+		AddBlob(blend, other, p);
 	}
 	return blend;
 }
@@ -179,37 +181,56 @@ BlobOutput fragmentMain(VertexOutput input)
 	const float first = max(-b - root, 0.0);
 	const float stride = (-b + root - first) / float(Steps);
 
+	// March in even steps to the first sample inside, halve the last step six times, then blend
+	// at the surface. One loop with one BlendAt, so the blob buffer is read at few places.
 	float low = first;
 	float high = -1.0;
-	for (int i = 1; i <= Steps; ++i)
+	int halvings = 0;
+	float t = first + stride;
+	Blend blend;
+	blend.Amount = 0.0;
+	blend.Slope = float3(0.0, 0.0, 0.0);
+	blend.Color = float3(0.0, 0.0, 0.0);
+	blend.Motion = float3(0.0, 0.0, 0.0);
+	[loop]
+	for (int i = 0; i < Steps + 7; ++i)
 	{
-		const float t = first + stride * float(i);
-		if (BlendAt(input.Index, eye + ray * t).Amount > Threshold)
+		blend = BlendAt(input.Index, eye + ray * t);
+		if (halvings == 6)
 		{
-			high = t;
-			break;
+			break; // blend is the surface, at high.
 		}
-		low = t;
-	}
-	if (high < 0.0)
-	{
-		discard;
-	}
-	for (int j = 0; j < 6; ++j)
-	{
-		const float middle = (low + high) * 0.5;
-		if (BlendAt(input.Index, eye + ray * middle).Amount > Threshold)
+		const bool hit = blend.Amount > Threshold;
+		if (high < 0.0)
 		{
-			high = middle;
+			if (!hit)
+			{
+				if (i + 1 >= Steps)
+				{
+					discard;
+				}
+				low = t;
+				t = first + stride * float(i + 2);
+				continue;
+			}
+			high = t;
 		}
 		else
 		{
-			low = middle;
+			if (hit)
+			{
+				high = t;
+			}
+			else
+			{
+				low = t;
+			}
+			++halvings;
 		}
+		t = halvings < 6 ? (low + high) * 0.5 : high;
 	}
 
 	const float3 world = eye + ray * high;
-	const Blend blend = BlendAt(input.Index, world);
 	const ForwardClip clip = ForwardProjectWorld(world, world + blend.Motion / max(blend.Amount, 1.0e-4));
 	// Nearer than the near plane (the plane of the portal, in a view through one).
 	if (clip.Position.w <= 0.0 || clip.Position.z > clip.Position.w)

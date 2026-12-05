@@ -6,6 +6,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,11 @@ namespace Swim::Replay
 		std::uint32_t Width = 640;
 		std::uint32_t Height = 360;
 		std::map<std::string, std::string> Options;
+		// Optional: the project to render through (cameras, node edits, time remap), an immutable
+		// snapshot the host may keep or copy off the main thread; Time is then its timeline
+		// time. Empty: the host's own choice (the offscreen renderer: as recorded, at
+		// Options["recordingTime"] when given).
+		std::shared_ptr<const ReplayProject> Project;
 	};
 
 	// Called exactly once on the main thread with the image, or an empty image and an error.

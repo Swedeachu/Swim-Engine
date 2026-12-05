@@ -5,6 +5,7 @@
 #include "Engine/Assets/TextureAsset.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
+#include "Engine/Systems/Renderer/Runtime/SceneOverlay.h"
 
 #include <array>
 #include <cstdint>
@@ -72,6 +73,13 @@ namespace Engine
 		std::array<float, 3> Ambient{ 0.4f, 0.4f, 0.4f };
 		std::array<std::uint32_t, 4> Region{ 0, 0, 0, 0 }; // X, Y, width, height in pixels.
 		std::vector<SceneViewportItem> Items;
+		// A plain preview look: every item untextured in ClayColor (keeping its tint's alpha),
+		// lit with one normal per face (flat shading), whatever its texture, tint or Lit.
+		bool Clay = false;
+		std::array<float, 3> ClayColor{ 0.78f, 0.76f, 0.72f }; // Linear.
+		// Lines, points and handles drawn over the region after its meshes, through the same
+		// View and Projection (SceneOverlay: paths, keys, grids, gizmos).
+		SceneOverlay Overlay;
 	};
 
 	// A viewport's texture as a UI image (UiImage::Texture / Sampler).
@@ -116,6 +124,10 @@ namespace Engine
 			Swim::Rhi::PipelineLayout* Layout = nullptr;
 			// TranslucentPipelineDesc; without it translucent items draw opaque.
 			Swim::Rhi::GraphicsPipeline* TranslucentPipeline = nullptr;
+			// OverlayPipelineDesc(false) and (true); without them overlays are not drawn (a
+			// depth-tested overlay falls back to the untested pipeline).
+			Swim::Rhi::GraphicsPipeline* OverlayPipeline = nullptr;
+			Swim::Rhi::GraphicsPipeline* OverlayDepthPipeline = nullptr;
 		};
 
 		SceneViewports(Swim::Rhi::Device& device, Swim::Render::BindlessResourceTable& bindless);
@@ -194,6 +206,23 @@ namespace Engine
 		// Translucent items: premultiplied over, depth tested, not written.
 		static Swim::Rhi::GraphicsPipelineDesc TranslucentPipelineDesc(
 			Swim::Rhi::ShaderProgram& program, Swim::Rhi::PipelineLayout& layout);
+
+		// Overlays in viewports: premultiplied over, depth tested (or not), never written.
+		static Swim::Rhi::GraphicsPipelineDesc OverlayPipelineDesc(
+			Swim::Rhi::ShaderProgram& program, Swim::Rhi::PipelineLayout& layout, bool depthTest);
+
+		// Overlays over an RGBA8 UNORM target without depth (the frame renderer's main view
+		// output), same program.
+		static Swim::Rhi::GraphicsPipelineDesc OverlayTargetPipelineDesc(
+			Swim::Rhi::ShaderProgram& program, Swim::Rhi::PipelineLayout& layout);
+
+		// Draws overlay over an RGBA8 UNORM target (width x height pixels, loaded and kept) through
+		// viewProjection, with a pipeline from OverlayTargetPipelineDesc. encodeSrgb: the target
+		// is UNORM holding sRGB values. Nothing is recorded for an empty overlay.
+		static void RecordOverlay(Swim::Render::RenderGraph& graph, Swim::Render::GraphTexture target, std::uint32_t width,
+			std::uint32_t height, const SceneOverlay& overlay, const std::array<float, 16>& viewProjection,
+			Swim::Rhi::GraphicsPipeline& pipeline, Swim::Rhi::PipelineLayout& layout, Swim::Rhi::DescriptorTable& bindlessTable,
+			bool encodeSrgb);
 
 	  private:
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/Replay/ReplayFx.h"
+#include "Engine/Systems/Replay/ReplayLooks.h"
 #include "Engine/Systems/Replay/ReplayPlayer.h"
 
 #include <filesystem>
@@ -33,6 +34,19 @@ namespace Swim::Replay
 
 	bool ParseTransitionKind(std::string_view text, TransitionKind& kind);
 
+	// Where a shader transition sits on its cut: centred on it, starting at it (all after the
+	// cut) or ending on it (all before).
+	enum class TransitionAlign : std::uint8_t
+	{
+		Center,
+		Start,
+		End,
+	};
+
+	const char* ToString(TransitionAlign align);
+
+	bool ParseTransitionAlign(std::string_view text, TransitionAlign& align);
+
 	struct Transition
 	{
 		TransitionKind Kind = TransitionKind::Cut;
@@ -40,6 +54,15 @@ namespace Swim::Replay
 		Vec3 Color{ 0.0f, 0.0f, 0.0f };
 		float Strength = 0.0f; // Effect transitions; 0 = the kind's default.
 		float Angle = 0.0f;	   // WhipPan streak direction in degrees (0 = horizontal).
+		// A shader transition from the registry (TransitionLibrary, EditTransitions.h) when
+		// set: Kind stays Cut and the screen compositor draws it from both pictures over
+		// Duration, placed by Align, its progress shaped by Easing. Unset parameters keep the
+		// transition's defaults.
+		std::string Name;
+		TransitionAlign Align = TransitionAlign::Center;
+		EaseSpec Easing = Ease::Linear;
+		std::map<std::string, float> Numbers;
+		std::map<std::string, Vec3> Colors;
 	};
 
 	// A colour grade at one sequence time (neutral by default); see the renderer's
@@ -72,6 +95,21 @@ namespace Swim::Replay
 		bool operator==(const GradeState&) const = default;
 	};
 
+	// Per-pixel motion blur from the renderer's velocity buffer (the "Motion Blur" clip effect;
+	// Engine::ApplyMotionBlur turns it into RenderSettings::MotionBlur). The streaks follow the
+	// scene's motion through the time remap, so slow motion is crisp and fast ramps streak.
+	struct VelocityBlurState
+	{
+		float Amount = 0.0f;		 // 0 = off, 1 = the shutter's true blur (up to 4).
+		float ShutterAngle = 180.0f; // Degrees (360 = the whole frame interval; up to 720).
+		float MaxBlur = 64.0f;		 // Longest streak, pixels at 1080p.
+		float Samples = 12.0f;		 // Taps per pixel, 4..32.
+		bool CameraOnly = false;	 // Only the camera's motion (objects blur as if they stood still).
+		float SpeedOverride = 0.0f;	 // Above 0: streak as if the clip played at this speed, not its remap.
+
+		bool operator==(const VelocityBlurState&) const = default;
+	};
+
 	// The screen effects at one sequence time (everything off by default). The engine
 	// runtime applies them to the renderer (Runtime/SequenceEffects.h).
 	struct EffectState
@@ -90,8 +128,18 @@ namespace Swim::Replay
 		float Letterbox = 0.0f;			  // 0..1 of the bars that give LetterboxAspect.
 		float LetterboxAspect = 2.39f;	  // Width / height inside the bars.
 		float ChromaticAberration = 0.0f; // Colour split at the corners, fraction of the width.
+		float Glow = 0.0f;				  // 0..1: extra bloom of the bright parts (a deep glow).
+		float GlowRadius = 0.5f;		  // 0..1: how far it spreads.
+		float GlowThreshold = 1.0f;		  // Brightness where it starts (lower: more of the frame glows).
+		float Flare = 0.0f;				  // 0..2: a lens flare's brightness.
+		Vec2 FlareCenter{ 0.5f, 0.3f };	  // Its light source, normalized screen point.
+		float FlareSize = 0.1f;			  // Core radius, fraction of the frame height.
+		float FlareStreak = 1.0f;		  // 0..2: the horizontal streak's length.
+		Vec3 FlareColor{ 1.0f, 0.8f, 0.6f };
+		VelocityBlurState VelocityBlur;
 
 		GradeState Grade; // From the effect tracks' grade channels.
+		LookState Look;	  // Editing looks from clip effects (glow, halation, pixel sort, lens...).
 
 		bool operator==(const EffectState&) const = default;
 	};
@@ -120,6 +168,15 @@ namespace Swim::Replay
 		bool Empty() const { return Floats.empty() && Colors.empty(); }
 	};
 
+	// An audio effect (Engine::AudioEffectLibrary id) with keyed parameters (unkeyed ones keep
+	// their defaults). Clip effects are keyed in file seconds, bus effects in sequence seconds.
+	struct AudioEffectKeys
+	{
+		std::string Effect;
+		bool Enabled = true;
+		std::map<std::string, Track<float>> Params;
+	};
+
 	// An audio file on the sequence timeline: file second FileOffset is heard at Start
 	// (sequence seconds) and the clip lasts Length seconds (below 0: to the end of the
 	// file), at Gain with fades in and out over FadeIn / FadeOut seconds.
@@ -135,6 +192,8 @@ namespace Swim::Replay
 		double FadeOut = 0.0;
 		bool Muted = false;
 		float Pan = 0.0f; // -1..1 (left to right).
+		std::vector<AudioEffectKeys> Effects; // The clip's own chain, in order.
+		std::string Bus;					  // The bus it mixes into (an edit track's id): its bus effects apply.
 
 		// Sequence time where it ends (fileDuration: the file's length, 0 when unknown).
 		double End(double fileDuration = 0.0) const;
@@ -156,6 +215,14 @@ namespace Swim::Replay
 		double In = 0.0;
 		double Out = -1.0; // Below In: the end of the item's timeline.
 		Transition Enter;
+		// Item timeline seconds per sequence second: 0 holds In (a freeze), below 0 plays from
+		// Out back toward In.
+		double Speed = 1.0;
+		// Sequence seconds the item occupies; below 0: |Out - In| / |Speed| (Out - In when
+		// frozen). Set, the item takes exactly this long whatever its recording's length turns
+		// out to be, holding its last frame past Out: a host laying out its own timeline sets
+		// it so every later item starts where that timeline says.
+		double Length = -1.0;
 	};
 
 	// Where an item sits on the sequence timeline.
@@ -163,7 +230,13 @@ namespace Swim::Replay
 	{
 		double Start = 0.0; // Sequence seconds.
 		double End = 0.0;
-		double In = 0.0; // Item timeline seconds at Start.
+		double In = 0.0;	// Item timeline seconds at Start (Out when playing backwards).
+		double Speed = 1.0; // Item timeline seconds per sequence second.
+		double Low = 0.0;	// The item timeline range it plays within (In..Out, clamped to its length).
+		double High = 0.0;
+
+		// Item timeline seconds at a sequence time (held at the ends).
+		double ItemTime(double time) const;
 	};
 
 	// What plays at one sequence time: Primary fully, Secondary blended over it by
@@ -312,6 +385,11 @@ namespace Swim::Replay
 		// Items opening in the background.
 		std::size_t GetOpening() const;
 
+		// True while one of the items' slots owns this player. Changed() (and closing) destroys
+		// the players of edited items: a host that keeps a player pointer across frames (to
+		// present it) checks this first and lets go of one that is no longer held.
+		bool Holds(const ReplayPlayer* player) const;
+
 		// Call after editing the items (players of changed items reopen).
 		void Changed();
 
@@ -343,6 +421,10 @@ namespace Swim::Replay
 
 		// How far ahead of a cut the next item is positioned at its start (seconds).
 		double PreloadSeconds = 2.0;
+
+		// With background opening: how far ahead of its cut the next item starts opening, so a
+		// big recording is open (and pre-rolled) by the time PreloadSeconds comes.
+		double OpenAheadSeconds = 10.0;
 
 		// Called once as each next item, already positioned at its start, comes within seconds
 		// of its cut (at most PreloadSeconds; again after a seek): the host warms its assets

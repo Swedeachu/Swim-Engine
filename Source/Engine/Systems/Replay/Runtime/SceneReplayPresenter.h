@@ -59,8 +59,9 @@ namespace Engine
 		// Milliseconds of entity creation per Update. Above 0, OnAdd only queues a node and
 		// Update creates the queued ones nearest the camera first until the budget is spent (at
 		// least one per call), so a seek or a cold open into a big scene spreads over frames
-		// instead of stalling one. 0: every entity is created in OnAdd (pre-roll ahead of a cut
-		// usually leaves nothing to queue).
+		// instead of stalling one. Late entities whose assets arrived get their parts within the
+		// same budget again (at least one per call). 0: every entity is created in OnAdd and every
+		// late one is swapped in at once (pre-roll ahead of a cut usually leaves nothing to queue).
 		double AddBudgetMs = 0.0;
 	};
 
@@ -120,8 +121,9 @@ namespace Engine
 
 		// Every frame with an asynchronous cache or an add budget (after the cache's Update):
 		// creates queued entities within AddBudgetMs, nearest the camera first, and gives late
-		// entities their meshes and materials once those are resident (checked every call, so a
-		// late entity appears the first Update after its assets are). Never waits.
+		// entities their meshes and materials once those are resident (checked every call, once
+		// per distinct asset, so a late entity appears the first Update after its assets are,
+		// within the budget). Never waits. At debug level 2 an Update over 4 ms logs its laps.
 		void Update();
 
 		// The cache it resolves through (the shared one, or its private one).

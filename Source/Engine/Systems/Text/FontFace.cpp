@@ -470,6 +470,96 @@ namespace Swim::Text
 		return result;
 	}
 
+	std::vector<FontFace::GlyphContour> FontFace::GetOutline(std::uint32_t glyph, float tolerance) const
+	{
+		std::vector<GlyphContour> contours;
+
+		if (bitmap)
+		{
+			return contours;
+		}
+
+		msdfgen::Shape shape;
+		{
+			std::lock_guard lock(impl->Mutex);
+
+			if (glyph >= static_cast<std::uint32_t>(impl->Face->num_glyphs))
+			{
+				throw std::out_of_range("Glyph index is outside the font");
+			}
+
+			if (FT_Set_Char_Size(impl->Face, 0, impl->Face->units_per_EM * 64L, 72, 72) != 0 ||
+				FT_Load_Glyph(impl->Face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 ||
+				impl->Face->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
+			{
+				throw std::runtime_error("Unable to load glyph outline");
+			}
+
+			if (impl->Face->glyph->outline.n_points == 0)
+			{
+				return contours;
+			}
+
+			shape = BuildShape(impl->Face->glyph->outline, 1.0 / (64.0 * impl->Face->units_per_EM));
+		}
+
+		const double step = std::max(static_cast<double>(tolerance), 1.0e-5);
+
+		for (const msdfgen::Contour& contour : shape.contours)
+		{
+			GlyphContour points;
+
+			for (const msdfgen::EdgeHolder& edge : contour.edges)
+			{
+				const msdfgen::EdgeSegment& segment = *edge;
+				int pieces = 1;
+
+				if (segment.type() != msdfgen::LinearSegment::EDGE_TYPE)
+				{
+					// The chord error of a curve piece shrinks with the square of its count.
+					const msdfgen::Point2 a = segment.point(0.0);
+					const msdfgen::Point2 m = segment.point(0.5);
+					const msdfgen::Point2 b = segment.point(1.0);
+					const double bulge = (m - (a + b) * 0.5).length();
+					pieces = std::clamp(static_cast<int>(std::ceil(std::sqrt(bulge / step))), 2, 32);
+				}
+
+				for (int i = 0; i < pieces; ++i)
+				{
+					const msdfgen::Point2 p = segment.point(static_cast<double>(i) / pieces);
+					points.push_back({ static_cast<float>(p.x), static_cast<float>(p.y) });
+				}
+			}
+
+			if (points.size() >= 3)
+			{
+				contours.push_back(std::move(points));
+			}
+		}
+
+		// TrueType winds outer contours clockwise and CFF counter-clockwise: the total area
+		// tells which, and reversing every contour gives counter-clockwise outers either way.
+		double area = 0.0;
+
+		for (const GlyphContour& contour : contours)
+		{
+			for (std::size_t i = 0, j = contour.size() - 1; i < contour.size(); j = i++)
+			{
+				area += static_cast<double>(contour[j][0]) * contour[i][1] - static_cast<double>(contour[i][0]) * contour[j][1];
+			}
+		}
+
+		if (area < 0.0)
+		{
+			for (GlyphContour& contour : contours)
+			{
+				std::reverse(contour.begin(), contour.end());
+			}
+		}
+
+		return contours;
+	}
+
 	FontFace::GlyphBitmap FontFace::Rasterize(std::uint32_t glyph, float emSize, float range, std::uint32_t maxDimension) const
 	{
 		if (bitmap)

@@ -50,6 +50,7 @@ namespace Swim::Platform
 		fileSystemDesc.OrganizationName = desc.OrganizationName;
 		fileSystemDesc.ApplicationName = desc.ApplicationName;
 		fileSystemDesc.AssetRootOverride = desc.AssetRoot;
+		fileSystemDesc.UserDataRootOverride = desc.UserDataRoot;
 
 		if (!fileSystem->Initialize(fileSystemDesc))
 		{

@@ -12,6 +12,44 @@ include_guard(GLOBAL)
 # (ShaderLibrary's default root) for the sandbox and for any project embedding the
 # engine; SwimTests reads it through SWIM_RUNTIME_SHADER_DIR. The retired
 # Vulkan/OpenGL legacy shader groups are archived under Deprecated/Shaders.
+#
+# Shipping: SWIM_EMBED_RUNTIME_SHADERS packs the set (cmake/Packs.cmake) and compiles it into
+# the engine library, so nothing is deployed; a host's own runtime shaders (added after the
+# set) are packed into its executable by swim_configure_shaders. The pack holds the bytecode
+# of the backends in SWIM_SHADER_PACK_BACKENDS (spirv: .spv, dxil: .dxil + .dxil.reflection.json,
+# metal: .metallib + .metallib.reflection.json, reserved) and the shared .reflection.json.
+include("${CMAKE_CURRENT_LIST_DIR}/Packs.cmake")
+
+# The engine library always defines Engine::Internal::MountEngineShaderPack: the generated
+# pack when embedding, else this no-op (also what SwimTests compiles).
+set(SWIM_ENGINE_SHADER_PACK_STUB "${SWIM_ENGINE_BINARY_DIR}/Generated/Engine/EngineShaderPackStub.cpp"
+	CACHE INTERNAL "No-op engine shader pack mount")
+file(MAKE_DIRECTORY "${SWIM_ENGINE_BINARY_DIR}/Generated/Engine")
+file(CONFIGURE OUTPUT "${SWIM_ENGINE_SHADER_PACK_STUB}"
+	CONTENT "// Generated: this build does not embed the runtime shaders.
+namespace Engine::Internal
+{
+	void MountEngineShaderPack() {}
+}
+")
+
+# Whether a staged runtime shader file belongs in packs for the chosen backends.
+function(swim_shader_pack_wants file result)
+	set(backend "")
+	if(file MATCHES "\\.spv$")
+		set(backend spirv)
+	elseif(file MATCHES "\\.dxil(\\.reflection\\.json)?$")
+		set(backend dxil)
+	elseif(file MATCHES "\\.metallib(\\.reflection\\.json)?$")
+		set(backend metal)
+	endif()
+	if(backend STREQUAL "" OR backend IN_LIST SWIM_SHADER_PACK_BACKENDS)
+		set(${result} TRUE PARENT_SCOPE)
+	else()
+		set(${result} FALSE PARENT_SCOPE)
+	endif()
+endfunction()
+
 # Defines SwimRuntimeShaders (the staged set) once.
 function(swim_define_runtime_shader_set)
 	if(TARGET SwimRuntimeShaders)
@@ -84,6 +122,42 @@ function(swim_define_runtime_shader_set)
 	add_custom_target(SwimRuntimeShaders DEPENDS ${SWIM_RUNTIME_SHADER_OUTPUTS})
 	swim_set_solution_folder(SwimRuntimeShaders "${SWIM_SOLUTION_FOLDER_TOOLS}")
 	set(SWIM_RUNTIME_SHADER_DIR "${SWIM_RUNTIME_SHADER_ROOT}" CACHE INTERNAL "Staged runtime shader set" FORCE)
+
+	if(SWIM_EMBED_RUNTIME_SHADERS)
+		set(pack_files "")
+		foreach(staged IN LISTS SWIM_RUNTIME_SHADER_OUTPUTS)
+			swim_shader_pack_wants("${staged}" wanted)
+			if(wanted)
+				get_filename_component(file_name "${staged}" NAME)
+				list(APPEND pack_files "Shaders/Runtime/${file_name}=${staged}")
+			endif()
+		endforeach()
+		swim_add_pack(SwimEngineShaders
+			EMBED SwimEngineRuntime
+			FUNCTION Engine::Internal::MountEngineShaderPack
+			FILES ${pack_files}
+			DEPENDS SwimRuntimeShaders
+		)
+	else()
+		target_sources(SwimEngineRuntime PRIVATE "${SWIM_ENGINE_SHADER_PACK_STUB}")
+	endif()
+endfunction()
+
+# A host's own runtime shaders (swim_add_runtime_shader after the engine), packed into its
+# executable when the engine embeds its set. Deferred to the end of the configure step so
+# programs declared after swim_configure_shaders are included.
+function(swim_embed_host_runtime_shaders target)
+	get_property(files GLOBAL PROPERTY SWIM_LATE_RUNTIME_SHADER_FILES)
+	set(pack_files "")
+	foreach(entry IN LISTS files)
+		swim_shader_pack_wants("${entry}" wanted)
+		if(wanted)
+			list(APPEND pack_files "${entry}")
+		endif()
+	endforeach()
+	if(pack_files)
+		swim_add_pack(${target}HostShaders EMBED ${target} FILES ${pack_files} DEPENDS SwimRuntimeShaders)
+	endif()
 endfunction()
 
 function(swim_configure_shaders target)
@@ -99,6 +173,14 @@ function(swim_configure_shaders target)
 	endif()
 
 	add_dependencies(${target} SwimRuntimeShaders)
+
+	if(SWIM_EMBED_RUNTIME_SHADERS)
+		# DEFER expands its arguments when the call runs, so bake the target name in now.
+		cmake_language(EVAL CODE
+			"cmake_language(DEFER DIRECTORY [[${CMAKE_SOURCE_DIR}]] CALL swim_embed_host_runtime_shaders [[${target}]])")
+		return()
+	endif()
+
 	add_custom_command(TARGET ${target} POST_BUILD
 		COMMAND "${CMAKE_COMMAND}" -E copy_directory
 			"${SWIM_RUNTIME_SHADER_DIR}"

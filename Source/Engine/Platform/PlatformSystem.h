@@ -17,6 +17,8 @@ namespace Swim::Platform
 		std::string ApplicationName = "Swim Engine";
 		// Loose-asset root; empty = <executable directory>/Assets.
 		std::filesystem::path AssetRoot;
+		// User-data root; empty = the OS per-user folder (SDL_GetPrefPath).
+		std::filesystem::path UserDataRoot;
 	};
 
 	class PlatformSystem

@@ -111,6 +111,8 @@ class Tint final : public Engine::RenderFeature
 
 The render-graph states (sampled read, storage write) are declared automatically, and every reflected parameter must be bound: a missing, unknown or mismatched binding throws `std::invalid_argument` naming the parameter. `CreateTexture` and `CreateColorTarget` create transient graph textures (Sampled | Storage, plus ColorAttachment for color formats). `View()` gives the unjittered camera (matrices, basis, field of view, viewport size), the sun (the procedural sky's direction and radiance) and time; `View().ProjectDirection(d)` puts a world direction (such as the sun) on screen.
 
+**Render mask.** A feature that needs to know what each pixel shows (the held item, players, projectiles, sky) overrides `UsesRenderMask()` to return true. On frames where any feature at that stage asks for it, the renderer builds the mask once and `context.Mask()` returns it: an R32Uint texture holding each pixel's `RenderMaskLayer` (0-8, `RenderMask.h`). It is available at the BeforePostProcess and AfterPostProcess stages. Hosts tag objects with `WithRenderMask(flags, layer)`.
+
 **Environment contribution.** A feature that draws into the sky can also draw into the image-based lighting cube. Override `ContributesToEnvironment()` and `RecordEnvironment(context, faceSize)`, and return a `faceSize` × 6·`faceSize` RGBA16Float atlas (`EnvironmentBuilder::OverlayDesc`): face *f* in rows *f*·faceSize.., premultiplied radiance in the cube's units (lighting multiplies it by `EnvironmentIntensity`) and alpha = transmittance. `EnvironmentCubeTexelDirection` (Environment/EnvironmentCommon.slang) gives each texel's direction; rotate it with `EnvironmentRotateLookup(d, -rotation)`. `Color()` and `Depth()` are not valid in that context. An exception drops the feature from the environment (with one log line); the feature keeps drawing.
 
 ## Drawing geometry into the engine passes
@@ -252,6 +254,19 @@ While the variable is at its default (the minimum) the value the feature writes 
 **Wind** (`Features/Wind.h`, `Features/Wind.slang`). Not a feature: one shared wind model, `WindSettings` (direction, speed, gustiness, gust scale, turbulence) packed into a 32-byte `GpuWind` with the time. `WindVelocity` and `WindGust` agree between C++ and Slang, so CPU effects and shaders move together. `WindSway(wind, anchor, weight, flexibility, time)` bends a vertex downwind with gusts and flutter, scaled by how far up a flexible object the vertex sits; the result is clamped so geometry does not stretch. Evaluate it at the previous frame's time as well for motion vectors.
 
 **Camera: `GravitationalLensing` (order 5), `DepthOfField` (20), `CameraLens` (30)** (`BeforePostProcess`) **and `FilmSensor`** (`AfterPostProcess`, the RGBA8 display frame): black-hole shadows and weak-field lensing, thin-lens depth of field, lens geometry and optics (distortion, fisheye, chromatic aberration, softness, cos⁴ vignetting, halation, filter), and grain and sharpening. Presets are `CameraLook` descriptions that `DeriveCameraLook` turns into effect values. All start disabled. See [Camera.md](Camera.md).
+
+**`ScreenTransition`** (`AfterPostProcess`, order 1000, after the other display-referred features). It draws shader transitions between two pictures, and places each picture on screen: position, scale, rotation about an anchor, crop, and opacity over black. One pass runs the program `Settings.Program` with both pictures bound.
+- **Pictures:** each side is `Live` (this frame), `Held0`/`Held1` (hold slots, filled by `Settings.Capture`, which copies the live frame first) or `External` (a host texture: display-referred, in `ShaderRead` state, any size). A slot that holds nothing reads as the live frame.
+- **Placement only:** with no program, it runs only when From is placed (a clip transform).
+- **Adding a transition:** write `Shaders/Slang/Transitions/<Name>.slang`. Include `Transitions/TransitionCommon.slang` and define `float3 Transition(float2 uv, float p)`. Read the pictures with `SampleFrom(uv)` / `SampleTo(uv)` (linear light, already placed), the parameters with `Param(i)` / `ParamColor(i)`, and use the helpers: noise, mirror, rotate, the pan curve and its speed, and eases.
+  - CMake globs the folder and compiles each file as the program `Transition<Name>` (reconfigure to pick up a new file).
+  - Then add a `TransitionLibrary` entry in `Replay/EditTransitions.cpp` with that program and its parameters, in slot order (a colour takes three slots).
+  - Return `p == 0` as From and `p == 1` as To. The entry point handles exactly 0 and 1 itself.
+
+**`TitleLayers`** (`Renderer/TextFeatures`, `AfterPostProcess`, order 1100, over transitions; compiles only with the text/UI module). It draws titles over the finished frame. Each layer has UTF-8 text in a font, a fill, an outer stroke and a soft drop shadow, and is placed like a transition picture (`ScreenTransition::Placement`: position, scale, rotation about an anchor, opacity).
+- Glyphs are multi-channel distance fields in the feature's own atlas (2048 square, a wide distance range), so strokes and shadows up to about a tenth of the font size stay exact at any scale. Only changed atlas rows are uploaded.
+- One copy of the frame, then one compute pass per layer over its screen rectangle. Programs: `TitleLayers`, `TitleLayersCopy`, `TitleLayersAtlas`.
+- Fonts: `SetDefaultFont`, or a file path per layer (`LoadFont` caches it).
 
 **Water** (`Ocean.h`, `Underwater.h`, `Lightning.h`, `WaterQuality.h`; shaders in `Shaders/Slang/Water` and `Features/Lightning.slang`).
 

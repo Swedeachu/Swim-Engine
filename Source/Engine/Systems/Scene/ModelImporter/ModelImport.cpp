@@ -4,14 +4,22 @@
 #include "Engine/Assets/MaterialAsset.h"
 #include "Engine/Assets/MeshAsset.h"
 #include "Engine/Components/MeshRenderer.h"
+#include "Engine/Components/SkinnedMeshRenderer.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Systems/Animation/AnimationClip.h"
+#include "Engine/Systems/Animation/SkeletonInstance.h"
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/ProceduralMeshes.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
+#include "Engine/Systems/Scene/RenderExtraction/Runtime/SceneRenderBridge.h"
 #include "Engine/Systems/Scene/Scene.h"
+
+#if SWIM_ENABLE_DEV_ASSET_AUTOCOOK
+#include "Tools/AssetCompiler/DevelopmentAssetPipeline.h"
+#endif
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -22,6 +30,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -138,6 +147,46 @@ namespace Engine
 			return layout;
 		}
 
+		// Where a skinned mesh keeps its joint indices and weights (their own stream).
+		struct SkinLayout
+		{
+			std::uint32_t Stream = 0;
+			std::uint32_t Joints = 0;
+			std::uint32_t Weights = 0;
+		};
+
+		std::optional<SkinLayout> ReadSkinLayout(const Assets::MeshAsset& mesh)
+		{
+			std::optional<std::uint32_t> joints;
+			std::optional<std::uint32_t> weights;
+			std::uint32_t stream = 0;
+
+			for (const auto& attribute : mesh.VertexAttributes)
+			{
+				if (attribute.Semantic == Assets::VertexSemantic::Joints0 && attribute.Format == Assets::VertexElementFormat::UInt16x4)
+				{
+					joints = attribute.OffsetBytes;
+					stream = attribute.StreamIndex;
+				}
+			}
+
+			for (const auto& attribute : mesh.VertexAttributes)
+			{
+				if (attribute.Semantic == Assets::VertexSemantic::Weights0 && attribute.Format == Assets::VertexElementFormat::Float32x4 &&
+					attribute.StreamIndex == stream)
+				{
+					weights = attribute.OffsetBytes;
+				}
+			}
+
+			if (!joints || !weights || stream >= mesh.VertexStreams.size() || mesh.VertexStreams[stream].StrideBytes == 0)
+			{
+				return std::nullopt;
+			}
+
+			return SkinLayout{ stream, *joints, *weights };
+		}
+
 		template <std::size_t N>
 		std::array<float, N> ReadFloats(const std::byte* vertex, std::optional<std::uint32_t> offset, std::array<float, N> fallback)
 		{
@@ -196,6 +245,7 @@ namespace Engine
 		{
 			Assets::AssetHandle<Assets::MaterialInstanceAsset> Material;
 			Engine::ProceduralMeshes::MeshData Mesh;
+			std::vector<Swim::Render::SkinInfluence> Influences; // Skinned groups: one per vertex.
 			bool HasTangents = true;
 		};
 
@@ -234,7 +284,7 @@ namespace Engine
 		// vertices deduplicated, triangles with an out-of-range index dropped.
 		void AppendPrimitive(Group& group, const Assets::MeshAsset& mesh, const VertexLayout& layout,
 			const Assets::MeshPrimitive& primitive, std::size_t vertexCount, const glm::mat4& nodeWorld, glm::vec3& boundsMin,
-			glm::vec3& boundsMax)
+			glm::vec3& boundsMax, const SkinLayout* skin = nullptr, std::uint32_t jointCount = 0)
 		{
 			const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(nodeWorld)));
 			const bool mirrored = glm::determinant(glm::mat3(nodeWorld)) < 0.0f;
@@ -268,6 +318,36 @@ namespace Engine
 					boundsMin = glm::min(boundsMin, glm::vec3(v.Position[0], v.Position[1], v.Position[2]));
 					boundsMax = glm::max(boundsMax, glm::vec3(v.Position[0], v.Position[1], v.Position[2]));
 					out.Vertices.push_back(v);
+
+					if (skin)
+					{
+						const auto& skinStream = mesh.VertexStreams[skin->Stream];
+						const std::size_t at = skinStream.DataOffsetBytes + std::size_t(vertexIndex) * skinStream.StrideBytes;
+						Swim::Render::SkinInfluence influence;
+
+						if (at + std::max(skin->Joints + 8u, skin->Weights + 16u) <= mesh.VertexBytes.size())
+						{
+							std::memcpy(influence.Joints.data(), mesh.VertexBytes.data() + at + skin->Joints, sizeof(influence.Joints));
+							std::memcpy(influence.Weights.data(), mesh.VertexBytes.data() + at + skin->Weights, sizeof(influence.Weights));
+						}
+
+						for (std::size_t j = 0; j < 4; ++j)
+						{
+							if (influence.Joints[j] >= jointCount || !std::isfinite(influence.Weights[j]))
+							{
+								influence.Joints[j] = 0;
+								influence.Weights[j] = 0.0f;
+							}
+						}
+
+						if (influence.Weights[0] + influence.Weights[1] + influence.Weights[2] + influence.Weights[3] <= 0.0f)
+						{
+							influence.Weights = { 1.0f, 0.0f, 0.0f, 0.0f };
+						}
+
+						group.Influences.push_back(influence);
+					}
+
 					found = remap.emplace(vertexIndex, static_cast<std::uint32_t>(out.Vertices.size() - 1)).first;
 				}
 
@@ -330,7 +410,117 @@ namespace Engine
 			desc.EmissiveTexture = FindTexture(material, "EmissiveTexture");
 		}
 
+		// A matrix as a Transform's position, per-axis scale and rotation (no shear).
+		void SetTransform(Engine::Transform& transform, const glm::mat4& m)
+		{
+			glm::vec3 scale(glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2])));
+
+			if (glm::determinant(glm::mat3(m)) < 0.0f)
+			{
+				scale.x = -scale.x;
+			}
+
+			const glm::vec3 safe = glm::max(glm::abs(scale), glm::vec3(1e-12f)) * glm::sign(scale + glm::vec3(1e-30f));
+			const glm::mat3 rotation(glm::vec3(m[0]) / safe.x, glm::vec3(m[1]) / safe.y, glm::vec3(m[2]) / safe.z);
+			transform.SetPosition(glm::vec3(m[3]));
+			transform.SetScale(scale);
+			transform.SetRotation(glm::normalize(glm::quat_cast(rotation)));
+		}
+
 	} // namespace
+
+	struct ModelRig
+	{
+		struct Clip
+		{
+			std::shared_ptr<const Swim::Animation::AnimationClip> Data;
+			std::vector<std::uint32_t> Nodes;				 // Per track: the node it moves (None: a joint or morph track).
+			std::vector<Swim::Animation::ClipBinding> Skins; // Per skin.
+		};
+
+		struct Skin
+		{
+			std::shared_ptr<const Swim::Animation::Skeleton> Skeleton; // Null: unusable.
+			std::unique_ptr<Swim::Animation::SkeletonInstance> Instance;
+		};
+
+		std::vector<std::uint32_t> Parents;
+		std::vector<Assets::AssetTransform> Rest;
+		std::vector<Clip> Clips;
+		std::vector<Skin> Skins;
+		std::uint64_t Revision = 0;
+
+		const Clip* Find(std::string_view name) const
+		{
+			if (name.empty())
+			{
+				return Clips.empty() ? nullptr : &Clips.front();
+			}
+
+			for (const Clip& clip : Clips)
+			{
+				if (clip.Data->GetName() == name)
+				{
+					return &clip;
+				}
+			}
+
+			return nullptr;
+		}
+	};
+
+	bool CanLoadModelSources()
+	{
+		return SWIM_ENABLE_DEV_ASSET_AUTOCOOK != 0;
+	}
+
+	ModelSourceResult LoadModelSource(Assets::AssetSystem& assets, const std::filesystem::path& file)
+	{
+		ModelSourceResult result;
+#if SWIM_ENABLE_DEV_ASSET_AUTOCOOK
+		std::error_code error;
+
+		if (!std::filesystem::is_regular_file(file, error))
+		{
+			result.Error = "no file " + file.string();
+			return result;
+		}
+
+		const auto bootstrap = Swim::AssetCompiler::RunDevelopmentAssetBootstrap(file.parent_path(), assets);
+		const std::string stem = Lower(file.stem().string());
+
+		for (const auto& id : bootstrap.RootModels)
+		{
+			const auto path = assets.GetDatabase().FindPath(id);
+
+			if (!path)
+			{
+				continue;
+			}
+
+			const auto handle = assets.Find<Assets::ModelAsset>(*path);
+
+			if (handle.IsValid() && assets.Resolve(handle) && (!result.Model.IsValid() || Lower(*path).find(stem) != std::string::npos))
+			{
+				result.Model = handle;
+			}
+		}
+
+		if (!result.Model.IsValid())
+		{
+			result.Error = "no model was cooked from " + file.string();
+
+			for (const auto& failure : bootstrap.Errors)
+			{
+				result.Error += "; " + failure.SourcePath.filename().string() + ": " + failure.Message;
+			}
+		}
+#else
+		(void)assets;
+		result.Error = "this build cannot cook models at runtime (no development asset pipeline): " + file.string();
+#endif
+		return result;
+	}
 
 	Assets::AssetHandle<Assets::ModelAsset> FindCookedModel(const Assets::AssetSystem& assets, const std::vector<std::string>& keywords,
 		const std::vector<std::string>& prefer, const std::vector<std::string>& avoid)
@@ -430,8 +620,112 @@ namespace Engine
 			return matrix;
 		};
 
-		// Regroup every primitive by material.
+		// Animation: clips, the nodes they move (and everything under those), and skins.
+		auto rig = std::make_shared<ModelRig>();
+		std::vector<bool> moving(model->Nodes.size(), false);
+		std::unordered_map<std::string, std::uint32_t> nodeByName;
+
+		for (std::uint32_t n = 0; n < model->Nodes.size(); ++n)
+		{
+			nodeByName.emplace(model->Nodes[n].Name, n);
+			rig->Parents.push_back(model->Nodes[n].Parent);
+			rig->Rest.push_back(model->Nodes[n].LocalTransform);
+		}
+
+		for (const auto& handle : model->Skeletons)
+		{
+			ModelRig::Skin skin;
+
+			if (const auto* asset = handle.IsValid() ? assets.Resolve(handle) : nullptr)
+			{
+				try
+				{
+					skin.Skeleton = std::make_shared<const Swim::Animation::Skeleton>(*asset);
+					skin.Instance = std::make_unique<Swim::Animation::SkeletonInstance>(skin.Skeleton);
+				}
+				catch (const std::exception& error)
+				{
+					std::cerr << "[Model] " << name << ": skipping a skin: " << error.what() << '\n';
+					skin = {};
+				}
+			}
+
+			rig->Skins.push_back(std::move(skin));
+		}
+
+		for (const auto& handle : model->Animations)
+		{
+			const auto* asset = handle.IsValid() ? assets.Resolve(handle) : nullptr;
+
+			if (!asset)
+			{
+				continue;
+			}
+
+			ModelRig::Clip clip;
+
+			try
+			{
+				clip.Data = std::make_shared<const Swim::Animation::AnimationClip>(*asset);
+			}
+			catch (const std::exception& error)
+			{
+				std::cerr << "[Model] " << name << ": skipping animation '" << asset->Name << "': " << error.what() << '\n';
+				continue;
+			}
+
+			for (const auto& track : clip.Data->GetTracks())
+			{
+				const auto found = nodeByName.find(track.Target);
+				const bool rigid = found != nodeByName.end() && track.Path != Assets::AnimationPath::MorphWeights;
+				clip.Nodes.push_back(rigid ? found->second : ImportedPart::None);
+
+				if (rigid)
+				{
+					moving[found->second] = true;
+				}
+			}
+
+			for (const auto& skin : rig->Skins)
+			{
+				clip.Skins.push_back(
+					skin.Skeleton ? Swim::Animation::BindClip(*clip.Data, *skin.Skeleton) : Swim::Animation::ClipBinding{});
+			}
+
+			result.Animations.push_back(clip.Data->GetName());
+			rig->Clips.push_back(std::move(clip));
+		}
+
+		// A node moves when it or an ancestor is animated.
+		const auto movesOf = [&](std::uint32_t node, auto&& self) -> bool
+		{
+			const std::uint32_t parent = model->Nodes[node].Parent;
+			return moving[node] ||
+				(parent != Assets::ModelNode::InvalidNode && parent < model->Nodes.size() && parent != node && self(parent, self));
+		};
+
+		for (std::uint32_t n = 0; n < model->Nodes.size(); ++n)
+		{
+			moving[n] = movesOf(n, movesOf);
+		}
+
+		const auto skinOf = [&](const Assets::ModelNode& node) -> std::uint32_t
+		{
+			for (std::uint32_t s = 0; node.Skin.IsValid() && s < model->Skeletons.size(); ++s)
+			{
+				if (model->Skeletons[s].GetId() == node.Skin.GetId() && rig->Skins[s].Skeleton)
+				{
+					return s;
+				}
+			}
+
+			return ImportedPart::None;
+		};
+
+		// Regroup every primitive by material (static), or by node and material (moving, skinned).
 		std::map<std::uint64_t, Group> groups; // By material asset id (0: no material).
+		std::map<std::pair<std::uint32_t, std::uint64_t>, Group> nodeGroups;
+		std::map<std::pair<std::uint32_t, std::uint64_t>, Group> skinGroups;
 		glm::vec3 boundsMin(std::numeric_limits<float>::max());
 		glm::vec3 boundsMax(std::numeric_limits<float>::lowest());
 
@@ -453,6 +747,9 @@ namespace Engine
 			}
 
 			const glm::mat4 nodeWorld = worldOf(nodeIndex, worldOf);
+			const std::uint32_t skin = render.Bridge ? skinOf(node) : ImportedPart::None;
+			const auto skinLayout = skin != ImportedPart::None ? ReadSkinLayout(*mesh) : std::nullopt;
+			const std::uint32_t jointCount = skinLayout ? static_cast<std::uint32_t>(rig->Skins[skin].Skeleton->GetJointCount()) : 0u;
 			const std::size_t vertexCount = static_cast<std::size_t>(mesh->VertexStreams.front().DataSizeBytes / layout->Stride);
 			const std::size_t indexSize = mesh->IndexFormat == Assets::IndexElementFormat::UInt16 ? 2 : 4;
 			const std::size_t indexCount = mesh->IndexBytes.size() / indexSize;
@@ -484,13 +781,43 @@ namespace Engine
 				}
 
 				const std::uint64_t key = material.IsValid() ? material.GetId().Value : 0;
-				auto& group = groups[key];
-				group.Material = material;
-				AppendPrimitive(group, *mesh, *layout, primitive, vertexCount, nodeWorld, boundsMin, boundsMax);
+
+				if (skinLayout)
+				{
+					// Skinned vertices stay in bind (model) space; the joints place them.
+					auto& group = skinGroups[{ nodeIndex, key }];
+					group.Material = material;
+					AppendPrimitive(
+						group, *mesh, *layout, primitive, vertexCount, glm::mat4(1.0f), boundsMin, boundsMax, &*skinLayout, jointCount);
+				}
+				else if (moving[nodeIndex])
+				{
+					// Node space; the rest pose's corners count toward the bounds.
+					auto& group = nodeGroups[{ nodeIndex, key }];
+					group.Material = material;
+					glm::vec3 localMin(std::numeric_limits<float>::max());
+					glm::vec3 localMax(std::numeric_limits<float>::lowest());
+					AppendPrimitive(group, *mesh, *layout, primitive, vertexCount, glm::mat4(1.0f), localMin, localMax);
+
+					for (int corner = 0; localMin.x <= localMax.x && corner < 8; ++corner)
+					{
+						const glm::vec3 local((corner & 1) ? localMax.x : localMin.x, (corner & 2) ? localMax.y : localMin.y,
+							(corner & 4) ? localMax.z : localMin.z);
+						const glm::vec3 placed = glm::vec3(nodeWorld * glm::vec4(local, 1.0f));
+						boundsMin = glm::min(boundsMin, placed);
+						boundsMax = glm::max(boundsMax, placed);
+					}
+				}
+				else
+				{
+					auto& group = groups[key];
+					group.Material = material;
+					AppendPrimitive(group, *mesh, *layout, primitive, vertexCount, nodeWorld, boundsMin, boundsMax);
+				}
 			}
 		}
 
-		if (groups.empty() || boundsMin.x > boundsMax.x)
+		if ((groups.empty() && nodeGroups.empty() && skinGroups.empty()) || boundsMin.x > boundsMax.x)
 		{
 			return result;
 		}
@@ -521,18 +848,9 @@ namespace Engine
 		std::unordered_set<std::uint64_t> requestedTextures;
 		std::uint32_t groupIndex = 0;
 
-		for (auto& [key, group] : groups)
+		const auto materialOf = [&](const Group& group, const std::string& groupName)
 		{
-			const std::string groupName = std::string(name) + "/" + std::to_string(groupIndex++);
-
-			if (group.Mesh.Indices.size() < 3)
-			{
-				continue;
-			}
-
 			result.Triangles += static_cast<std::uint32_t>(group.Mesh.Indices.size() / 3);
-
-			// Material.
 			Engine::MaterialDesc desc;
 			desc.Name = groupName;
 			desc.Roughness = 1.0f;
@@ -559,7 +877,19 @@ namespace Engine
 				desc.DoubleSided = true; // Foliage and fabric cards are seen from both sides.
 			}
 
-			const std::uint32_t materialSet = materials.GetOrCreate(desc);
+			return materials.GetOrCreate(desc);
+		};
+
+		for (auto& [key, group] : groups)
+		{
+			const std::string groupName = std::string(name) + "/" + std::to_string(groupIndex++);
+
+			if (group.Mesh.Indices.size() < 3)
+			{
+				continue;
+			}
+
+			const std::uint32_t materialSet = materialOf(group, groupName);
 
 			// Mesh (registered once; a scene reload reuses it).
 			auto meshHandle = meshes.Find(groupName);
@@ -577,10 +907,75 @@ namespace Engine
 			result.Parts.push_back({ groupName, meshHandle, materialSet });
 		}
 
+		for (auto& [key, group] : nodeGroups)
+		{
+			const std::string groupName = std::string(name) + "/node" + std::to_string(key.first) + "/" + std::to_string(groupIndex++);
+
+			if (group.Mesh.Indices.size() < 3)
+			{
+				continue;
+			}
+
+			ImportedPart part{ groupName, meshes.Find(groupName), materialOf(group, groupName) };
+
+			if (!part.Mesh.IsValid())
+			{
+				if (!group.HasTangents)
+				{
+					Engine::ProceduralMeshes::GenerateTangents(group.Mesh);
+				}
+
+				part.Mesh = meshes.Register(groupName, group.Mesh);
+			}
+
+			part.Node = key.first;
+			part.Rest = worldOf(key.first, worldOf);
+			result.Parts.push_back(std::move(part));
+		}
+
+		for (auto& [key, group] : skinGroups)
+		{
+			const std::string groupName = std::string(name) + "/skin" + std::to_string(key.first) + "/" + std::to_string(groupIndex++);
+
+			if (group.Mesh.Indices.size() < 3 || group.Influences.size() != group.Mesh.Vertices.size())
+			{
+				continue;
+			}
+
+			const std::uint32_t skin = skinOf(model->Nodes[key.first]);
+			Engine::ProceduralMeshes::SkinnedMeshData data;
+
+			if (!group.HasTangents)
+			{
+				Engine::ProceduralMeshes::GenerateTangents(group.Mesh);
+			}
+
+			data.Mesh = std::move(group.Mesh);
+			data.Influences = std::move(group.Influences);
+			data.JointCount = rig->Skins[skin].Skeleton->GetJointCount();
+			ImportedPart part{ groupName, {}, materialOf(group, groupName) };
+
+			if (!render.Bridge->RegisterSkinnedMesh(groupName, data))
+			{
+				continue;
+			}
+
+			part.Skin = skin;
+			part.SkinnedMesh = groupName;
+			part.JointCount = data.JointCount;
+			result.Parts.push_back(std::move(part));
+		}
+
 		result.Textures = static_cast<std::uint32_t>(requestedTextures.size());
 		result.Position = glm::vec3(placeMatrix[3]);
 		result.Rotation = rotation;
 		result.Scale = scale;
+
+		if (!rig->Clips.empty() || !skinGroups.empty())
+		{
+			result.Rig = std::move(rig);
+		}
+
 		result.Entities = RespawnModel(scene, result, placement.Tags);
 		return result;
 	}
@@ -590,14 +985,41 @@ namespace Engine
 		std::vector<entt::entity> entities;
 		entities.reserve(model.Parts.size());
 
+		const glm::mat4 place = glm::translate(glm::mat4(1.0f), model.Position) * glm::mat4_cast(model.Rotation) *
+			glm::scale(glm::mat4(1.0f), glm::vec3(model.Scale));
+
 		for (const auto& part : model.Parts)
 		{
 			const entt::entity entity = scene.CreateEntity(part.Name);
-			scene.AddComponent<Engine::Transform>(entity, Engine::Transform(model.Position, glm::vec3(model.Scale), model.Rotation));
-			Engine::MeshRenderer renderer;
-			renderer.Parts.push_back({ part.Mesh, part.MaterialSet });
-			renderer.Flags = Swim::Render::RenderObjectFlags::Default | Swim::Render::RenderObjectFlags::Static;
-			scene.AddComponent<Engine::MeshRenderer>(entity, std::move(renderer));
+			auto& transform =
+				scene.AddComponent<Engine::Transform>(entity, Engine::Transform(model.Position, glm::vec3(model.Scale), model.Rotation));
+
+			if (part.Skin != ImportedPart::None)
+			{
+				Engine::SkinnedMeshRenderer renderer;
+				renderer.Mesh = part.SkinnedMesh;
+				renderer.MaterialSet = part.MaterialSet;
+				renderer.Palette.assign(part.JointCount, Swim::Animation::IdentityAffine);
+				renderer.PoseRevision = 1;
+				scene.AddComponent<Engine::SkinnedMeshRenderer>(entity, std::move(renderer));
+			}
+			else
+			{
+				Engine::MeshRenderer renderer;
+				renderer.Parts.push_back({ part.Mesh, part.MaterialSet });
+				renderer.Flags = Swim::Render::RenderObjectFlags::Default;
+
+				if (part.Node == ImportedPart::None)
+				{
+					renderer.Flags = renderer.Flags | Swim::Render::RenderObjectFlags::Static;
+				}
+				else
+				{
+					SetTransform(transform, place * part.Rest);
+				}
+
+				scene.AddComponent<Engine::MeshRenderer>(entity, std::move(renderer));
+			}
 
 			for (const auto tag : tags)
 			{
@@ -608,6 +1030,157 @@ namespace Engine
 		}
 
 		return entities;
+	}
+
+	bool PoseModel(Engine::Scene& scene, const ImportedModel& model, std::string_view animation, float time, bool loop)
+	{
+		ModelRig* rig = model.Rig.get();
+		const ModelRig::Clip* clip = rig ? rig->Find(animation) : nullptr;
+
+		if (!clip)
+		{
+			return false;
+		}
+
+		const float duration = clip->Data->GetDuration();
+		float t = std::isfinite(time) ? time : 0.0f;
+
+		if (duration <= 0.0f)
+		{
+			t = 0.0f;
+		}
+		else if (loop)
+		{
+			t = std::fmod(t, duration);
+			t = t < 0.0f ? t + duration : t;
+		}
+		else
+		{
+			t = std::clamp(t, 0.0f, duration);
+		}
+
+		// Node parts: their nodes' local transforms sampled over the rest pose.
+		std::vector<Assets::AssetTransform> local = rig->Rest;
+		const auto& tracks = clip->Data->GetTracks();
+		std::array<float, 4> value{};
+
+		for (std::size_t i = 0; i < tracks.size(); ++i)
+		{
+			const std::uint32_t node = clip->Nodes[i];
+
+			if (node == ImportedPart::None || node >= local.size())
+			{
+				continue;
+			}
+
+			const auto& track = tracks[i];
+			const std::size_t count = track.Path == Assets::AnimationPath::Rotation ? 4 : 3;
+
+			if (track.Components != count)
+			{
+				continue;
+			}
+
+			Swim::Animation::SampleTrack(track, t, std::span(value.data(), count));
+
+			switch (track.Path)
+			{
+			case Assets::AnimationPath::Translation:
+				std::copy_n(value.begin(), 3, local[node].Translation.begin());
+				break;
+			case Assets::AnimationPath::Rotation:
+				local[node].Rotation = value;
+				break;
+			case Assets::AnimationPath::Scale:
+				std::copy_n(value.begin(), 3, local[node].Scale.begin());
+				break;
+			default:
+				break;
+			}
+		}
+
+		std::vector<std::optional<glm::mat4>> world(local.size());
+		const auto worldOf = [&](std::uint32_t node, auto&& self) -> glm::mat4
+		{
+			if (world[node])
+			{
+				return *world[node];
+			}
+
+			glm::mat4 matrix = ToMatrix(local[node]);
+			const std::uint32_t parent = rig->Parents[node];
+
+			if (parent != Assets::ModelNode::InvalidNode && parent < local.size() && parent != node)
+			{
+				matrix = self(parent, self) * matrix;
+			}
+
+			world[node] = matrix;
+			return matrix;
+		};
+
+		// The model's current placement (hosts may move it between calls).
+		const glm::mat4 place = glm::translate(glm::mat4(1.0f), model.Position) * glm::mat4_cast(model.Rotation) *
+			glm::scale(glm::mat4(1.0f), glm::vec3(model.Scale));
+
+		// Skins: each skeleton posed by the clip's joint tracks.
+		std::vector<bool> posed(rig->Skins.size(), false);
+		auto& registry = scene.GetRegistry();
+		const std::uint64_t revision = ++rig->Revision;
+
+		for (std::size_t i = 0; i < model.Parts.size() && i < model.Entities.size(); ++i)
+		{
+			const ImportedPart& part = model.Parts[i];
+			const entt::entity entity = model.Entities[i];
+
+			if (!registry.valid(entity))
+			{
+				continue;
+			}
+
+			if (part.Node != ImportedPart::None && part.Node < local.size())
+			{
+				if (auto* transform = registry.try_get<Engine::Transform>(entity))
+				{
+					SetTransform(*transform, place * worldOf(part.Node, worldOf));
+				}
+			}
+			else if (part.Skin < rig->Skins.size())
+			{
+				auto& skin = rig->Skins[part.Skin];
+				auto* renderer = registry.try_get<Engine::SkinnedMeshRenderer>(entity);
+
+				if (!skin.Skeleton || !renderer)
+				{
+					continue;
+				}
+
+				if (auto* transform = registry.try_get<Engine::Transform>(entity))
+				{
+					SetTransform(*transform, place);
+				}
+
+				if (!posed[part.Skin])
+				{
+					Swim::Animation::AnimationPose pose = Swim::Animation::MakeRestPose(*skin.Skeleton);
+					Swim::Animation::SampleClip(*clip->Data, clip->Skins[part.Skin], t, pose);
+					skin.Instance->Update(pose);
+					posed[part.Skin] = true;
+				}
+
+				const auto palette = skin.Instance->GetSkinningMatrices();
+				renderer->Palette.assign(palette.begin(), palette.end());
+				renderer->PoseRevision = revision;
+			}
+		}
+
+		return true;
+	}
+
+	float ModelAnimationDuration(const ImportedModel& model, std::string_view animation)
+	{
+		const ModelRig::Clip* clip = model.Rig ? model.Rig->Find(animation) : nullptr;
+		return clip ? clip->Data->GetDuration() : 0.0f;
 	}
 
 } // namespace Engine

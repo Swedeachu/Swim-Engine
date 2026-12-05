@@ -1,6 +1,7 @@
 #include "Engine/Platform/PlatformSystem.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanRhiBackend.h"
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
+#include "Tests/Fixtures/ShaderPackFixture.h"
 #include "Tests/Fixtures/VulkanSmokeDiagnostics.h"
 #include "Tests/Framework/Test.h"
 
@@ -69,6 +70,8 @@ namespace
 		}
 
 		SWIM_CHECK(loaded > 0);
+		// The shipped path: the same programs from a mounted pack, with no folder.
+		Testing::CheckProgramsLoadFromPack(*device, root, { "ExportConvert", "IndirectCullEarly" });
 	}
 
 	[[maybe_unused]] const bool registered = []

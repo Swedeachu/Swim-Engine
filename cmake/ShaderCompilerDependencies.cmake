@@ -159,5 +159,7 @@ if(NOT TARGET SwimSlangCompiler)
 	)
 endif()
 
+# Cached too, so host projects that embed the engine see it (swim_configure_engine_executable).
+set(SWIM_SLANGC_EXECUTABLE "${SWIM_SLANGC_EXECUTABLE}" CACHE INTERNAL "The pinned slangc")
 set(SWIM_SLANG_AVAILABLE ON)
 set(SWIM_SHADER_COMPILER_DEPENDENCIES_AVAILABLE ON)

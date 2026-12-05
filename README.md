@@ -10,6 +10,12 @@ The project is my life's work, nearly all knowledge in engineering I have goes i
 
 ## Building
 
+Clone, run `scripts\build-windows-clean` (or `./scripts/build-linux-clean.sh`), done. Every dependency is pinned and fetched by CMake: the libraries, the Slang compiler, DXC for Direct3D 12 shaders, and FFmpeg for video export. Nothing else has to be installed beyond Visual Studio 2022 (Desktop development with C++) and Git.
+
+The first build on a machine also compiles FFmpeg once (static, LGPL, about 10-20 minutes on Windows inside a private pinned MSYS2). It is kept in a per-user cache (`%LOCALAPPDATA%\SwimEngine\deps`, or `~/.cache/swim-engine/deps`) that clean builds do not remove, so later builds reuse it. See `docs/ThirdParty-FFmpeg.md`; `-DSWIM_FFMPEG_AUTO_BUILD=OFF` skips it (video export then uses Media Foundation and PNG sequences).
+
+Optional engine modules are CMake options, on in the engine's own build and off for an application that embeds the engine unless it turns them on before `add_subdirectory`: `SWIM_WITH_REPLAY_EDITOR`, `SWIM_WITH_VIDEO_EXPORT` (FFmpeg), `SWIM_WITH_SHADER_LAB`, `SWIM_WITH_TOOL_TRANSPORT` (sockets), and the physics backends `SWIM_ENABLE_JOLT_BACKEND` / `SWIM_ENABLE_PHYSX_BACKEND`. `SWIM_SHIPPING` builds for players: no development paths, assets beside the executable, runtime shaders (SPIR-V and DXIL) embedded in the engine, and the pinned compiler in `ShaderCompiler/` for the shader lab.
+
 CMake is the only build-system source of truth. The repository does not commit generated Visual Studio projects or third-party source/binary trees. Dependencies are pinned and resolved with CPM.cmake. Downloaded dependency sources are shared across presets in `.cache/cpm`, while per-configuration build state remains under `build/<preset>`.
 
 ### Prerequisites
@@ -18,7 +24,7 @@ CMake is the only build-system source of truth. The repository does not commit g
 - Visual Studio 2022 with the Desktop development with C++ workload for the full Windows runtime.
 - Git and Python 3. Python is used by PhysX's upstream project bootstrap and the repository scripts.
 - Ninja is optional on Windows: the build scripts discover Ninja from PATH or the Visual Studio CMake tools install and fall back to the Visual Studio generator when necessary.
-- A Vulkan 1.3 driver with bindless descriptor support. The Vulkan SDK is only needed for its validation layers (Debug builds enable validation by default; pass `--validation=off` without it). First-party shaders are Slang; CMake downloads a pinned `slangc` SDK automatically, and the RHI pins its own Vulkan headers.
+- A Vulkan 1.3 driver with bindless descriptor support. The Vulkan SDK is only needed for its validation layers; without them Debug builds warn and run without validation. First-party shaders are Slang; CMake downloads a pinned `slangc` SDK automatically, and the RHI pins its own Vulkan headers.
 - On Linux, a C++20 compiler plus Ninja builds the full runtime (`Swim Engine`), the tools and the tests. Configure with `-DSWIM_BUILD_ENGINE=OFF` for a foundation-only build without the executable.
 
 SDL3 is fetched and built by CMake as a pinned CPM dependency; no system-installed SDL3 is required. `Source/Engine/Platform` owns SDL3 usage; consuming executables link SDL3 privately, and public engine headers remain SDL-free.
@@ -73,7 +79,7 @@ The generated executable keeps the historical name `Swim Engine.exe`.
 
 ### Clean and soft terminal builds
 
-A **clean build** is a full repository-local generated-state reset. It removes both Windows (or both Linux) configuration trees, the shared `build/.px` PhysX worktree/legacy junction, and the complete `.cache` dependency cache before configuring with dependency fetching enabled. The scripts verify those paths are actually gone before the first dependency is pulled. On Windows a clean build also regenerates `build/windows-vs/SwimEngine.sln` every time, even when Ninja is used for the actual compile, and verifies that the expected organized solution folders were emitted. Use a clean build when bootstrapping a checkout, intentionally refreshing every pinned dependency, or recovering from dependency/build corruption; ordinary C++/CMake iteration should use the soft build.
+A **clean build** is a full repository-local generated-state reset. It removes both Windows (or both Linux) configuration trees, the shared `build/.px` PhysX worktree/legacy junction, and the complete `.cache` dependency cache (not the per-user FFmpeg cache) before configuring with dependency fetching enabled. The scripts verify those paths are actually gone before the first dependency is pulled. On Windows a clean build also regenerates `build/windows-vs/SwimEngine.sln` every time, even when Ninja is used for the actual compile, and verifies that the expected organized solution folders were emitted. Use a clean build when bootstrapping a checkout, intentionally refreshing every pinned dependency, or recovering from dependency/build corruption; ordinary C++/CMake iteration should use the soft build.
 
 ```powershell
 # Windows Release / Debug

@@ -3,6 +3,7 @@
 #include "PlatformTypes.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace Swim::Platform
 {
@@ -120,6 +121,19 @@ namespace Swim::Platform
 		Count
 	};
 
+	// A custom pointer image: Width * Height RGBA8 pixels, rows top to bottom, with the hot
+	// spot (the pixel that points) inside the image. At most MaxSize pixels on a side.
+	struct CursorImage
+	{
+		static constexpr uint32_t MaxSize = 256;
+
+		std::vector<uint8_t> Rgba;
+		uint32_t Width = 0;
+		uint32_t Height = 0;
+		int32_t HotX = 0;
+		int32_t HotY = 0;
+	};
+
 	enum class MouseButton : uint8_t
 	{
 		Unknown,
@@ -178,7 +192,10 @@ namespace Swim::Platform
 		GamepadRemoved,
 		GamepadButtonDown,
 		GamepadButtonUp,
-		GamepadAxisMotion
+		GamepadAxisMotion,
+		FileDrop,  // A file dropped on the window: Text is its UTF-8 path, Position where it landed.
+		DropHover, // A drag from another application is over the window at Position.
+		DropEnd	   // The drag ended (dropped or left the window).
 	};
 
 

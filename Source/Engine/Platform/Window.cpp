@@ -78,7 +78,7 @@ namespace Swim::Platform
 		}
 
 		// The cursor is global: hand the default back before destroying ours.
-		if (impl->Shape != CursorShape::Arrow)
+		if (SDL_GetCursor() != SDL_GetDefaultCursor())
 		{
 			SDL_SetCursor(SDL_GetDefaultCursor());
 		}
@@ -91,6 +91,13 @@ namespace Swim::Platform
 				cursor = nullptr;
 			}
 		}
+
+		for (auto& [key, cursor] : impl->Images)
+		{
+			SDL_DestroyCursor(cursor);
+		}
+
+		impl->Images.clear();
 
 #if defined(_WIN32)
 
@@ -368,9 +375,21 @@ namespace Swim::Platform
 		return moved;
 	}
 
+	namespace
+	{
+
+		// Shows cursor unless it already is the OS pointer. Compared with SDL's current cursor
+		// rather than a cached request, so a cursor changed elsewhere is never kept stale.
+		bool ShowCursor(SDL_Cursor* cursor)
+		{
+			return cursor && (SDL_GetCursor() == cursor || SDL_SetCursor(cursor));
+		}
+
+	} // namespace
+
 	void Window::SetCursorShape(CursorShape shape)
 	{
-		if (!impl || !impl->Window || shape >= CursorShape::Count || shape == impl->Shape)
+		if (!impl || !impl->Window || shape >= CursorShape::Count)
 		{
 			return;
 		}
@@ -386,15 +405,104 @@ namespace Swim::Platform
 		}
 
 		// SDL answers the platform's set-cursor requests with the cursor set here.
-		if (cursor && SDL_SetCursor(cursor))
+		if (ShowCursor(cursor))
 		{
 			impl->Shape = shape;
+			impl->ImageKey = 0;
 		}
 	}
 
 	CursorShape Window::GetCursorShape() const
 	{
 		return impl ? impl->Shape : CursorShape::Arrow;
+	}
+
+	bool Window::SetCursorImage(const uint8_t* rgba, uint32_t width, uint32_t height, int32_t hotX, int32_t hotY)
+	{
+		if (!impl || !impl->Window || !rgba || width == 0 || height == 0 || width > CursorImage::MaxSize || height > CursorImage::MaxSize ||
+			hotX < 0 || hotY < 0 || static_cast<uint32_t>(hotX) >= width || static_cast<uint32_t>(hotY) >= height)
+		{
+			return false;
+		}
+
+		// FNV-1a over the size, hot spot and pixels (at most 256 KiB, usually 4 KiB).
+		const std::size_t bytes = static_cast<std::size_t>(width) * height * 4;
+		std::uint64_t key = 14695981039346656037ull;
+		const auto mix = [&key](uint8_t byte)
+		{
+			key = (key ^ byte) * 1099511628211ull;
+		};
+
+		for (const uint32_t v : { width, height, static_cast<uint32_t>(hotX), static_cast<uint32_t>(hotY) })
+		{
+			for (int shift = 0; shift < 32; shift += 8)
+			{
+				mix(static_cast<uint8_t>(v >> shift));
+			}
+		}
+
+		for (std::size_t i = 0; i < bytes; ++i)
+		{
+			mix(rgba[i]);
+		}
+
+		key = key ? key : 1; // Zero means no image.
+		auto found = impl->Images.find(key);
+
+		if (found == impl->Images.end())
+		{
+			// Keep the cache bounded: an app animating a cursor through many images drops the
+			// ones not on screen.
+			constexpr std::size_t MaxImages = 64;
+
+			if (impl->Images.size() >= MaxImages)
+			{
+				for (auto it = impl->Images.begin(); it != impl->Images.end();)
+				{
+					if (it->first != impl->ImageKey)
+					{
+						SDL_DestroyCursor(it->second);
+						it = impl->Images.erase(it);
+					}
+					else
+					{
+						++it;
+					}
+				}
+			}
+
+			SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(width), static_cast<int>(height), SDL_PIXELFORMAT_RGBA32,
+				const_cast<uint8_t*>(rgba), static_cast<int>(width * 4));
+			SDL_Cursor* cursor = surface ? SDL_CreateColorCursor(surface, hotX, hotY) : nullptr;
+			SDL_DestroySurface(surface);
+
+			if (!cursor)
+			{
+				return false;
+			}
+
+			found = impl->Images.emplace(key, cursor).first;
+		}
+
+		if (!ShowCursor(found->second))
+		{
+			return false;
+		}
+
+		impl->ImageKey = key;
+		return true;
+	}
+
+	bool Window::SetCursorImage(const CursorImage& image)
+	{
+		const std::size_t needed = static_cast<std::size_t>(image.Width) * image.Height * 4;
+		return needed > 0 && image.Rgba.size() >= needed &&
+			SetCursorImage(image.Rgba.data(), image.Width, image.Height, image.HotX, image.HotY);
+	}
+
+	bool Window::HasCursorImage() const
+	{
+		return impl && impl->ImageKey != 0;
 	}
 
 	void Window::SetCursorVisible(bool visible)

@@ -115,6 +115,28 @@ namespace Swim::Input
 		// time (the same context, or either one is DefaultContext).
 		std::vector<ActionId> FindConflicts(ActionId action, const InputBinding& binding) const;
 
+		struct Conflict
+		{
+			ActionId First = InvalidAction;
+			ActionId Second = InvalidAction; // Registered after First.
+			InputBinding Binding;
+		};
+
+		// Every pair of actions sharing an input (with the same modifiers), for a settings
+		// screen to flag.
+		std::vector<Conflict> FindAllConflicts() const;
+
+		// The bindings that differ from the defaults, and bindings kept for actions not
+		// registered yet, as JSON: {"bindings": {"<action>": ["Ctrl+Z", "Mouse:X1"], ...}}.
+		// An empty list unbinds the action. Layout-key bindings have no text form and are
+		// left out.
+		std::string SaveBindingsJson() const;
+
+		// Resets every action to its defaults, then applies JSON written by SaveBindingsJson.
+		// Actions not registered yet keep their entry until they register. Entries that do
+		// not parse are skipped; false when any was, or when the text is not such JSON.
+		bool LoadBindingsJson(std::string_view text);
+
 		// Evaluates every action against this frame's input and runs the commands of the
 		// actions pressed this frame.
 		void Update(const InputSystem& input, const CommandRunner& runCommand = {});
@@ -189,6 +211,7 @@ namespace Swim::Input
 		std::vector<Action> actions;
 		std::unordered_map<std::string, ActionId> actionIndex;
 		std::unordered_map<std::string, std::vector<std::string>> pendingBinds;
+		std::vector<InputBinding> heldChords; // Update scratch: chords matched this frame.
 		InputContextId textContext = InvalidInputContext;
 		Platform::Float2 mouseDelta{};
 		float mouseSensitivity = 1.0f;

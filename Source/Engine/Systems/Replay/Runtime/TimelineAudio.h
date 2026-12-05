@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Engine/Systems/Audio/AudioEffects.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
 #include "Engine/Systems/Replay/ReplaySequence.h"
 
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -51,6 +53,10 @@ namespace Engine
 
 		void Stop();
 
+		// Bus effect chains by bus name (AudioClip::Bus), keyed in sequence seconds. Clips on a
+		// bus mix into one engine bus per name under desc.Bus.
+		void SetBusEffects(std::map<std::string, std::vector<Swim::Replay::AudioEffectKeys>> buses);
+
 		// Extra gain on top of every clip (a mute toggle, a mixer slider).
 		void SetGain(float gain);
 
@@ -87,7 +93,17 @@ namespace Engine
 			double Drift = 0.0;
 			std::string Name;
 			double Duration = 0.0;
+			std::shared_ptr<AudioEffectChain> Effects;
 		};
+
+		struct Bus
+		{
+			BusHandle Handle{};
+			std::shared_ptr<AudioEffectChain> Effects;
+			std::vector<Swim::Replay::AudioEffectKeys> Keys;
+		};
+
+		BusHandle BusFor(const std::string& name);
 
 		std::filesystem::path Resolve(const std::string& path) const;
 
@@ -100,9 +116,46 @@ namespace Engine
 		double speed = 1.0;
 		float gain = 1.0f;
 		std::map<std::string, double> durations;
+		std::map<std::string, Bus> buses;
+		std::vector<BusHandle> spareBuses; // Engine buses are never removed: reused by later names.
 	};
 
 	// A sound file's length in seconds without decoding it all (0 when unknown).
 	double ProbeAudioDuration(const std::filesystem::path& path);
+
+	// A chain's settings at a time.
+	std::vector<AudioEffectSettings> EvaluateAudioEffects(std::span<const Swim::Replay::AudioEffectKeys> effects, double time);
+
+	// Decodes a whole sound file to interleaved stereo at a sample rate (nothing when the engine
+	// is built without audio decoding).
+	std::optional<std::vector<float>> DecodeAudioStereo(
+		const std::filesystem::path& path, std::uint32_t sampleRate, std::string* error = nullptr);
+
+	struct TimelineMixDesc
+	{
+		double Start = 0.0; // Sequence seconds.
+		double End = 0.0;
+		std::uint32_t SampleRate = 48000;
+		float Gain = 1.0f;
+		std::function<std::filesystem::path(const std::string&)> ResolvePath;
+		std::map<std::string, std::vector<Swim::Replay::AudioEffectKeys>> Buses; // As SetBusEffects.
+		// Effects over the whole mix, keyed in sequence seconds.
+		std::vector<Swim::Replay::AudioEffectKeys> Master;
+	};
+
+	struct TimelineMix
+	{
+		std::vector<float> Samples; // Interleaved stereo.
+		std::uint32_t SampleRate = 48000;
+		std::vector<std::string> Warnings; // Files that could not be read.
+	};
+
+	// Renders the clips offline for export: the same gains, fades, pan and effect chains as
+	// TimelineAudio plays live, with parameters evaluated every 64 samples.
+	TimelineMix MixTimelineAudio(std::span<const Swim::Replay::AudioClip> clips, const TimelineMixDesc& desc);
+
+	// Writes 16-bit PCM WAV (interleaved samples, clipped to -1..1).
+	bool WriteWavFile(const std::filesystem::path& path, std::span<const float> samples, std::uint32_t sampleRate,
+		std::uint32_t channels = 2, std::string* error = nullptr);
 
 } // namespace Engine

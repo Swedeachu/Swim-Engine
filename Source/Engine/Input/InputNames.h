@@ -25,11 +25,13 @@ namespace Swim::Input
 	//   Wheel:<Up|Down>
 	//   Pad:<South|East|...>     gamepad button
 	//   Axis:<LeftX|...>[+|-]    gamepad axis, + or - selects one direction
+	// Any of them may start with modifiers: Ctrl+, Shift+, Alt+, Super+ (Ctrl+Shift+Z).
 	// Bindings by layout key code (InputBindingType::Key) have no text form.
 	std::string FormatBinding(const InputBinding& binding);
 
 	bool ParseBinding(std::string_view text, InputBinding& binding);
 
+	// Same input and the same modifiers.
 	bool SameInput(const InputBinding& a, const InputBinding& b);
 
 } // namespace Swim::Input

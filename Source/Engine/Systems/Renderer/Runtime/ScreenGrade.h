@@ -53,9 +53,10 @@ namespace Engine
 		float Misc2[4];			 // Sharpen, grain seed, 0, 0.
 		std::uint32_t Counts[4]; // Flags, shockwaves, sparks, 0.
 		float Shockwaves[16][4]; // Per wave: (centre px x, y, radius px, thickness px), (strength, 0, 0, 0).
+		float Flare[2][4];		 // (centre px x, y, core radius px, brightness), (linear rgb, streak); off at 0 brightness.
 	};
 
-	static_assert(sizeof(GpuScreenGrade) == 496);
+	static_assert(sizeof(GpuScreenGrade) == 528);
 
 	constexpr std::uint32_t ScreenGradeColorFlag = 1u; // The colour operations run.
 	constexpr std::uint32_t ScreenGradeLutFlag = 2u;

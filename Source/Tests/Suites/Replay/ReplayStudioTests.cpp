@@ -1,3 +1,5 @@
+#include "Engine/Systems/Replay/EditAudio.h"
+#include "Engine/Systems/Replay/EditProject.h"
 #include "Engine/Systems/Replay/ReplayEditing.h"
 #include "Engine/Systems/Replay/ReplayPreview.h"
 #include "Engine/Systems/Replay/ReplayRecorder.h"
@@ -482,8 +484,11 @@ SWIM_TEST("Replay.Sequence", "PlayerAndToolsPlayRecordingsBackToBack")
 	args = Json::MakeObject();
 	args["path"] = "cut.json";
 	server.Call("sequence.save", args);
+	const ReplayPlayer* held = sequence.GetPlayer(0);
+	SWIM_CHECK(held && sequence.Holds(held));
 	sequence.GetSequence().Items.clear();
 	sequence.Changed();
+	SWIM_CHECK(!sequence.Holds(held)); // Its slot went with the item: a host lets go of the pointer.
 	server.Call("sequence.load", args);
 	SWIM_CHECK(sequence.GetSequence().Items.size() == 2 && sequence.GetSequence().Items[1].Enter.Kind == TransitionKind::Fade);
 	args = Json::MakeObject();
@@ -1020,6 +1025,40 @@ SWIM_TEST("Replay.Music", "BakedTimeScaleIsExactForStepAndLinearKeys")
 	SWIM_CHECK_NEAR(project.ToRecordingTime(4.0), 3.5, 1e-9);
 }
 
+SWIM_TEST("Replay.Music", "AnchoredKeysLandOnTheirBeatsAndRhythmSnapFindsTheGrid")
+{
+	ReplayProject project;
+	NodeEdit& node = project.EditNode(7);
+	node.Position.Set(4.0, Vec3{ 0.0f, 0.0f, 0.0f });
+	node.Position.Set(4.5, Vec3{ 1.0f, 0.0f, 0.0f });
+	node.Position.Set(9.0, Vec3{ 2.0f, 0.0f, 0.0f });
+	SWIM_REQUIRE(SetKeyAnchor(project, "node:7/position", 4.0, 3.0));
+	SWIM_REQUIRE(SetKeyAnchor(project, "node:7/position", 4.52, 5.0));
+	SWIM_CHECK(!SetKeyAnchor(project, "node:7/scale", 4.0, 3.0));
+	SWIM_CHECK(CollectKeyAnchors(project).size() == 2);
+	const Track<Vec3> copy = Vec3TrackFromJson(ToJson(node.Position));
+	SWIM_CHECK(copy.Keys[0].Anchor == 3.0 && copy.Keys[1].Anchor == 5.0 && !copy.Keys[2].Anchor);
+
+	AnchorRetimeDesc d;
+	d.From = 2.0;
+	d.To = 6.0;
+	const AnchorRetimeResult result = RetimeToAnchors(project, d, 20.0);
+	SWIM_CHECK(result.Anchored == 2 && result.Sync.Dropped == 0);
+	SWIM_CHECK(node.Position.Keys[0].Time == 3.0 && node.Position.Keys[1].Time == 5.0);
+	SWIM_CHECK_NEAR(node.Position.Keys[2].Time, 9.0, 1e-9); // Outside the range.
+	SWIM_CHECK_NEAR(project.ToRecordingTime(3.0), 4.0, 1e-6);
+	SWIM_CHECK_NEAR(project.ToRecordingTime(5.0), 4.5, 1e-6);
+
+	EditProject edit;
+	EditSequence sequence;
+	sequence.Grid.Bpm = 120.0; // Beats every 0.5 s, bars every 2 s.
+	sequence.Markers.push_back({ "drop", 7.3, "section", "" });
+	SWIM_CHECK(SnapToRhythm(edit, sequence, 1.2, RhythmSnap::Beat) == 1.0);
+	SWIM_CHECK(SnapToRhythm(edit, sequence, 1.2, RhythmSnap::Bar) == 2.0);
+	SWIM_CHECK(SnapToRhythm(edit, sequence, 6.0, RhythmSnap::Section) == 7.3);
+	SWIM_CHECK(!SnapToRhythm(edit, sequence, 6.0, RhythmSnap::Section, 0.5));
+}
+
 SWIM_TEST("Replay.Music", "RegionSyncLandsEventsOnBeats")
 {
 	for (const bool smooth : { true, false })
@@ -1248,4 +1287,264 @@ SWIM_TEST("Replay.Sequence", "BackgroundOpenNeverStallsSeekOrUpdate")
 	edited.Changed();
 	edited.Update(0.0);
 	SWIM_CHECK(ms(start) < 16.0);
+}
+
+SWIM_TEST("Replay.Sequence", "ItemsShowOnlyFromTheirCutsWithPrerollAndTheLengthIsTheSumOfTheItems")
+{
+	TempFile dir("swim-replay-sequence-cut-timing");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "mover.swrp", 6.0);
+
+	for (const bool background : { false, true })
+	{
+		for (const bool crossfade : { false, true })
+		{
+			SequencePlayer sequence;
+			sequence.SetRoot(dir.Path);
+			sequence.SetBackgroundOpen(background);
+			// 0..2, 2..4.5, 4.5..6 (a crossfade into the third overlaps by 0.5: 4..5.5).
+			sequence.GetSequence().Items = { { "a", "mover.swrp", {}, 1.0, 3.0, {} }, { "b", "mover.swrp", {}, 0.5, 3.0, {} },
+				{ "c", "mover.swrp", {}, 2.0, 3.5, {} } };
+
+			if (crossfade)
+			{
+				sequence.GetSequence().Items[2].Enter = { TransitionKind::Crossfade, 0.5 };
+			}
+
+			sequence.Changed();
+			int prerolls = 0;
+			sequence.SetPreroll(1.0,
+				[&](ReplayPlayer& next, const SequenceItem&)
+				{
+					++prerolls;
+					(void)next.Peek(next.GetTime() + 1.0); // Warming ahead.
+				});
+
+			for (int i = 0; i < 4000 && (i < 2 || sequence.GetOpening() > 0); ++i)
+			{
+				sequence.Update(0.0); // The layout asks for every item.
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+
+			const double cut3 = crossfade ? 4.0 : 4.5;
+			const double length = crossfade ? 5.5 : 6.0;
+			SWIM_CHECK_NEAR(sequence.GetLength(), length, 1e-9);
+			const double starts[] = { 0.0, 2.0, cut3 };
+			const double ins[] = { 1.0, 0.5, 2.0 };
+
+			// Playing through: the primary is the item under the playhead at its own time; the next
+			// item never shows before its cut; the playhead reaches the end.
+			sequence.Seek(0.0);
+			sequence.Play();
+			int wrong = 0;
+			double last = 0.0;
+
+			for (int frame = 0; frame < 1000 && sequence.IsPlaying(); ++frame)
+			{
+				const SequenceView& v = sequence.Update(1.0 / 60.0);
+				const double t = v.Time;
+				last = t;
+				const int item = t < 2.0 ? 0 : (t < (crossfade ? 4.5 : 4.5) ? 1 : 2);
+				const bool fading = crossfade && t >= 4.0 && t < 4.5;
+
+				for (const int shown : { v.PrimaryIndex, v.SecondaryIndex })
+				{
+					if (shown >= 0 && t < starts[shown] - 1e-6)
+					{
+						++wrong; // Early.
+					}
+				}
+
+				if (fading)
+				{
+					SWIM_CHECK(v.PrimaryIndex == 1 && v.SecondaryIndex == 2);
+					continue;
+				}
+
+				const int expect = crossfade && t >= 4.5 ? 2 : item;
+
+				if (v.PrimaryIndex != expect || !v.Primary || std::abs(v.Primary->GetTime() - (ins[expect] + t - starts[expect])) > 1e-6)
+				{
+					++wrong;
+				}
+			}
+
+			SWIM_CHECK_EQUAL(wrong, 0);
+			SWIM_CHECK_NEAR(last, length, 1e-9);
+			SWIM_CHECK(prerolls >= 2);
+
+			// Either side of each cut by seeking.
+			for (const double cut : { 2.0, cut3 })
+			{
+				const int after = cut == 2.0 ? 1 : 2;
+				sequence.Seek(cut - 0.01);
+				SWIM_CHECK(sequence.GetView().PrimaryIndex == after - 1 && sequence.GetView().SecondaryIndex != after);
+				sequence.Seek(cut + 0.01);
+				SWIM_CHECK(sequence.GetView().PrimaryIndex == after || sequence.GetView().SecondaryIndex == after);
+			}
+		}
+	}
+}
+
+SWIM_TEST("Replay.Sequence", "ItemSpeedAndLengthPlaceEveryItemWhereTheHostsTimelineSays")
+{
+	TempFile dir("swim-replay-sequence-speed-length");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "mover.swrp", 6.0);
+
+	// Slowed, frozen, reversed, held past its Out, and held past the recording's end.
+	const auto items = [](SequencePlayer& sequence)
+	{
+		auto& list = sequence.GetSequence().Items;
+		list = { { "slow", "mover.swrp", {}, 0.0, 2.0, {} }, { "freeze", "mover.swrp", {}, 1.0, 1.001, {} },
+			{ "reverse", "mover.swrp", {}, 1.0, 3.0, {} }, { "hold", "mover.swrp", {}, 4.0, 5.0, {} }, { "past", "mover.swrp", {}, 5.0, 7.0, {} } };
+		list[0].Speed = 0.8; // 2.5 s.
+		list[1].Speed = 0.0;
+		list[1].Length = 1.0;
+		list[2].Speed = -1.0; // 3 down to 1 over 2 s.
+		list[3].Length = 3.0; // 1 s of motion, then its last frame.
+		list[4].Length = 2.0; // The recording ends at 6: held for the last second.
+		sequence.Changed();
+	};
+	const double starts[] = { 0.0, 2.5, 3.5, 5.5, 8.5 };
+	const auto expected = [&](double t, int& item)
+	{
+		item = 4;
+
+		while (item > 0 && t < starts[item] - 1e-9)
+		{
+			--item;
+		}
+
+		const double local = t - starts[item];
+
+		switch (item)
+		{
+		case 0:
+			return 0.8 * local;
+		case 1:
+			return 1.0;
+		case 2:
+			return 3.0 - local;
+		case 3:
+			return std::min(4.0 + local, 5.0);
+		default:
+			return std::min(5.0 + local, 6.0);
+		}
+	};
+
+	for (const bool background : { false, true })
+	{
+		SequencePlayer sequence;
+		sequence.SetRoot(dir.Path);
+		sequence.SetBackgroundOpen(background);
+		items(sequence);
+		int prerolls = 0;
+		sequence.SetPreroll(1.0,
+			[&](ReplayPlayer& next, const SequenceItem&)
+			{
+				++prerolls;
+				(void)next.Peek(next.GetTime() + 1.0);
+			});
+
+		// Set lengths lay out the same before and after the recordings open.
+		SWIM_CHECK_NEAR(sequence.GetLength(), 10.5, 1e-9);
+
+		for (int i = 0; i < 4000 && (i < 2 || sequence.GetOpening() > 0); ++i)
+		{
+			sequence.Update(0.0);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+
+		SWIM_CHECK_NEAR(sequence.GetLength(), 10.5, 1e-9);
+		const auto& spans = sequence.GetSpans();
+		SWIM_REQUIRE(spans.size() == 5);
+
+		for (std::size_t i = 0; i < 5; ++i)
+		{
+			SWIM_CHECK_NEAR(spans[i].Start, starts[i], 1e-9);
+		}
+
+		sequence.Seek(0.0);
+		sequence.Play();
+		int wrong = 0;
+		double last = 0.0;
+
+		for (int frame = 0; frame < 2000 && sequence.IsPlaying(); ++frame)
+		{
+			const SequenceView& v = sequence.Update(1.0 / 60.0);
+			last = v.Time;
+			int item = 0;
+			const double want = expected(v.Time, item);
+			const bool onCut = std::any_of(std::begin(starts), std::end(starts),
+				[&](double s)
+				{
+					return s > 0.0 && std::abs(v.Time - s) < 1e-6;
+				});
+
+			if (!onCut && (v.PrimaryIndex != item || !v.Primary || std::abs(v.Primary->GetTime() - want) > 1e-6))
+			{
+				++wrong;
+			}
+		}
+
+		SWIM_CHECK_EQUAL(wrong, 0);
+		SWIM_CHECK_NEAR(last, 10.5, 1e-9);
+		SWIM_CHECK(prerolls >= 4);
+
+		// Either side of each cut.
+		for (std::size_t k = 1; k < 5; ++k)
+		{
+			sequence.Seek(starts[k] - 0.01);
+			SWIM_CHECK(sequence.GetView().PrimaryIndex == static_cast<int>(k) - 1);
+			sequence.Seek(starts[k] + 0.01);
+			SWIM_CHECK(sequence.GetView().PrimaryIndex == static_cast<int>(k));
+		}
+	}
+
+	// Saved only when not the defaults, and read back.
+	SequencePlayer sequence;
+	items(sequence);
+	const Json json = sequence.GetSequence().ToJson();
+	SWIM_CHECK(!json["items"][std::size_t{ 3 }].Contains("speed") && json["items"][std::size_t{ 3 }]["length"].AsNumber() == 3.0);
+	SWIM_CHECK(json["items"][std::size_t{ 2 }]["speed"].AsNumber() == -1.0 && !json["items"][std::size_t{ 2 }].Contains("length"));
+	const ReplaySequence back = ReplaySequence::FromJson(json);
+	SWIM_REQUIRE(back.Items.size() == 5);
+	SWIM_CHECK(back.Items[0].Speed == 0.8 && back.Items[0].Length < 0.0 && back.Items[1].Speed == 0.0 && back.Items[1].Length == 1.0);
+}
+
+SWIM_TEST("Replay.Sequence", "BackgroundOpenStartsAheadSoTheNextItemIsReadyWhenPreloadComes")
+{
+	TempFile dir("swim-replay-sequence-open-ahead");
+	std::filesystem::create_directories(dir.Path);
+	RecordMover(dir.Path / "mover.swrp", 6.0);
+
+	SequencePlayer sequence;
+	sequence.SetRoot(dir.Path);
+	sequence.SetBackgroundOpen(true);
+	sequence.GetSequence().Items = { { "a", "mover.swrp", {}, 0.0, 5.0, {} }, { "b", "mover.swrp", {}, 1.0, 6.0, {} } };
+	sequence.Changed();
+	int prerolls = 0;
+	sequence.SetPreroll(2.0, [&](ReplayPlayer&, const SequenceItem&) { ++prerolls; });
+
+	// At 0 the second item's cut (5 s) is within OpenAheadSeconds: it opens now, in the background.
+	sequence.Seek(0.0);
+
+	for (int i = 0; i < 2000 && (sequence.GetOpening() > 0 || !sequence.GetView().Primary); ++i)
+	{
+		sequence.Update(0.0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+
+	SWIM_REQUIRE(sequence.GetOpening() == 0);
+	SWIM_CHECK(sequence.GetView().Next == nullptr); // Not within PreloadSeconds yet.
+	SWIM_CHECK_EQUAL(prerolls, 0);
+
+	// Within PreloadSeconds: already open, so it is positioned and pre-rolled on the first update.
+	sequence.Seek(3.5);
+	const SequenceView& view = sequence.Update(0.0);
+	SWIM_REQUIRE(view.Next != nullptr);
+	SWIM_CHECK_EQUAL(view.NextIndex, 1);
+	SWIM_CHECK_NEAR(view.Next->GetTime(), 1.0, 1e-6);
+	SWIM_CHECK_EQUAL(prerolls, 1);
 }

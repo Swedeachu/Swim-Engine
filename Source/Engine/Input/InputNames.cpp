@@ -95,7 +95,7 @@ namespace Swim::Input
 		return Name(AxisNames, axis);
 	}
 
-	std::string FormatBinding(const InputBinding& binding)
+	static std::string FormatBase(const InputBinding& binding)
 	{
 		switch (binding.Type)
 		{
@@ -116,7 +116,76 @@ namespace Swim::Input
 		return {};
 	}
 
+	namespace
+	{
+
+		struct ModifierName
+		{
+			uint8_t Bit;
+			std::string_view Name;
+		};
+
+		constexpr std::array<ModifierName, 4> ModifierNames{ { { InputModifier::Ctrl, "Ctrl" }, { InputModifier::Shift, "Shift" },
+			{ InputModifier::Alt, "Alt" }, { InputModifier::Super, "Super" } } };
+
+	} // namespace
+
+	std::string FormatBinding(const InputBinding& binding)
+	{
+		std::string text = FormatBase(binding);
+
+		if (text.empty())
+		{
+			return text;
+		}
+
+		std::string prefix;
+
+		for (const auto& modifier : ModifierNames)
+		{
+			if (binding.Modifiers & modifier.Bit)
+			{
+				prefix += std::string(modifier.Name) + "+";
+			}
+		}
+
+		return prefix + text;
+	}
+
+	static bool ParseBase(std::string_view text, InputBinding& binding);
+
 	bool ParseBinding(std::string_view text, InputBinding& binding)
+	{
+		uint8_t modifiers = InputModifier::None;
+
+		for (bool found = true; found;)
+		{
+			found = false;
+
+			for (const auto& modifier : ModifierNames)
+			{
+				if (text.size() > modifier.Name.size() + 1 && StartsWith(text, modifier.Name) && text[modifier.Name.size()] == '+')
+				{
+					modifiers |= modifier.Bit;
+					text.remove_prefix(modifier.Name.size() + 1);
+					found = true;
+				}
+			}
+		}
+
+		InputBinding result = binding;
+
+		if (!ParseBase(text, result))
+		{
+			return false;
+		}
+
+		result.Modifiers = modifiers;
+		binding = result;
+		return true;
+	}
+
+	static bool ParseBase(std::string_view text, InputBinding& binding)
 	{
 		InputBinding result;
 		result.Action = binding.Action;
@@ -189,7 +258,7 @@ namespace Swim::Input
 
 	bool SameInput(const InputBinding& a, const InputBinding& b)
 	{
-		if (a.Type != b.Type)
+		if (a.Type != b.Type || a.Modifiers != b.Modifiers)
 		{
 			return false;
 		}

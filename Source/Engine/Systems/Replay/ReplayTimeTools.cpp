@@ -128,6 +128,129 @@ namespace Swim::Replay::Internal
 				});
 		}
 
+		void AddAnchorTools(const std::shared_ptr<Context>& c, const AddTool& add, const EditProject& edit)
+		{
+			add("key.anchor",
+				"Marks the key nearest time on a track as a beat anchor: the content keyed there should play at the anchor time "
+				"(seconds or a marker name, usually a beat). time.retime_to_anchors then fits the time scale. Omit anchor (or "
+				"clear: true) to remove it. Tracks: node:<id>/visible|position|rotation|scale|prop:<name>, camera:<name>/<track>, "
+				"env:<name>.",
+				Schema::Object({ { "track", Schema::String("Track name.") }, { "time", TimeSchema() },
+								   { "anchor", Schema::String("Target timeline time: seconds or a marker name.") },
+								   { "clear", Schema::Boolean("Remove the anchor.") },
+								   { "tolerance", Schema::Number("Seconds to the key (default 0.05).") } },
+					{ "track" }),
+				[c, edit](const Json& args)
+				{
+					const double t = ReadTime(args, *c->Player);
+					std::optional<double> anchor;
+
+					if (!args["clear"].AsBool(false) && args.Contains("anchor"))
+					{
+						const Json& value = args["anchor"];
+						anchor = value.IsNumber() ? value.AsNumber() : ReadTimeOrMarker(args, "anchor", c->Player->GetProject());
+					}
+
+					bool set = false;
+					edit(
+						[&](ReplayProject& project)
+						{
+							set = SetKeyAnchor(project, args["track"].AsString(), t, anchor, args["tolerance"].AsNumber(0.05));
+						});
+
+					if (!set)
+					{
+						throw ToolError("no key on " + args["track"].AsString() + " near that time");
+					}
+
+					Json r = Ok(*c->Player);
+					r["anchored"] = anchor.has_value();
+					return r;
+				});
+			add("key.anchors", "Every anchored key: its track, current time and anchor.", Schema::Object(),
+				[c](const Json&)
+				{
+					Json list = Json::MakeArray();
+
+					for (const KeyAnchor& a : CollectKeyAnchors(c->Player->GetProject()))
+					{
+						Json item = Json::MakeObject();
+						item["track"] = a.Track;
+						item["time"] = a.Time;
+						item["anchor"] = a.Anchor;
+						list.Push(std::move(item));
+					}
+
+					Json r = Json::MakeObject();
+					r["anchors"] = std::move(list);
+					return r;
+				});
+			add("time.retime_to_anchors",
+				"Fits a smooth time-scale ramp so every anchored key's content plays exactly on its anchor, then moves the keys: "
+				"anchored keys to their anchors and node edit keys with their content. Cameras, environment, shots and cuts keep "
+				"their times. Returns the anchors kept, the speeds and the largest miss.",
+				Schema::Object({ { "from", Schema::Number("Range start (default 0).") },
+					{ "to", Schema::Number("Range end (default one second past the last anchor).") },
+					{ "style", Schema::Enum({ "smooth", "constant" }, "Speed curve (default smooth).") },
+					{ "minScale", Schema::Number("Slowest speed (default 0.05).") },
+					{ "maxScale", Schema::Number("Fastest speed (default 8).") },
+					{ "moveMarkers", Schema::String("Marker kind that moves with its content (default none).") } }),
+				[c, edit](const Json& args)
+				{
+					AnchorRetimeDesc d;
+					d.From = args["from"].AsNumber(0.0);
+					d.To = args["to"].AsNumber(-1.0);
+					d.Smooth = args["style"].AsString("smooth") != "constant";
+					d.MinScale = args["minScale"].AsFloat(d.MinScale);
+					d.MaxScale = args["maxScale"].AsFloat(d.MaxScale);
+					d.RetimeMarkerKind = args["moveMarkers"].AsString("");
+					const double recording = c->Player->GetReader().GetDuration();
+
+					// Fitted on a copy first, so a range that cannot fit leaves no undo step.
+					ReplayProject trial = c->Player->GetProject();
+					AnchorRetimeResult result;
+
+					try
+					{
+						result = RetimeToAnchors(trial, d, recording);
+					}
+					catch (const std::invalid_argument& e)
+					{
+						throw ToolError(e.what());
+					}
+
+					edit(
+						[&](ReplayProject& project)
+						{
+							project.TimeScale = std::move(trial.TimeScale);
+							project.TimeRemap = std::move(trial.TimeRemap);
+							project.Markers = std::move(trial.Markers);
+							project.Nodes = std::move(trial.Nodes);
+							project.Cameras = std::move(trial.Cameras);
+							project.Environment = std::move(trial.Environment);
+						});
+					Json anchors = Json::MakeArray();
+
+					for (const auto& [t, r] : result.Sync.Anchors)
+					{
+						Json a = Json::MakeArray();
+						a.Push(t);
+						a.Push(r);
+						anchors.Push(std::move(a));
+					}
+
+					Json r = Ok(*c->Player);
+					r["anchors"] = std::move(anchors);
+					r["anchored"] = static_cast<std::uint64_t>(result.Anchored);
+					r["movedKeys"] = static_cast<std::uint64_t>(result.MovedKeys);
+					r["dropped"] = static_cast<std::uint64_t>(result.Sync.Dropped);
+					r["minSpeed"] = result.Sync.MinSpeed;
+					r["maxSpeed"] = result.Sync.MaxSpeed;
+					r["maxError"] = result.Sync.MaxError;
+					return r;
+				});
+		}
+
 	} // namespace
 
 	void RegisterTimeTools(const std::shared_ptr<Context>& c, const AddTool& add, const EditProject& edit)
@@ -138,6 +261,7 @@ namespace Swim::Replay::Internal
 		AddJumpRemoveTool(c, add, edit);
 		AddJumpListTool(c, add);
 		AddTimeScaleTool(c, add, edit);
+		AddAnchorTools(c, add, edit);
 	}
 
 } // namespace Swim::Replay::Internal

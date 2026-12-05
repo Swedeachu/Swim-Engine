@@ -75,6 +75,14 @@ namespace Swim::Replay
 		// previous is ignored for keyframes. Both node lists must be sorted by id.
 		void WriteFrame(const ReplayFrame& frame, const std::vector<NodeState>* previous, bool keyframe);
 
+		// A keyframe or delta chunk's payload (what WriteFrame writes; keyframe when previous is
+		// null). written receives the nodes it stores (all of them in a keyframe, the new and
+		// changed ones in a delta).
+		static std::vector<std::uint8_t> EncodeFrame(const ReplayFrame& frame, const std::vector<NodeState>* previous, bool keyframe,
+			std::vector<const NodeState*>* written = nullptr);
+
+		void WriteMarker(const RecordedMarker& marker);
+
 		// Writes the index and footer and waits for the disk. Returns false if any write failed.
 		bool Close();
 
@@ -108,6 +116,7 @@ namespace Swim::Replay
 		std::vector<FrameEntry> frames;
 		std::vector<AssetEntry> assets;
 		std::vector<std::string> names;
+		std::vector<RecordedMarker> markers;
 
 		std::mutex mutex;
 		std::condition_variable wake;
@@ -115,6 +124,15 @@ namespace Swim::Replay
 		bool closing = false;
 		bool failed = false;
 		std::thread thread;
+	};
+
+	// Where an asset's stored bytes sit in a file (read them with a stream of your own, on any
+	// thread, while the file stays as it is).
+	struct AssetBytesAt
+	{
+		std::filesystem::path File;
+		std::uint64_t Offset = 0;
+		std::uint64_t Size = 0; // 0: the whole file.
 	};
 
 	// Random access to a recording.
@@ -156,6 +174,9 @@ namespace Swim::Replay
 		// The cached bytes of an asset (empty for key-only assets).
 		std::vector<std::uint8_t> LoadAssetData(AssetId id);
 
+		// Where those bytes are in the recording file (nullopt for key-only assets).
+		std::optional<AssetBytesAt> FindAssetData(AssetId id) const;
+
 		// Applies one frame to state (a keyframe replaces it). state must be sorted by
 		// id and hold the frame before (unless frame is a keyframe). events receives
 		// the frame's events when given.
@@ -163,6 +184,9 @@ namespace Swim::Replay
 
 		// The full node list at a frame: decodes from its keyframe forward.
 		bool ReadState(std::size_t frame, std::vector<NodeState>& state);
+
+		// Every marker, sorted by time (recording seconds).
+		const std::vector<RecordedMarker>& GetMarkers() const { return markers; }
 
 		// True when the file had no index (written by a recorder that did not close).
 		bool WasRecovered() const { return recovered; }
@@ -189,11 +213,13 @@ namespace Swim::Replay
 		bool ReadChunk(std::uint64_t at, std::uint8_t& type, std::vector<std::uint8_t>& payload);
 
 		std::ifstream file;
+		std::filesystem::path path;
 		std::uint64_t fileSize = 0;
 		std::string metadata;
 		NameTable names;
 		std::vector<FrameEntry> frames;
 		std::vector<AssetEntry> assets;
+		std::vector<RecordedMarker> markers;
 		bool recovered = false;
 	};
 

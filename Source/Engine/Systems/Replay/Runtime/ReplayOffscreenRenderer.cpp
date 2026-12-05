@@ -2,6 +2,7 @@
 
 #include "Engine/Components/MeshRenderer.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Logging/Log.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/SceneViewports.h"
@@ -15,9 +16,11 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <future>
+#include <unordered_set>
 
 namespace Engine
 {
@@ -79,6 +82,8 @@ namespace Engine
 
 		std::future<Opened> Opening;
 		std::vector<SceneViewportItem> HostItems;
+		CameraPose Pose;					 // The job's, after HostCamera.
+		std::unordered_set<NodeId> Hidden; // Nodes the job leaves out (HostCamera), with descendants.
 		std::unique_ptr<SceneReplayPresenter> Presenter;
 		SceneViewportHandle Viewport;
 		std::uint32_t ViewportWidth = 0;
@@ -193,6 +198,35 @@ namespace Engine
 			Current = Step::Present;
 		}
 
+		// The pose the job is drawn from and the nodes it leaves out, once per job.
+		void ResolveCamera(const ReplayOffscreenJob& job)
+		{
+			Pose = job.Camera && job.Camera->Valid ? *job.Camera : Player->GetView().Camera;
+			std::vector<NodeId> hidden;
+
+			if (Desc.HostCamera)
+			{
+				Desc.HostCamera(*Player, Pose, hidden);
+			}
+
+			// With their descendants (nodes are sorted by id, so a parent may come after its child).
+			Hidden.clear();
+			Hidden.insert(hidden.begin(), hidden.end());
+
+			for (bool grew = !Hidden.empty(); grew;)
+			{
+				grew = false;
+
+				for (const NodeState& node : Player->GetView().Nodes)
+				{
+					if (node.Parent != NoNode && Hidden.contains(node.Parent) && Hidden.insert(node.Id).second)
+					{
+						grew = true;
+					}
+				}
+			}
+		}
+
 		// Next Update: the scene through a fresh presenter (assets from the shared cache).
 		void Present()
 		{
@@ -201,6 +235,7 @@ namespace Engine
 			desc.Render = Desc.Render;
 			desc.Player = Player.get();
 			desc.Cache = Desc.Cache;
+			desc.AddBudgetMs = Desc.AddBudgetMs; // Resolve waits for the queue to empty.
 			desc.Environment = [](const std::map<std::string, Value>&)
 			{
 			}; // Never the main view's variables.
@@ -213,12 +248,8 @@ namespace Engine
 
 			Player->ResetPresented();
 			Player->Present(*Presenter);
+			ResolveCamera(Jobs.front());
 			Current = Step::Resolve;
-		}
-
-		CameraPose PoseOf(const ReplayOffscreenJob& job) const
-		{
-			return job.Camera && job.Camera->Valid ? *job.Camera : Player->GetView().Camera;
 		}
 
 		// The host's world, once the presenter has everything: true when it is ready too.
@@ -230,25 +261,32 @@ namespace Engine
 			}
 
 			HostItems.clear();
-			return Desc.HostWorld({ *Player, Private, PoseOf(job), job.Width, job.Height }, HostItems);
+			return Desc.HostWorld({ *Player, Private, Pose, job.Width, job.Height }, HostItems);
 		}
 
 		SceneViewportScene Build(const ReplayOffscreenJob& job) const
 		{
 			SceneViewportScene scene;
-			const CameraPose pose = PoseOf(job);
+			const CameraPose& pose = Pose;
 			scene.View = RowMajor(glm::inverse(CameraWorld(pose)));
 			const float fov = std::isfinite(pose.Fov) && pose.Fov > 1.0f && pose.Fov < 170.0f ? pose.Fov : 60.0f;
 			scene.Projection = Swim::Render::PerspectiveReverseZRowMajor(
 				glm::radians(fov), static_cast<float>(job.Width) / static_cast<float>(job.Height), 0.05f);
 			scene.ClearColor = Desc.ClearColor;
 			const entt::registry& registry = Private.GetRegistry();
+			std::unordered_set<entt::entity> hidden;
+
+			for (const NodeId id : Hidden)
+			{
+				if (const entt::entity entity = Presenter->FindEntity(id); entity != entt::null)
+				{
+					hidden.insert(entity);
+				}
+			}
 
 			for (const auto [entity, renderer, transform] : registry.view<MeshRenderer, Transform>().each())
 			{
-				(void)entity;
-
-				if (!Swim::Render::HasAny(renderer.Flags, Swim::Render::RenderObjectFlags::Visible))
+				if (!Swim::Render::HasAny(renderer.Flags, Swim::Render::RenderObjectFlags::Visible) || hidden.contains(entity))
 				{
 					continue;
 				}
@@ -388,9 +426,20 @@ namespace Engine
 	{
 		using Clock = std::chrono::steady_clock;
 		const auto start = Clock::now();
+		const State::Step step = state->Current;
+		const bool busy = !state->Jobs.empty();
 		state->Advance();
 		state->Stats.LastStepMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 		state->Stats.MaxStepMs = std::max(state->Stats.MaxStepMs, state->Stats.LastStepMs);
+
+		if (busy && Logging::GetDebugLevel() >= 2 && state->Stats.LastStepMs >= 4.0)
+		{
+			static constexpr const char* Steps[] = { "open", "opening", "present", "resolve", "draw", "read" };
+			char text[128];
+			std::snprintf(text, sizeof(text), "[ReplayOffscreenRenderer] %s step %.1f ms", Steps[static_cast<std::size_t>(step)],
+				state->Stats.LastStepMs);
+			Logging::Write(Logging::Level::Debug, text);
+		}
 	}
 
 	std::size_t ReplayOffscreenRenderer::GetQueued() const
@@ -422,7 +471,17 @@ namespace Engine
 			ReplayOffscreenJob job;
 			job.Recording = file->second;
 			const auto recording = request.Options.find("recordingTime");
-			job.Time = recording != request.Options.end() ? std::strtod(recording->second.c_str(), nullptr) : request.Time;
+
+			if (request.Project)
+			{
+				// Through the clip's project (a copy: the worker seeks with it), at its own time.
+				job.Project = *request.Project;
+				job.Time = request.Time;
+			}
+			else
+			{
+				job.Time = recording != request.Options.end() ? std::strtod(recording->second.c_str(), nullptr) : request.Time;
+			}
 
 			if (request.Camera.Valid)
 			{

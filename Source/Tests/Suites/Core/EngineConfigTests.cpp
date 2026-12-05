@@ -153,3 +153,13 @@ SWIM_TEST("Core.EngineConfig", "AssetRootOption")
 	SWIM_CHECK_EQUAL(separate.Config.AssetRoot, std::string("Content"));
 	SWIM_CHECK(!Parse({ "SwimEngine", "--assets=" }).IsValid());
 }
+
+SWIM_TEST("Core.EngineConfig", "UserDataOption")
+{
+	SWIM_CHECK(Parse({ "SwimEngine" }).Config.UserDataRoot.empty()); // The OS per-user folder.
+	const auto clean = Parse({ "SwimEngine", "--user-data=D:/Profiles/Clean" });
+	SWIM_REQUIRE(clean.IsValid());
+	SWIM_CHECK_EQUAL(clean.Config.UserDataRoot, std::string("D:/Profiles/Clean"));
+	SWIM_CHECK(!Parse({ "SwimEngine", "--user-data=" }).IsValid());
+	SWIM_CHECK(Engine::GetEngineConfigUsage().find("--user-data") != std::string::npos);
+}

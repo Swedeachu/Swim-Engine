@@ -6,6 +6,7 @@
 #include "Engine/Systems/Renderer/Runtime/RenderFeature.h"
 #include "Engine/Systems/Renderer/Runtime/RenderPortals.h"
 #include "Engine/Systems/Renderer/Runtime/RenderSettings.h"
+#include "Engine/Systems/Renderer/Runtime/SceneOverlay.h"
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
 #include "Engine/Systems/Renderer/Shadows/ShadowPlanner.h"
 
@@ -138,6 +139,9 @@ namespace Engine
 		// (CameraSystem::GetMainViewport); the UI covers the whole window. Camera.Aspect should
 		// match it. While it is resized the scene keeps its size for a few frames (ViewportSizer).
 		ViewportRect Viewport;
+		// Renders the scene at exactly this size (video export) instead of the viewport's, shown
+		// fitted inside the viewport (black around it). Camera.Aspect should match it.
+		std::optional<std::array<std::uint32_t, 2>> SceneSize;
 	};
 
 	struct FrameRendererDesc
@@ -235,6 +239,15 @@ namespace Engine
 		// Offscreen scene views shown as UI images (paper dolls, rendered icons).
 		SceneViewports& GetViewports() const;
 
+		// Lines, points and handles over the main view (SceneOverlay), drawn through the main
+		// camera after post and before the UI, always on top. It stays until replaced or
+		// cleared: set it again whenever it changes (every frame while dragging).
+		void SetOverlay(SceneOverlay overlay);
+
+		void ClearOverlay();
+
+		const SceneOverlay& GetOverlay() const;
+
 		// The last submitted frame (the lastUse of anything released now).
 		Swim::Rhi::TimelinePoint GetLastCompletion() const { return lastCompletion; }
 
@@ -264,6 +277,12 @@ namespace Engine
 		void ClearSkyCubemap();
 
 		bool HasSkyCubemap() const;
+
+		// A fixed scene size for every frame (RenderFrameInput::SceneSize when that is unset):
+		// video export renders at the export size whatever the window's. nullopt: the viewport's.
+		void SetSceneSize(std::optional<std::array<std::uint32_t, 2>> size) { sceneSize = size; }
+
+		std::optional<std::array<std::uint32_t, 2>> GetSceneSize() const { return sceneSize; }
 
 		// The last captured frame: tightly packed sRGB RGBA8, top row first.
 		const std::vector<std::uint8_t>& GetCapture() const { return capture; }
@@ -320,6 +339,7 @@ namespace Engine
 		std::vector<std::shared_ptr<RenderFeature>> features;
 		Swim::Rhi::TimelinePoint lastCompletion{};
 		std::vector<std::uint8_t> capture;
+		std::optional<std::array<std::uint32_t, 2>> sceneSize;
 		std::uint32_t captureWidth = 0;
 		std::uint32_t captureHeight = 0;
 

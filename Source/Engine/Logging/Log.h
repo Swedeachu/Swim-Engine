@@ -6,7 +6,11 @@
 namespace Engine::Logging
 {
 
+	// The log file goes to <executable dir>/Logs when that is writable, else <temp>/SwimEngine/Logs.
 	bool Initialize();
+	// Moves the log file to another folder (later lines only; the engine passes
+	// <user data>/Logs when --user-data is given). False when it cannot be written there.
+	bool SetDirectory(const std::filesystem::path& directory);
 	void Flush();
 	void Shutdown();
 	const std::filesystem::path& GetLogFilePath();

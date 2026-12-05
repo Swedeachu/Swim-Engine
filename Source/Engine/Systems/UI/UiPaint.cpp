@@ -420,6 +420,58 @@ namespace Swim::UI
 		}
 	}
 
+	void UiDocument::Impl::ComposePaintTransform(Node& node)
+	{
+		const Node* parent = node.Parent ? Find(node.Parent) : nullptr;
+		const auto& s = node.Style;
+		float scale = parent ? parent->PaintScale : 1.0f;
+		UiPoint offset = parent ? parent->PaintOffset : UiPoint{};
+		bool transformed = parent && parent->PaintTransformed;
+
+		if (s.Scale != 1.0f || s.Translate.X != 0.0f || s.Translate.Y != 0.0f)
+		{
+			// Locally p -> origin + (p - origin) x Scale + Translate, then the ancestors' transform.
+			const UiPoint origin{ node.Bounds.X + s.TransformOrigin.X * node.Bounds.Width, node.Bounds.Y + s.TransformOrigin.Y * node.Bounds.Height };
+			offset = { (origin.X * (1.0f - s.Scale) + s.Translate.X) * scale + offset.X,
+				(origin.Y * (1.0f - s.Scale) + s.Translate.Y) * scale + offset.Y };
+			scale *= s.Scale;
+			transformed = true;
+		}
+
+		node.PaintScale = scale;
+		node.PaintOffset = offset;
+		node.PaintTransformed = transformed;
+		const UiRect content = Internal::ContentBox(node.Bounds, s.Padding);
+
+		if (!transformed)
+		{
+			node.PaintClip = node.Clip;
+			node.PaintChildClip = s.Clip ? Intersect(node.Clip, content) : node.Clip;
+			return;
+		}
+
+		// Arrange's clip chain again, with each clipping box where it is painted.
+		const UiRect inherited = parent ? parent->PaintChildClip : node.Clip;
+		node.PaintClip = s.Clip ? Intersect(inherited, MapRect(node, node.Bounds)) : inherited;
+		node.PaintChildClip = s.Clip ? Intersect(node.PaintClip, MapRect(node, content)) : node.PaintClip;
+	}
+
+	UiRect UiDocument::Impl::MapRect(const Node& node, const UiRect& rect) const
+	{
+		const float scale = node.PaintScale;
+		return { rect.X * scale + node.PaintOffset.X, rect.Y * scale + node.PaintOffset.Y, rect.Width * scale, rect.Height * scale };
+	}
+
+	void UiDocument::Impl::TransformQuad(const Node& node, UiPaintQuad& quad) const
+	{
+		// A node paints with its own clip (background) or its content clip (everything inside).
+		quad.Clip = Internal::SameRect(quad.Clip, node.Clip) ? node.PaintClip : node.PaintChildClip;
+		quad.Bounds = MapRect(node, quad.Bounds);
+		quad.CornerRadius *= node.PaintScale;
+		quad.BorderWidth *= node.PaintScale;
+		quad.ShearPivotY = quad.ShearPivotY * node.PaintScale + node.PaintOffset.Y;
+	}
+
 	std::size_t UiDocument::PrewarmGlyphs(Text::GlyphAtlas& atlas, const Text::GlyphAtlas::ParallelFor& parallelFor)
 	{
 		impl->RequireLayout();
@@ -539,6 +591,7 @@ namespace Swim::UI
 			}
 
 			node.EffectiveOpacity = opacity;
+			impl->ComposePaintTransform(node);
 			const bool moved = !Internal::SameRect(node.PaintedBounds, node.Bounds) || !Internal::SameRect(node.PaintedClip, node.Clip) ||
 				node.PaintedScroll.X != node.Scroll.X || node.PaintedScroll.Y != node.Scroll.Y || node.PaintedOpacity != opacity;
 
@@ -554,15 +607,24 @@ namespace Swim::UI
 			}
 
 			const auto first = impl->Quads.size();
-			impl->Quads.insert(impl->Quads.end(), node.Paint.begin(), node.Paint.end());
 
-			if (!node.Paint.empty())
+			if (!node.PaintTransformed || node.PaintScale > 0.0f)
+			{
+				impl->Quads.insert(impl->Quads.end(), node.Paint.begin(), node.Paint.end());
+			}
+
+			if (impl->Quads.size() > first)
 			{
 				const auto layer = layerOf(layerOf, id, 0);
 
 				for (auto quad = impl->Quads.begin() + first; quad != impl->Quads.end(); ++quad)
 				{
 					quad->Layer = layer;
+
+					if (node.PaintTransformed)
+					{
+						impl->TransformQuad(node, *quad);
+					}
 				}
 			}
 		}

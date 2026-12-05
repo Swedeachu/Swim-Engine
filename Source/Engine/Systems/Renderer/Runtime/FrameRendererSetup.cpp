@@ -35,7 +35,8 @@ namespace Engine
 			if (!shaders.Contains(name))
 			{
 				throw std::runtime_error(
-					"FrameRenderer: shader program '" + std::string(name) + "' is missing from " + shaders.GetRoot().string());
+					"FrameRenderer: shader program '" + std::string(name) + "' is missing from " +
+					(shaders.GetRoot().empty() ? std::string("the shader packs") : shaders.GetRoot().string() + " and the shader packs"));
 			}
 		}
 
@@ -150,6 +151,15 @@ namespace Engine
 		sceneViewportTranslucentPipeline =
 			Require(device.CreateGraphicsPipeline(SceneViewports::TranslucentPipelineDesc(*sceneViewport.Program, *sceneViewport.Layout)),
 				"translucent scene viewport");
+		sceneViewportOverlayPipeline = Require(
+			device.CreateGraphicsPipeline(SceneViewports::OverlayPipelineDesc(*sceneViewport.Program, *sceneViewport.Layout, false)),
+			"scene viewport overlay");
+		sceneViewportOverlayDepthPipeline =
+			Require(device.CreateGraphicsPipeline(SceneViewports::OverlayPipelineDesc(*sceneViewport.Program, *sceneViewport.Layout, true)),
+				"depth-tested scene viewport overlay");
+		sceneOverlayPipeline =
+			Require(device.CreateGraphicsPipeline(SceneViewports::OverlayTargetPipelineDesc(*sceneViewport.Program, *sceneViewport.Layout)),
+				"scene overlay");
 		{
 			// Feature geometry programs share the frame tables of the engine passes they draw in.
 			const auto frameSpace = [](std::initializer_list<const S::PipelineLayout*> layouts)
@@ -735,6 +745,21 @@ namespace Engine
 	SceneViewports& FrameRenderer::GetViewports() const
 	{
 		return *impl->viewports;
+	}
+
+	void FrameRenderer::SetOverlay(SceneOverlay overlay)
+	{
+		impl->overlay = std::move(overlay);
+	}
+
+	void FrameRenderer::ClearOverlay()
+	{
+		impl->overlay.Clear();
+	}
+
+	const SceneOverlay& FrameRenderer::GetOverlay() const
+	{
+		return impl->overlay;
 	}
 
 } // namespace Engine

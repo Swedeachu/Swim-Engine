@@ -5,12 +5,15 @@
 
 #include "Engine/Components/CameraComponent.h"
 #include "Engine/Input/InputNames.h"
+#include "Engine/IO/Pack.h"
+#include "Engine/Logging/Log.h"
 #include "Engine/Math/VectorMath.h"
 #include "Engine/Components/Transform.h"
 #include "Engine/Runtime/UiRuntime.h"
 #include "Engine/Runtime/FramePacing.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
 #include "Engine/Runtime/RenderQuality.h"
+#include "Engine/Runtime/ShaderCompile.h"
 #include "Engine/Runtime/ShaderHotReload.h"
 #include "Engine/Runtime/ShaderTweaks.h"
 #include "Engine/Runtime/WindowSettings.h"
@@ -275,10 +278,52 @@ namespace Engine
 		platformDesc.Headless = config.Present == PresentMode::Headless;
 		platformDesc.AssetRoot = ResolveAssetRoot(config.AssetRoot);
 
+		if (!config.UserDataRoot.empty())
+		{
+			std::error_code ignored;
+			platformDesc.UserDataRoot = std::filesystem::absolute(std::filesystem::path(config.UserDataRoot), ignored);
+		}
+
 		if (!platformSystem->Initialize(platformDesc))
 		{
 			std::cerr << "[Engine] Platform initialization failed.\n";
 			return false;
+		}
+
+		// Packs shipped beside the executable (*.swpk, in name order; later names win).
+		{
+			std::error_code error;
+			std::vector<std::filesystem::path> packs;
+
+			for (const auto& entry : std::filesystem::directory_iterator(platformSystem->GetFileSystem().GetExecutableDirectory(), error))
+			{
+				if (entry.is_regular_file() && entry.path().extension() == ".swpk")
+				{
+					packs.push_back(entry.path());
+				}
+			}
+
+			std::sort(packs.begin(), packs.end());
+
+			for (const auto& path : packs)
+			{
+				std::string packError;
+
+				if (auto pack = Swim::IO::PackReader::FromFile(path, &packError))
+				{
+					Swim::IO::MountPack(std::move(pack));
+				}
+				else
+				{
+					std::cerr << "[Engine] Skipping pack " << packError << '\n';
+				}
+			}
+		}
+
+		// Everything the run writes stays under --user-data, logs included.
+		if (!config.UserDataRoot.empty())
+		{
+			Logging::SetDirectory(platformSystem->GetFileSystem().GetUserDataRoot() / "Logs");
 		}
 
 		if (config.Present == PresentMode::Headless)
@@ -669,6 +714,12 @@ namespace Engine
 					  << (renderDevice->GetPresentStats().CrossAdapter ? " (the display is on another adapter: presents cross adapters)" : "")
 					  << ", validation "
 					  << (renderDevice->IsValidationEnabled() ? "on" : "off") << '\n';
+
+			if (config.Validation && !renderDevice->IsValidationEnabled())
+			{
+				std::cerr << "[Render] Validation was asked for but its layers are not installed (Vulkan: the Vulkan SDK's "
+							 "VK_LAYER_KHRONOS_validation; D3D12: the Graphics Tools feature). Running without validation.\n";
+			}
 			LoadPipelineCacheFile(renderDevice->GetDevice(),
 				platformSystem->GetFileSystem().GetCacheRoot() / PipelineCacheFileName(renderDevice->GetDevice()));
 
@@ -682,11 +733,12 @@ namespace Engine
 #endif
 			};
 			rendererDesc.ShaderRoot = ShaderLibrary::FindRoot(files.GetExecutableDirectory(), fallbacks);
+			Internal::MountEngineShaderPack();
 
-			if (rendererDesc.ShaderRoot.empty())
+			if (rendererDesc.ShaderRoot.empty() && !Swim::IO::PacksContain("Shaders/Runtime/ForwardOpaque.reflection.json"))
 			{
-				std::cerr << "[Render] No runtime shaders found next to the executable (Shaders/Runtime). Build the SwimEngine target, or "
-							 "set SWIM_SHADER_DIR.\n";
+				std::cerr << "[Render] No runtime shaders: none embedded, in a pack next to the executable (*.swpk) or in "
+							 "Shaders/Runtime. Build the engine with its shader pack, or set SWIM_SHADER_DIR.\n";
 				return -1;
 			}
 
@@ -711,23 +763,16 @@ namespace Engine
 				tweaks->Apply(program, compiled, constants);
 			});
 
-		// Development: recompile changed runtime shaders (DevPaths.cfg names the compiler and sources).
-		if (const auto& files = platformSystem->GetFileSystem(); !files.GetDevPath("SlangCompiler").empty())
+		// Development: recompile changed runtime shaders (DevPaths.cfg names the sources).
+		if (const auto& files = platformSystem->GetFileSystem(); !files.GetDevPath("ShaderSources").empty())
 		{
+			const auto compiler = FindShaderCompiler(files, graphicsBackend == GraphicsBackend::D3D12);
 			ShaderHotReloadDesc reloadDesc;
-			reloadDesc.Compiler = files.GetDevPath("SlangCompiler");
+			reloadDesc.Compiler = compiler.Compiler;
 			reloadDesc.Sources = files.GetDevPath("ShaderSources");
-			reloadDesc.CacheRoot = files.GetCacheRoot() / "Shaders";
-
-			if (graphicsBackend == GraphicsBackend::D3D12)
-			{
-				reloadDesc.DxcDirectory = files.GetDevPath("DxcDirectory");
-
-				if (const auto profile = files.GetDevPath("DxilProfile"); !profile.empty())
-				{
-					reloadDesc.DxilProfile = profile.string();
-				}
-			}
+			reloadDesc.CacheRoot = compiler.CacheRoot;
+			reloadDesc.DxcDirectory = compiler.DxcDirectory;
+			reloadDesc.DxilProfile = compiler.DxilProfile;
 			shaderHotReload = std::make_unique<ShaderHotReload>(reloadDesc, *commandRegistry, *frameRenderer);
 		}
 
@@ -1033,7 +1078,13 @@ namespace Engine
 
 		if (engineWindow && inputSystem)
 		{
-			engineWindow->SetCursorShape(inputSystem->GetCursorShape()); // No OS call when unchanged.
+			// No OS call when unchanged; an image the window refuses falls back to the shape.
+			const auto& image = inputSystem->GetCursorImage();
+
+			if (!image || !engineWindow->SetCursorImage(*image))
+			{
+				engineWindow->SetCursorShape(inputSystem->GetCursorShape());
+			}
 		}
 
 		{
@@ -1294,7 +1345,11 @@ namespace Engine
 		// reads it, so behaviours can see whether the UI took the pointer).
 		auto& camera = cameraSystem->GetCamera();
 
-		if (surfaceWidth && surfaceHeight)
+		if (const auto fixed = frameRenderer ? frameRenderer->GetSceneSize() : std::nullopt; fixed && (*fixed)[0] && (*fixed)[1])
+		{
+			camera.SetAspect(static_cast<float>((*fixed)[0]) / static_cast<float>((*fixed)[1])); // Video export.
+		}
+		else if (surfaceWidth && surfaceHeight)
 		{
 			camera.SetAspect(static_cast<float>(surfaceWidth) / static_cast<float>(surfaceHeight));
 		}

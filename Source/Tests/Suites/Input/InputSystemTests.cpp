@@ -1,4 +1,5 @@
 #include "Engine/Input/ActionMap.h"
+#include "Engine/Input/InputNames.h"
 #include "Engine/Input/InputSystem.h"
 #include "Tests/Framework/Test.h"
 
@@ -179,4 +180,113 @@ SWIM_TEST("Input.InputSystem", "CursorShapeRequestStaysUntilChangedAndResets")
 	input.SetCursorShape(CursorShape::IBeam);
 	input.Reset();
 	SWIM_CHECK(input.GetCursorShape() == CursorShape::Arrow);
+}
+
+SWIM_TEST("Input.InputSystem", "CursorImageRequestYieldsToShapesAndResets")
+{
+	using Swim::Platform::CursorShape;
+	Swim::Input::InputSystem input;
+	input.Reset();
+	auto razor = std::make_shared<Swim::Platform::CursorImage>();
+	razor->Width = 2;
+	razor->Height = 2;
+	razor->Rgba.assign(16, 255);
+	input.SetCursorImage(razor);
+	input.AdvanceFrame();
+	SWIM_CHECK(input.GetCursorImage() == razor);
+	input.SetCursorShape(CursorShape::Hand); // A shape replaces the image.
+	SWIM_CHECK(!input.GetCursorImage() && input.GetCursorShape() == CursorShape::Hand);
+	input.SetCursorImage(razor);
+	input.Reset();
+	SWIM_CHECK(!input.GetCursorImage() && input.GetCursorShape() == CursorShape::Arrow);
+}
+
+SWIM_TEST("Input.ActionMap", "ChordsWinOverPlainKeysAndBindingsRoundTripAsJson")
+{
+	using namespace Swim;
+	using Platform::ScanCode;
+
+	Input::InputSystem input;
+	input.Reset();
+	const auto key = [&input](ScanCode code, bool down)
+	{
+		Platform::InputEvent event{};
+		event.Type = down ? Platform::InputEventType::KeyDown : Platform::InputEventType::KeyUp;
+		event.PhysicalKey = code;
+		input.ProcessInputEvent(event);
+	};
+	const auto parse = [](const char* text)
+	{
+		Input::InputBinding binding;
+		SWIM_REQUIRE(Input::ParseBinding(text, binding));
+		return binding;
+	};
+
+	Input::ActionMap actions;
+	const auto zoom = actions.RegisterAction({ "zoom_tool", "", "", 0, { parse("Z") } });
+	const auto undo = actions.RegisterAction({ "undo", "", "", 0, { parse("Ctrl+Z") } });
+	const auto redo = actions.RegisterAction({ "redo", "", "", 0, { parse("ctrl+shift+z") } });
+	SWIM_CHECK(Input::FormatBinding(actions.GetBindings(redo)[0]) == "Ctrl+Shift+Z");
+	SWIM_CHECK(actions.FindAllConflicts().empty()); // Same key, different modifiers.
+
+	// Ctrl+Z fires undo alone; Ctrl+Shift+Z fires redo alone; Z alone is the tool.
+	actions.Update(input); // Live before anything is held.
+	key(ScanCode::LeftControl, true);
+	key(ScanCode::Z, true);
+	input.AdvanceFrame();
+	actions.Update(input);
+	SWIM_CHECK(actions.WasPressed(undo) && !actions.IsDown(zoom) && !actions.IsDown(redo));
+	key(ScanCode::LeftShift, true);
+	input.AdvanceFrame();
+	actions.Update(input);
+	SWIM_CHECK(actions.IsDown(redo) && !actions.IsDown(undo) && !actions.IsDown(zoom));
+	key(ScanCode::LeftControl, false);
+	key(ScanCode::LeftShift, false);
+	input.AdvanceFrame();
+	actions.Update(input);
+	SWIM_CHECK(actions.IsDown(zoom) && !actions.IsDown(undo));
+
+	// Rebinding into a clash is reported; JSON keeps only the changes and restores them.
+	actions.SetBindings(zoom, { parse("Ctrl+Z") });
+	const auto conflicts = actions.FindAllConflicts();
+	SWIM_REQUIRE(conflicts.size() == 1);
+	SWIM_CHECK(conflicts[0].First == zoom && conflicts[0].Second == undo);
+	const std::string saved = actions.SaveBindingsJson();
+	actions.ResetAllBindings();
+	SWIM_CHECK(actions.HasDefaultBindings(zoom));
+	SWIM_CHECK(actions.LoadBindingsJson(saved));
+	SWIM_CHECK(!actions.HasDefaultBindings(zoom) && actions.HasDefaultBindings(undo));
+	SWIM_CHECK(Input::FormatBinding(actions.GetBindings(zoom)[0]) == "Ctrl+Z");
+	SWIM_CHECK(!actions.LoadBindingsJson("{\"bindings\": {\"zoom_tool\": [\"Nope+Q\"]}}") && actions.GetBindings(zoom).empty());
+}
+
+SWIM_TEST("Input.InputSystem", "FileDropsArriveForOneFrame")
+{
+	using namespace Swim;
+
+	Input::InputSystem input;
+	input.Reset();
+
+	Platform::InputEvent hover{};
+	hover.Type = Platform::InputEventType::DropHover;
+	hover.Position = { 120.0f, 80.0f };
+	input.ProcessInputEvent(hover);
+	SWIM_CHECK(input.IsDropHovering());
+
+	Platform::InputEvent drop = hover;
+	drop.Type = Platform::InputEventType::FileDrop;
+	drop.Text = "C:/media/clip \xC3\xA9.png";
+	input.ProcessInputEvent(drop);
+	Platform::InputEvent end{};
+	end.Type = Platform::InputEventType::DropEnd;
+	input.ProcessInputEvent(end);
+	input.AdvanceFrame();
+
+	SWIM_CHECK(!input.IsDropHovering());
+	SWIM_CHECK_EQUAL(input.GetFileDrops().size(), std::size_t(1));
+	SWIM_CHECK(input.GetFileDrops()[0].Path.filename().u8string() == u8"clip \u00e9.png");
+	SWIM_CHECK_EQUAL(input.GetFileDrops()[0].Position.X, 120.0f);
+
+	input.AdvanceFrame();
+	SWIM_CHECK(input.GetFileDrops().empty());
 }

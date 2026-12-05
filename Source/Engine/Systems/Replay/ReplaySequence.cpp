@@ -31,6 +31,33 @@ namespace Swim::Replay
 		}
 	}
 
+	const char* ToString(TransitionAlign align)
+	{
+		switch (align)
+		{
+		case TransitionAlign::Start:
+			return "start";
+		case TransitionAlign::End:
+			return "end";
+		default:
+			return "center";
+		}
+	}
+
+	bool ParseTransitionAlign(std::string_view text, TransitionAlign& align)
+	{
+		for (const TransitionAlign a : { TransitionAlign::Center, TransitionAlign::Start, TransitionAlign::End })
+		{
+			if (text == ToString(a))
+			{
+				align = a;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	bool ParseTransitionKind(std::string_view text, TransitionKind& kind)
 	{
 		if (text == "dip")
@@ -333,6 +360,26 @@ namespace Swim::Replay
 		e.Vignette = Saturate(a.Vignette + b.Vignette);
 		e.Letterbox = Saturate(a.Letterbox + b.Letterbox);
 		e.ChromaticAberration = std::clamp(a.ChromaticAberration + b.ChromaticAberration, 0.0f, 0.1f);
+
+		if (b.Glow > a.Glow)
+		{
+			e.GlowRadius = b.GlowRadius;
+			e.GlowThreshold = b.GlowThreshold;
+		}
+
+		e.Glow = Saturate(a.Glow + b.Glow);
+
+		if (b.Flare > a.Flare)
+		{
+			e.FlareCenter = b.FlareCenter;
+			e.FlareSize = b.FlareSize;
+			e.FlareStreak = b.FlareStreak;
+			e.FlareColor = b.FlareColor;
+		}
+
+		e.Flare = std::max(a.Flare, b.Flare);
+		e.VelocityBlur = b.VelocityBlur.Amount > a.VelocityBlur.Amount ? b.VelocityBlur : a.VelocityBlur;
+		e.Look = CombineLooks(a.Look, b.Look);
 		return e;
 	}
 
@@ -372,6 +419,12 @@ namespace Swim::Replay
 		return gain;
 	}
 
+	double SequenceSpan::ItemTime(double time) const
+	{
+		const double t = In + std::clamp(Finite(time, Start) - Start, 0.0, std::max(End - Start, 0.0)) * Speed;
+		return High > Low ? std::clamp(t, Low, High) : t; // No range (a span made by hand): as is.
+	}
+
 	std::vector<SequenceSpan> ReplaySequence::Layout(std::span<const double> itemLengths) const
 	{
 		std::vector<SequenceSpan> spans;
@@ -383,7 +436,9 @@ namespace Swim::Replay
 			const double length = i < itemLengths.size() ? std::max(Finite(itemLengths[i], 0.0), 0.0) : 0.0;
 			const double in = std::clamp(Finite(item.In, 0.0), 0.0, length);
 			const double out = Finite(item.Out, -1.0) > in ? std::min(item.Out, length) : length;
-			const double duration = std::max(out - in, 0.0);
+			const double speed = Finite(item.Speed, 1.0);
+			const double span = std::max(out - in, 0.0);
+			const double duration = Finite(item.Length, -1.0) >= 0.0 ? item.Length : (speed == 0.0 ? span : span / std::abs(speed));
 			double start = spans.empty() ? 0.0 : spans.back().End;
 
 			if (!spans.empty() && item.Enter.Kind == TransitionKind::Crossfade && item.Enter.Duration > 0.0)
@@ -392,7 +447,7 @@ namespace Swim::Replay
 				start -= std::min({ item.Enter.Duration, previous * 0.5, duration * 0.5 });
 			}
 
-			spans.push_back({ start, start + duration, in });
+			spans.push_back({ start, start + duration, speed < 0.0 ? out : in, speed, in, std::max(in, out) });
 		}
 
 		return spans;
@@ -418,7 +473,7 @@ namespace Swim::Replay
 
 		const auto itemTime = [&](std::size_t k)
 		{
-			return spans[k].In + std::clamp(time - spans[k].Start, 0.0, spans[k].End - spans[k].Start);
+			return spans[k].ItemTime(time);
 		};
 
 		if (i > 0 && items[i].Enter.Kind == TransitionKind::Crossfade && time < spans[i - 1].End)
@@ -475,6 +530,16 @@ namespace Swim::Replay
 			if (item.Out > item.In)
 			{
 				j["out"] = item.Out;
+			}
+
+			if (item.Speed != 1.0)
+			{
+				j["speed"] = item.Speed;
+			}
+
+			if (item.Length >= 0.0)
+			{
+				j["length"] = item.Length;
 			}
 
 			Json t = Json::MakeObject();
@@ -572,6 +637,8 @@ namespace Swim::Replay
 			item.Project = j["project"].AsString();
 			item.In = std::max(Finite(j["in"].AsNumber(0.0), 0.0), 0.0);
 			item.Out = Finite(j["out"].AsNumber(-1.0), -1.0);
+			item.Speed = Finite(j["speed"].AsNumber(1.0), 1.0);
+			item.Length = Finite(j["length"].AsNumber(-1.0), -1.0);
 			const Json& t = j["transition"];
 
 			if (t.IsObject())
@@ -780,7 +847,7 @@ namespace Swim::Replay
 
 		if (ok)
 		{
-			player->Seek(std::max(item.In, 0.0));
+			player->Seek(std::max(item.Speed < 0.0 && item.Out > item.In ? item.Out : item.In, 0.0)); // Where it starts.
 			opened.Player = std::move(player);
 		}
 		else if (opened.Error.empty())
@@ -798,6 +865,16 @@ namespace Swim::Replay
 			{
 				return slot.Opening.valid();
 			}));
+	}
+
+	bool SequencePlayer::Holds(const ReplayPlayer* player) const
+	{
+		return player &&
+			std::any_of(slots.begin(), slots.end(),
+				[&](const Slot& slot)
+				{
+					return slot.Player.get() == player;
+				});
 	}
 
 	void SequencePlayer::Request(std::size_t index)
@@ -993,9 +1070,11 @@ namespace Swim::Replay
 		}
 
 		const double gap = itemTime - player->GetTime();
+		const auto& placed = GetSpans();
+		const double speed = static_cast<std::size_t>(index) < placed.size() ? std::abs(placed[static_cast<std::size_t>(index)].Speed) : 1.0;
 
 		// Small forward steps play through (events fire); anything else seeks.
-		if (playing && dt > 0.0 && gap > 0.0 && gap <= 2.0 * dt + 0.05)
+		if (playing && dt > 0.0 && gap > 0.0 && gap <= 2.0 * dt * std::max(speed, 1.0) + 0.05)
 		{
 			player->SetSpeed(1.0);
 			player->Play();
@@ -1092,7 +1171,8 @@ namespace Swim::Replay
 			}
 
 			const SequenceSpan& span = placed[static_cast<std::size_t>(index)];
-			return SceneAge(player->GetProject(), span.Start, span.In, spawn, now);
+			const ReplayProject& project = player->GetProject();
+			return project.ToRecordingTime(span.ItemTime(now)) - project.ToRecordingTime(span.ItemTime(spawn));
 		};
 		return EvaluateFx(sequence.Fx, at, sceneAge);
 	}
@@ -1105,8 +1185,18 @@ namespace Swim::Replay
 		const int last = std::max(s.Primary, s.Secondary);
 		const std::size_t next = static_cast<std::size_t>(last + 1);
 
-		if (last < 0 || next >= placed.size() || placed[next].Start - time > PreloadSeconds)
+		if (last < 0 || next >= placed.size())
 		{
+			return;
+		}
+
+		if (placed[next].Start - time > PreloadSeconds)
+		{
+			if (background && placed[next].Start - time <= std::max(OpenAheadSeconds, PreloadSeconds))
+			{
+				TryPlayer(next); // Opening early; positioned once the preload window comes.
+			}
+
 			return;
 		}
 

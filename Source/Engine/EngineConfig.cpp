@@ -260,6 +260,18 @@ namespace Engine
 						config.AssetRoot = std::string(value);
 					}
 				} },
+			{ "--user-data",
+				[](EngineConfig& config, std::string_view value, bool hasValue, std::vector<std::string>& errors)
+				{
+					if (!hasValue || value.empty())
+					{
+						errors.emplace_back("--user-data requires a directory.");
+					}
+					else
+					{
+						config.UserDataRoot = std::string(value);
+					}
+				} },
 			{ "--scene",
 				[](EngineConfig& config, std::string_view value, bool hasValue, std::vector<std::string>& errors)
 				{
@@ -692,6 +704,7 @@ namespace Engine
 			<< "  --state=playing|paused|stopped      Initial engine state\n"
 			<< "  --scene=<name>                      Startup scene\n"
 			<< "  --assets=<dir>                      Loose-asset root (default: the repository's Assets/)\n"
+			<< "  --user-data=<dir>                   Config, caches and logs here instead of the per-user folder\n"
 			<< "  --width=<px> --height=<px>          Window size (or --size=<W>x<H>)\n"
 			<< "  --display=<n|primary>               Monitor to open on, numbered from 1\n"
 			<< "  --no-activate                       Open the window without taking focus\n"

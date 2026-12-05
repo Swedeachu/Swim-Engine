@@ -20,6 +20,7 @@ namespace Swim::Replay
 		};
 
 		file.open(path, std::ios::binary);
+		this->path = path;
 
 		if (!file)
 		{
@@ -83,6 +84,7 @@ namespace Swim::Replay
 
 			if (file && std::memcmp(footerMagic, FooterMagic, 4) == 0 && ReadIndex(indexOffset))
 			{
+				SortMarkers(markers);
 				return true;
 			}
 
@@ -93,12 +95,14 @@ namespace Swim::Replay
 		names = {};
 		frames.clear();
 		assets.clear();
+		markers.clear();
 
 		if (!Scan(firstChunk))
 		{
 			return fail("unreadable recording");
 		}
 
+		SortMarkers(markers);
 		return true;
 	}
 
@@ -110,10 +114,12 @@ namespace Swim::Replay
 		}
 
 		file.clear();
+		path.clear();
 		metadata.clear();
 		names = {};
 		frames.clear();
 		assets.clear();
+		markers.clear();
 		recovered = false;
 		fileSize = 0;
 	}
@@ -191,11 +197,20 @@ namespace Swim::Replay
 			names.Intern(r.String());
 		}
 
+		if (r.Ok() && !r.AtEnd())
+		{
+			for (std::uint64_t i = 0, n = r.Varint(); i < n && r.Ok(); ++i)
+			{
+				markers.push_back(ReadMarker(r));
+			}
+		}
+
 		if (!r.Ok())
 		{
 			names = {};
 			frames.clear();
 			assets.clear();
+			markers.clear();
 			return false;
 		}
 
@@ -254,6 +269,16 @@ namespace Swim::Replay
 			{
 				frames.push_back({ r.Raw<double>(), at, type == ChunkKeyframe });
 			}
+			else if (type == ChunkMarker)
+			{
+				Reader r(payload.data(), payload.size());
+				RecordedMarker marker = ReadMarker(r);
+
+				if (r.Ok())
+				{
+					markers.push_back(std::move(marker));
+				}
+			}
 			else if (type == ChunkIndex)
 			{
 				break;
@@ -303,6 +328,17 @@ namespace Swim::Replay
 		return id < assets.size() ? &assets[id].Meta : nullptr;
 	}
 
+	std::optional<AssetBytesAt> ReplayReader::FindAssetData(AssetId id) const
+	{
+		if (id >= assets.size() || !assets[id].Meta.HasData || assets[id].DataSize == 0 ||
+			assets[id].DataOffset + assets[id].DataSize > fileSize)
+		{
+			return std::nullopt;
+		}
+
+		return AssetBytesAt{ path, assets[id].DataOffset, assets[id].DataSize };
+	}
+
 	std::vector<std::uint8_t> ReplayReader::LoadAssetData(AssetId id)
 	{
 		std::vector<std::uint8_t> data;
@@ -340,63 +376,7 @@ namespace Swim::Replay
 			return false;
 		}
 
-		Reader r(payload.data(), payload.size());
-		r.Raw<double>();
-
-		if (type == ChunkKeyframe)
-		{
-			state.clear();
-			const std::uint64_t count = r.Varint();
-
-			for (std::uint64_t i = 0; i < count && r.Ok(); ++i)
-			{
-				NodeState node;
-				node.Id = r.Varint();
-				ReadNodeDelta(r, node);
-				state.push_back(std::move(node));
-			}
-
-			std::sort(state.begin(), state.end(),
-				[](const NodeState& a, const NodeState& b)
-				{
-					return a.Id < b.Id;
-				});
-		}
-		else
-		{
-			const std::uint64_t removed = r.Varint();
-
-			for (std::uint64_t i = 0; i < removed && r.Ok(); ++i)
-			{
-				const NodeId id = r.Varint();
-				const auto found = FindNode(state, id);
-
-				if (found != state.end() && found->Id == id)
-				{
-					state.erase(found);
-				}
-			}
-
-			const std::uint64_t changed = r.Varint();
-
-			for (std::uint64_t i = 0; i < changed && r.Ok(); ++i)
-			{
-				const NodeId id = r.Varint();
-				auto found = FindNode(state, id);
-
-				if (found == state.end() || found->Id != id)
-				{
-					NodeState node;
-					node.Id = id;
-					found = state.insert(found, std::move(node));
-				}
-
-				ReadNodeDelta(r, *found);
-			}
-		}
-
-		ReadEvents(r, events);
-		return r.Ok();
+		return DecodeFrame(payload.data(), payload.size(), type == ChunkKeyframe, state, events);
 	}
 
 	bool ReplayReader::ReadState(std::size_t frame, std::vector<NodeState>& state)

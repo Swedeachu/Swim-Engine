@@ -84,6 +84,8 @@ namespace Engine
 			Listener,
 			Device,
 			Preload,
+			VoiceEffects,
+			BusEffects,
 		};
 
 		struct Command
@@ -100,6 +102,7 @@ namespace Engine
 			AudioListener Listener;
 			std::filesystem::path Path;
 			std::string Text;
+			std::shared_ptr<AudioEffectChain> Effects; // VoiceEffects, BusEffects.
 		};
 
 		enum class EventType : std::uint8_t
@@ -117,6 +120,9 @@ namespace Engine
 		};
 
 	} // namespace AudioDetail
+
+	// An effect chain in the backend's node graph (AudioSystemImpl.cpp).
+	struct EffectNode;
 
 	struct AudioSystem::Impl
 	{
@@ -208,6 +214,8 @@ namespace Engine
 			std::vector<float> Markers;
 			std::uint32_t NextMarker = 0;
 			float LastCursor = 0.0f;
+			ma_node* Output = nullptr; // Where the voice mixes into (its bus, or the endpoint).
+			EffectNode* Effects = nullptr;
 		};
 
 		ma_engine engine{};
@@ -224,6 +232,8 @@ namespace Engine
 		std::string wantedDevice;
 		std::array<ma_sound_group, AudioDetail::MaxBuses> groupsBackend{};
 		std::array<bool, AudioDetail::MaxBuses> groupReady{};
+		std::array<EffectNode*, AudioDetail::MaxBuses> busEffects{};
+		std::array<std::uint32_t, AudioDetail::MaxBuses> busParents{};
 		std::vector<Slot> slots = std::vector<Slot>(AudioDetail::MaxSlots);
 		std::vector<float> nullScratch;
 		std::atomic<std::uint32_t> sampleRate{ 0 };
@@ -255,6 +265,11 @@ namespace Engine
 		void StopBackend();
 
 		void CreateBus(std::uint32_t bus, std::uint32_t parent);
+
+		// Puts an effect node between a source node and where it mixes into (null: removes it).
+		EffectNode* InsertEffects(ma_node* source, ma_node* output, EffectNode* existing, std::shared_ptr<AudioEffectChain> chain);
+
+		void ReleaseSlot(Slot& slot);
 
 		static ma_attenuation_model Model(SoundAttenuationModel model);
 

@@ -1,6 +1,7 @@
 #include "Engine/Systems/Replay/Runtime/SequenceEffects.h"
 
 #include "Engine/Systems/Renderer/Runtime/ScreenGrade.h"
+#include "Engine/Systems/Replay/Runtime/SequenceLooks.h"
 
 #include <algorithm>
 
@@ -23,6 +24,14 @@ namespace Engine
 		fx.Vignette = e.Vignette;
 		fx.Letterbox = e.Letterbox;
 		fx.LetterboxAspect = e.LetterboxAspect;
+		fx.Glow = e.Glow;
+		fx.GlowRadius = e.GlowRadius;
+		fx.GlowThreshold = e.GlowThreshold;
+		fx.Flare = e.Flare;
+		fx.FlareCenter = { e.FlareCenter[0], e.FlareCenter[1] };
+		fx.FlareSize = e.FlareSize;
+		fx.FlareStreak = e.FlareStreak;
+		fx.FlareColor = { e.FlareColor[0], e.FlareColor[1], e.FlareColor[2] };
 		settings.Blur.Strength = std::max(settings.Blur.Strength, e.Blur);
 
 		const auto& g = e.Grade;
@@ -49,6 +58,7 @@ namespace Engine
 		out.Grain = g.Grain;
 		out.GrainSeed = g.GrainSeed;
 		out.Sharpen = g.Sharpen;
+		ApplySequenceLooks(e.Look, settings);
 		settings.Sanitize();
 	}
 
@@ -113,6 +123,53 @@ namespace Engine
 		}
 
 		e.ChromaticAberration = std::min(0.1f, e.ChromaticAberration + fx.Chromatic);
+		settings.Sanitize();
+	}
+
+	void SequenceEffectsLayer::Apply(
+		const Swim::Replay::EffectState& effects, const Swim::Replay::FxState& fx, RenderSettings& settings, std::shared_ptr<const ColorLut> lut)
+	{
+		if (!applied)
+		{
+			hostBlur = settings.Blur.Strength;
+			hostFog = settings.ScreenSpace.Fog;
+			applied = true;
+		}
+		else if (settings.Blur.Strength != writtenBlur)
+		{
+			hostBlur = settings.Blur.Strength; // The host set a new one since.
+		}
+
+		// From the host's values each frame, so nothing the edit set last frame lingers.
+		settings.Blur.Strength = hostBlur;
+		settings.ScreenSpace.Fog = hostFog;
+		settings.Looks = {};
+		ApplySequenceEffects(effects, settings, std::move(lut));
+		ApplySequenceFx(fx, settings);
+		writtenBlur = settings.Blur.Strength;
+	}
+
+	void SequenceEffectsLayer::Clear(RenderSettings& settings)
+	{
+		if (!applied)
+		{
+			return;
+		}
+
+		settings.Effects = {};
+		settings.Grade = {};
+		settings.Looks = {};
+		settings.Fx = {};
+		settings.MotionBlur = {};
+		settings.ParticleDeltaTime.reset();
+		settings.ScreenSpace.Fog = hostFog;
+
+		if (settings.Blur.Strength == writtenBlur)
+		{
+			settings.Blur.Strength = hostBlur;
+		}
+
+		applied = false;
 		settings.Sanitize();
 	}
 

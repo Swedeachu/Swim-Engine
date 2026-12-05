@@ -139,6 +139,14 @@ namespace Swim::UI
 			bool Transitioning = false;
 			float EffectiveOpacity = 1.0f; // Product along ancestors (Paint).
 			float PaintedOpacity = -1.0f;
+			// UiStyle::Translate/Scale composed along ancestors (Paint): a layout point p paints
+			// at p x PaintScale + PaintOffset. PaintClip is the node's clip in that space and
+			// PaintChildClip the one its content and children get.
+			float PaintScale = 1.0f;
+			UiPoint PaintOffset;
+			bool PaintTransformed = false;
+			UiRect PaintClip;
+			UiRect PaintChildClip;
 			// Layout results.
 			UiPoint TextSize;
 			UiPoint Desired;
@@ -173,6 +181,7 @@ namespace Swim::UI
 		UiPoint Framebuffer;
 		float Dpi = 1.0f;
 		bool Dirty = true;
+		bool LayingOut = false; // Inside Layout: queries read the arrangement in progress.
 		std::uint64_t Revision = 0;
 		std::uint32_t MeasuredNodes = 0;
 		std::uint32_t RepaintedNodes = 0;
@@ -202,6 +211,52 @@ namespace Swim::UI
 		bool VisualsDirty = true;
 		UiNodeId ResolvedHover, ResolvedPressed, ResolvedFocused, ResolvedDragging;
 		std::uint32_t TransitioningCount = 0; // Nodes easing a state change.
+
+		// Tweens (UiTweens.cpp): one entry per node and property.
+		enum class TweenProperty : std::uint8_t
+		{
+			Width,
+			Height,
+			Offset,
+			Translate,
+			Scale,
+			Opacity,
+		};
+
+		struct TweenGroup
+		{
+			std::uint32_t Remaining = 0;
+			bool Cancelled = false;
+			std::function<void()> OnComplete;
+		};
+
+		struct TweenEntry
+		{
+			UiNodeId Node;
+			TweenProperty Property = TweenProperty::Width;
+			std::array<float, 2> From{};
+			std::array<float, 2> To{};
+			bool Started = false; // From is captured when Delay ends unless it was given.
+			float Delay = 0.0f;
+			float Seconds = 0.0f;
+			float Elapsed = 0.0f;
+			UiEase Ease = UiEase::Linear;
+			std::shared_ptr<TweenGroup> Group;
+		};
+
+		std::vector<TweenEntry> Tweens;
+
+		void AddTween(UiNodeId id, const UiTweenValues& to, const UiTweenValues& from, float delay, const UiTweenDesc& desc,
+			const std::shared_ptr<TweenGroup>& group);
+
+		std::array<float, 2> TweenValue(const Node& node, TweenProperty property) const;
+
+		void ApplyTween(Node& node, TweenProperty property, const std::array<float, 2>& value);
+
+		// Ends an entry: counts it done for its group (complete) or cancels the group.
+		void EndTween(TweenEntry& entry, bool complete, std::vector<std::function<void()>>& finished);
+
+		bool AdvanceTweens(float seconds);
 
 		// Popups, bottom to top.
 		struct PopupEntry
@@ -269,6 +324,9 @@ namespace Swim::UI
 
 		UiControlContext Context(UiNodeId id) const { return UiControlContext(*Owner, id); }
 
+		// Lays the document out again with the last canvas when it changed since (queries
+		// never see stale or missing arrangement). Before the first Layout there is no
+		// canvas: queries see empty bounds.
 		void RequireLayout() const;
 
 		std::size_t Depth(UiNodeId id) const;
@@ -334,6 +392,13 @@ namespace Swim::UI
 
 		// --- Paint (UiPaint.cpp) ---
 		void BuildPaint(Node& node, Text::GlyphAtlas& atlas);
+
+		// The node's paint transform and clips from its parent's (parents are painted first).
+		void ComposePaintTransform(Node& node);
+
+		UiRect MapRect(const Node& node, const UiRect& rect) const;
+
+		void TransformQuad(const Node& node, UiPaintQuad& quad) const;
 
 		template <typename Emit>
 		void PaintText(const Node& node, Text::GlyphAtlas& atlas, const Text::TextLayout& layout, UiPoint origin, const UiRect& clip,

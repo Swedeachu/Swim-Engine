@@ -88,6 +88,16 @@ option(SWIM_BUILD_PLATFORM_EXAMPLE "Build the cross-platform HelloWindow platfor
 option(SWIM_BUILD_FOUNDATION_TESTS "Build platform/input foundation tests" ${PROJECT_IS_TOP_LEVEL})
 option(SWIM_BUILD_ASSET_COMPILER "Build offline asset compiler/import modules" ON)
 option(SWIM_BUILD_SHADER_COMPILER "Build Slang shader compiler/reflection tooling" ON)
+# Optional engine modules. An application that embeds the engine turns on the ones it uses
+# (set them before add_subdirectory); the engine's own build (sandbox, tests) has them all.
+option(SWIM_WITH_REPLAY_EDITOR "Replay recording, playback, editing and its edit tools (Systems/Replay)" ${PROJECT_IS_TOP_LEVEL})
+option(SWIM_WITH_VIDEO_EXPORT "Offline video export and its encoders, FFmpeg included (Systems/Video; needs the replay editor)" ${PROJECT_IS_TOP_LEVEL})
+option(SWIM_WITH_SHADER_LAB "User shaders compiled while running (Systems/ShaderLab; needs the replay editor)" ${PROJECT_IS_TOP_LEVEL})
+option(SWIM_WITH_TOOL_TRANSPORT "The tool server's loopback HTTP transport (Systems/Tooling/Runtime; sockets)" ${PROJECT_IS_TOP_LEVEL})
+if((SWIM_WITH_VIDEO_EXPORT OR SWIM_WITH_SHADER_LAB) AND NOT SWIM_WITH_REPLAY_EDITOR)
+	message(STATUS "SWIM_WITH_VIDEO_EXPORT and SWIM_WITH_SHADER_LAB need the replay editor: SWIM_WITH_REPLAY_EDITOR is on")
+	set(SWIM_WITH_REPLAY_EDITOR ON CACHE BOOL "Replay recording, playback, editing and its edit tools (Systems/Replay)" FORCE)
+endif()
 # GPU profilers (Nsight Graphics and similar) map hotspots to .slang lines only when the
 # SPIR-V carries NonSemantic.Shader.DebugInfo with the source embedded. Optimisation stays
 # on. Default from the SWIM_SHADER_DEBUG_INFO environment variable at configure time.
@@ -102,30 +112,22 @@ option(SWIM_ENABLE_D3D12_RHI "Compile the Direct3D 12 RHI backend (Windows; sele
 set(SWIM_SLANG_DXIL_PROFILE "sm_6_8" CACHE STRING
 	"Shader model of the DXIL shaders; below sm_6_8 the draw base comes from root constants")
 
-# DXIL is compiled by Slang through the Windows SDK's DXC (dxcompiler.dll, dxil.dll).
-set(SWIM_SLANG_DXC_DIR "")
-if(WIN32 AND SWIM_ENABLE_D3D12_RHI)
-	set(SWIM_DXC_CANDIDATES "")
-	if(DEFINED ENV{WindowsSdkDir} AND DEFINED ENV{WindowsSDKVersion})
-		file(TO_CMAKE_PATH "$ENV{WindowsSdkDir}bin/$ENV{WindowsSDKVersion}x64" SWIM_DXC_CANDIDATES)
-	endif()
-	file(GLOB SWIM_SDK_BIN_DIRECTORIES LIST_DIRECTORIES true "C:/Program Files (x86)/Windows Kits/10/bin/10.*")
-	list(SORT SWIM_SDK_BIN_DIRECTORIES COMPARE NATURAL ORDER DESCENDING)
-	foreach(SWIM_SDK_BIN IN LISTS SWIM_SDK_BIN_DIRECTORIES)
-		list(APPEND SWIM_DXC_CANDIDATES "${SWIM_SDK_BIN}/x64")
-	endforeach()
-	foreach(SWIM_DXC_CANDIDATE IN LISTS SWIM_DXC_CANDIDATES)
-		if(EXISTS "${SWIM_DXC_CANDIDATE}/dxcompiler.dll" AND EXISTS "${SWIM_DXC_CANDIDATE}/dxil.dll")
-			set(SWIM_SLANG_DXC_DIR "${SWIM_DXC_CANDIDATE}")
-			break()
-		endif()
-	endforeach()
-	if(NOT SWIM_SLANG_DXC_DIR)
-		message(WARNING "No Windows SDK DXC found: the Direct3D 12 backend is built without DXIL shaders")
-	endif()
-endif()
+# DXIL is compiled by Slang through a pinned DXC (cmake/DxcDependencies.cmake).
+include(cmake/DxcDependencies.cmake)
+# Shipping builds run from their own folder on any machine: no development paths (the
+# repository's Assets/, DevPaths.cfg, the build's shader folder), assets deployed beside the
+# executable, runtime shaders compiled into the engine library.
+option(SWIM_SHIPPING "Shipping build: no development paths, deployed assets, embedded runtime shaders" OFF)
 option(SWIM_ENABLE_DEV_ASSET_AUTOCOOK "Scan/cook loose source assets at engine startup (development only)" ON)
 option(SWIM_DEPLOY_ASSETS "Copy the engine Assets/ next to each engine executable after each build (packaged runs); development builds read the repository's Assets/ directly" OFF)
+option(SWIM_DEPLOY_SHADER_COMPILER "With SWIM_DEPLOY_ASSETS, copy the pinned slangc and DXC into ShaderCompiler/ beside each engine executable (the shader lab in packaged runs)" ON)
+option(SWIM_EMBED_RUNTIME_SHADERS "Compile the runtime shader set into the engine library as a pack (cmake/Packs.cmake)" ${SWIM_SHIPPING})
+set(SWIM_SHADER_PACK_BACKENDS "spirv;dxil" CACHE STRING "Shader bytecode packed for these backends: spirv, dxil, metal (reserved)")
+if(SWIM_SHIPPING)
+	set(SWIM_ENABLE_DEV_ASSET_AUTOCOOK OFF)
+	set(SWIM_DEPLOY_ASSETS ON)
+	set(SWIM_EMBED_RUNTIME_SHADERS ON)
+endif()
 
 if(SWIM_BUILD_ENGINE AND NOT SWIM_ENABLE_PHYSX_BACKEND AND NOT SWIM_ENABLE_JOLT_BACKEND)
 	message(FATAL_ERROR
@@ -182,6 +184,12 @@ set(CMAKE_FOLDER "${SWIM_SAVED_CMAKE_FOLDER}")
 unset(SWIM_SAVED_CMAKE_FOLDER)
 
 include(cmake/AudioDependencies.cmake)
+if(SWIM_WITH_VIDEO_EXPORT)
+	include(cmake/VideoDependencies.cmake)
+else()
+	set(SWIM_FFMPEG_AVAILABLE OFF)
+	set(SWIM_MEDIA_FOUNDATION_AVAILABLE OFF)
+endif()
 
 set(SWIM_SAVED_CMAKE_FOLDER "${CMAKE_FOLDER}")
 set(CMAKE_FOLDER "${SWIM_SOLUTION_FOLDER_THIRD_PARTY}/SDL3")
@@ -631,6 +639,49 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(ScreenBlurComposite SOURCE Source/Shaders/Slang/PostProcess/ScreenBlur.slang DEFINES SCREEN_BLUR_PASS=2)
 	# Edit and transition effects on the finished frame (RenderSettings::Effects).
 	swim_add_runtime_shader(ScreenEffects SOURCE Source/Shaders/Slang/PostProcess/ScreenEffects.slang)
+	# Editing looks on the finished frame (Engine::ScreenLooks, RenderSettings::Looks) and the render mask.
+	swim_add_runtime_shader(SceneMaskClear SOURCE Source/Shaders/Slang/Looks/SceneMask.slang DEFINES MASK_PASS=0)
+	swim_add_runtime_shader(SceneMaskTable SOURCE Source/Shaders/Slang/Looks/SceneMask.slang DEFINES MASK_PASS=1)
+	swim_add_runtime_shader(SceneMask SOURCE Source/Shaders/Slang/Looks/SceneMask.slang DEFINES MASK_PASS=2)
+	swim_add_runtime_shader(LookFillMask SOURCE Source/Shaders/Slang/Looks/LookFillMask.slang)
+	swim_add_runtime_shader(LookPrefilter SOURCE Source/Shaders/Slang/Looks/LookBlur.slang DEFINES LOOK_BLUR_PASS=0)
+	swim_add_runtime_shader(LookDown SOURCE Source/Shaders/Slang/Looks/LookBlur.slang DEFINES LOOK_BLUR_PASS=1)
+	swim_add_runtime_shader(LookUp SOURCE Source/Shaders/Slang/Looks/LookBlur.slang DEFINES LOOK_BLUR_PASS=2)
+	swim_add_runtime_shader(LookGodRays SOURCE Source/Shaders/Slang/Looks/LookGodRays.slang)
+	swim_add_runtime_shader(LookComposite SOURCE Source/Shaders/Slang/Looks/LookComposite.slang)
+	swim_add_runtime_shader(LookPixelSort SOURCE Source/Shaders/Slang/Looks/LookPixelSort.slang)
+	swim_add_runtime_shader(LookDatamosh SOURCE Source/Shaders/Slang/Looks/LookDatamosh.slang)
+	swim_add_runtime_shader(LookFinish SOURCE Source/Shaders/Slang/Looks/LookFinish.slang)
+	# Per-pixel motion blur and sub-frame accumulation (RenderSettings::MotionBlur, Subframes).
+	swim_add_runtime_shader(MotionBlurPrepare SOURCE Source/Shaders/Slang/PostProcess/MotionBlur.slang DEFINES MOTION_BLUR_PASS=0)
+	swim_add_runtime_shader(MotionBlurTileRows SOURCE Source/Shaders/Slang/PostProcess/MotionBlur.slang DEFINES MOTION_BLUR_PASS=1)
+	swim_add_runtime_shader(MotionBlurTiles SOURCE Source/Shaders/Slang/PostProcess/MotionBlur.slang DEFINES MOTION_BLUR_PASS=2)
+	swim_add_runtime_shader(MotionBlurNeighbors SOURCE Source/Shaders/Slang/PostProcess/MotionBlur.slang DEFINES MOTION_BLUR_PASS=3)
+	swim_add_runtime_shader(MotionBlurGather SOURCE Source/Shaders/Slang/PostProcess/MotionBlur.slang DEFINES MOTION_BLUR_PASS=4)
+	swim_add_runtime_shader(MotionBlurAccumulate SOURCE Source/Shaders/Slang/PostProcess/MotionBlur.slang DEFINES MOTION_BLUR_ACCUMULATE=1)
+	# Screen transitions (Engine::ScreenTransition): every Transitions/<Name>.slang but
+	# TransitionCommon is the program Transition<Name> (a new file needs only its registry entry).
+	file(GLOB SWIM_TRANSITION_SHADERS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/Source/Shaders/Slang/Transitions/*.slang")
+	foreach(transition_source IN LISTS SWIM_TRANSITION_SHADERS)
+		get_filename_component(transition_name "${transition_source}" NAME_WE)
+		if(NOT transition_name STREQUAL "TransitionCommon")
+			swim_add_runtime_shader(Transition${transition_name} SOURCE "${transition_source}")
+		endif()
+	endforeach()
+	swim_add_runtime_shader(TransitionCapture SOURCE Source/Shaders/Slang/Features/TransitionCapture.slang)
+	swim_add_runtime_shader(TransitionDepth SOURCE Source/Shaders/Slang/Features/TransitionDepth.slang)
+	# Titles over the finished frame (Engine::TitleLayers).
+	swim_add_runtime_shader(TitleLayers SOURCE Source/Shaders/Slang/Features/TitleLayers.slang)
+	swim_add_runtime_shader(TitleLayersCopy SOURCE Source/Shaders/Slang/Features/TitleLayers.slang DEFINES TITLE_COPY=1)
+	swim_add_runtime_shader(TitleLayersAtlas SOURCE Source/Shaders/Slang/Features/TitleLayers.slang DEFINES TITLE_ATLAS=1)
+	# Still images over and under the placed scene (Engine::PictureLayers).
+	swim_add_runtime_shader(PictureLayers SOURCE Source/Shaders/Slang/Features/PictureLayers.slang)
+	swim_add_runtime_shader(PictureLayersCopy SOURCE Source/Shaders/Slang/Features/PictureLayers.slang DEFINES PICTURE_COPY=1)
+	swim_add_runtime_shader(PictureLayersClear SOURCE Source/Shaders/Slang/Features/PictureLayers.slang DEFINES PICTURE_CLEAR=1)
+	swim_add_runtime_shader(PictureLayersUnder SOURCE Source/Shaders/Slang/Features/PictureLayers.slang DEFINES PICTURE_UNDER=1)
+	swim_add_runtime_shader(PictureLayersUpload SOURCE Source/Shaders/Slang/Features/PictureLayers.slang DEFINES PICTURE_UPLOAD=1)
+	# Video export: the finished frame as NV12, P010 or RGBA8 for the encoder (Engine::VideoExport).
+	swim_add_runtime_shader(ExportConvert SOURCE Source/Shaders/Slang/Features/ExportConvert.slang)
 	# Back-face depth (screen-space reflection thickness) from the Forward+ source.
 	swim_add_runtime_shader(ForwardBackDepth SOURCE Source/Shaders/Slang/ForwardPlus/ClusteredForward.slang DEFINES FORWARD_DEPTH_ONLY=1 FORWARD_BACK_DEPTH=1)
 	# Multisampled Forward+ (RenderSettings::MsaaSamples): the alpha-to-coverage depth prepass
@@ -1108,12 +1159,18 @@ file(GLOB_RECURSE SWIM_REPLAY_SOURCES
 	${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Tooling/*.h
 )
 list(FILTER SWIM_REPLAY_SOURCES EXCLUDE REGEX "/Runtime/")
+# Replay types stay in the core (scene components carry replay annotations).
+if(NOT SWIM_WITH_REPLAY_EDITOR)
+	list(FILTER SWIM_REPLAY_SOURCES INCLUDE REGEX "/Systems/(Replay/ReplayTypes|Tooling/)")
+endif()
 
 # Item 79 text/UI runtime. Third-party headers stay in Text implementation
 # files; public contracts, UI layout and paint records use Swim types only.
 # The UI renderer (Renderer/UiRendering: graph pass, atlas residency, CPU
 # reference) consumes the UI paint output and glyph atlas pages, so it compiles
 # wherever the text/UI module does. Systems/UiInput adapts the Input snapshot.
+# Renderer/TextFeatures holds render features that draw text (titles); they
+# need the Text module too.
 set(SWIM_TEXT_UI_SOURCES "")
 set(SWIM_RENDER_UI_SOURCES "")
 set(SWIM_UI_INPUT_SOURCES "")
@@ -1383,7 +1440,19 @@ list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Assets/")
 # The precompiled header's own translation unit is compiled only with PCH enabled.
 list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Utility/PCH\\.cpp$")
 if(NOT SWIM_TEXT_DEPENDENCIES_AVAILABLE)
-	list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Systems/(Text|UI|UiInput|Renderer/UiRendering)/")
+	list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Systems/(Text|UI|UiInput|Renderer/UiRendering|Renderer/TextFeatures)/")
+endif()
+if(NOT SWIM_WITH_REPLAY_EDITOR)
+	list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Systems/Replay/(Runtime/|Edit|Replay([^T]|T[^y]))")
+endif()
+if(NOT SWIM_WITH_VIDEO_EXPORT)
+	list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Systems/Video/")
+endif()
+if(NOT SWIM_WITH_SHADER_LAB)
+	list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Systems/ShaderLab/")
+endif()
+if(NOT SWIM_WITH_TOOL_TRANSPORT)
+	list(FILTER SWIM_ENGINE_SOURCES EXCLUDE REGEX "/Source/Engine/Systems/Tooling/Runtime/")
 endif()
 
 list(APPEND SWIM_ENGINE_SOURCES ${SWIM_PHYSICS_SOURCES})
@@ -1460,6 +1529,7 @@ target_compile_definitions(SwimEngineRuntime
 		SWIM_ENABLE_JOLT_BACKEND=$<BOOL:${SWIM_JOLT_BACKEND_AVAILABLE}>
 		SWIM_MEMORY_USE_MIMALLOC=$<BOOL:${SWIM_MEMORY_USE_MIMALLOC}>
 		SWIM_JOBS_USE_ENKITS=$<BOOL:${SWIM_JOBS_USE_ENKITS}>
+		SWIM_SHIPPING=$<BOOL:${SWIM_SHIPPING}>
 	PRIVATE
 		UNICODE
 		_UNICODE
@@ -1546,7 +1616,7 @@ target_link_libraries(SwimEngineRuntime
 )
 
 # The tool server's loopback HTTP transport (Systems/Tooling/Runtime).
-if(WIN32)
+if(WIN32 AND SWIM_WITH_TOOL_TRANSPORT)
 	target_link_libraries(SwimEngineRuntime PRIVATE ws2_32)
 endif()
 
@@ -1557,6 +1627,16 @@ endif()
 
 if(SWIM_TEXT_DEPENDENCIES_AVAILABLE)
 	target_link_libraries(SwimEngineRuntime PRIVATE Swim::TextDependencies)
+endif()
+
+# Video export encoders (cmake/VideoDependencies.cmake).
+if(SWIM_MEDIA_FOUNDATION_AVAILABLE)
+	target_link_libraries(SwimEngineRuntime PRIVATE mfplat mfreadwrite mfuuid d3d11)
+	target_compile_definitions(SwimEngineRuntime PRIVATE SWIM_VIDEO_MEDIA_FOUNDATION=1)
+endif()
+if(SWIM_FFMPEG_AVAILABLE)
+	target_link_libraries(SwimEngineRuntime PRIVATE Swim::FFmpeg)
+	target_compile_definitions(SwimEngineRuntime PRIVATE SWIM_VIDEO_FFMPEG=1)
 endif()
 
 if(SWIM_VULKAN_RHI_AVAILABLE)
@@ -1604,6 +1684,34 @@ function(swim_configure_engine_executable target)
 			endif()
 		endif()
 		file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/DevPaths.cfg" CONTENT "${dev_paths}")
+	endif()
+
+	# Packaged runs get the pinned shader compiler beside the executable (ShaderCompiler/:
+	# slangc, its libraries and standard module, dxcompiler and dxil), where
+	# FindShaderCompiler looks when there is no DevPaths.cfg (the shader lab, tools).
+	if(SWIM_DEPLOY_ASSETS AND SWIM_DEPLOY_SHADER_COMPILER AND SWIM_SLANGC_EXECUTABLE AND NOT SWIM_OFFLINE_DEPENDENCY_STUBS)
+		get_filename_component(slang_bin "${SWIM_SLANGC_EXECUTABLE}" DIRECTORY)
+		# slang-llvm (CPU targets) and the language server are not needed for SPIR-V or DXIL.
+		file(GLOB compiler_files LIST_DIRECTORIES false "${slang_bin}/slang*" "${slang_bin}/../lib/libslang*")
+		list(FILTER compiler_files EXCLUDE REGEX "/(lib)?slang-llvm|/slangd|/slangi|\\.(pdb|lib|a)$")
+		file(GLOB compiler_dirs LIST_DIRECTORIES true "${slang_bin}/slang-standard-module*")
+		if(SWIM_SLANG_DXC_DIR)
+			list(APPEND compiler_files "${SWIM_SLANG_DXC_DIR}/dxcompiler.dll" "${SWIM_SLANG_DXC_DIR}/dxil.dll")
+		endif()
+		set(compiler_out "$<TARGET_FILE_DIR:${target}>/ShaderCompiler")
+		set(copy_dirs "")
+		foreach(dir IN LISTS compiler_dirs)
+			if(IS_DIRECTORY "${dir}")
+				get_filename_component(dir_name "${dir}" NAME)
+				list(APPEND copy_dirs COMMAND "${CMAKE_COMMAND}" -E copy_directory "${dir}" "${compiler_out}/${dir_name}")
+			endif()
+		endforeach()
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND "${CMAKE_COMMAND}" -E make_directory "${compiler_out}"
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${compiler_files} "${compiler_out}"
+			${copy_dirs}
+			VERBATIM
+		)
 	endif()
 
 	# Loose development assets: the engine reads its repository Assets/ folder directly

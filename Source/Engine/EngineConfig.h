@@ -65,6 +65,10 @@ namespace Engine
 		// Loose-asset root (--assets). Empty: the repository's Assets/ folder in development
 		// builds (SWIM_DEVELOPMENT_ASSET_ROOT) when it exists, else <exe dir>/Assets.
 		std::string AssetRoot;
+		// User-data root (--user-data): config, caches, saves and logs. Empty: the OS per-user
+		// folder for OrganizationName / ApplicationName. A folder here makes a portable install or
+		// a clean profile that never touches the real one.
+		std::string UserDataRoot;
 
 		// --audio=device|null|off. Headless runs use the null output unless audio is off.
 		AudioOutput Audio{ AudioOutput::Device };

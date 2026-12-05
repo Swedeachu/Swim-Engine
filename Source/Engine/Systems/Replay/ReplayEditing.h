@@ -129,6 +129,54 @@ namespace Swim::Replay
 	// Throws std::invalid_argument for an empty region or one the speed range cannot fit.
 	RegionSyncResult SyncRegion(ReplayProject& project, const RegionSyncDesc& desc, double recordingLength);
 
+	// Beat anchors: keys with TrackKey::Anchor set (the timeline time, usually a beat, the
+	// content keyed there should play at). Tracks are named node:<id>/visible|position|rotation|
+	// scale|prop:<name>, camera:<name>/<track> (position, rotation, progress, lookAt,
+	// lookDirection, lookProgress, fov, roll, focusDistance, aperture, orbitCenter, orbitRadius,
+	// orbitHeight, orbitAngle, orbitSpeed, swayRotation, swayPosition, swayFrequency, swayReact)
+	// and env:<name>.
+	struct KeyAnchor
+	{
+		std::string Track;
+		double Time = 0.0;	 // The key's current timeline time.
+		double Anchor = 0.0; // Where it should land.
+	};
+
+	std::vector<KeyAnchor> CollectKeyAnchors(const ReplayProject& project);
+
+	// Sets (or with nullopt clears) the anchor of the key nearest time on a named track. False
+	// for an unknown track or no key within tolerance.
+	bool SetKeyAnchor(ReplayProject& project, std::string_view track, double time, std::optional<double> anchor, double tolerance = 0.05);
+
+	struct AnchorRetimeDesc
+	{
+		double From = 0.0; // Timeline range retimed; anchored keys inside it count.
+		double To = -1.0;  // Not after From: one second past the last anchor or anchored key.
+		bool Smooth = true;
+		float MinScale = 0.05f;
+		float MaxScale = 8.0f;
+		std::string RetimeMarkerKind; // Markers of this kind move with their content ("" none).
+		// More anchors besides anchored keys, (where the content plays now, where it should
+		// land) in timeline seconds: recorded markers, so a kill lands on a beat.
+		std::vector<std::pair<double, double>> ContentAnchors;
+	};
+
+	struct AnchorRetimeResult
+	{
+		RegionSyncResult Sync;
+		std::size_t Anchored = 0;  // Keys that landed on their anchors.
+		std::size_t MovedKeys = 0; // Node edit keys that followed their content.
+	};
+
+	// Fits a smooth time-scale ramp (SyncRegion over [From, To], content kept) so every
+	// anchored key's content plays exactly at its anchor, then moves the keys: anchored keys
+	// to their anchors, node edit keys in the range with their content (they stay on the
+	// moments they key). Other keys (cameras, environment, shots, cuts) keep their timeline
+	// times. Anchors the speed range cannot reach are dropped (Sync.Dropped). Throws
+	// std::invalid_argument when no anchored key (or content anchor) lies in the range or it
+	// cannot fit.
+	AnchorRetimeResult RetimeToAnchors(ReplayProject& project, const AnchorRetimeDesc& desc, double recordingLength);
+
 	enum class TimeScaleStyle : std::uint8_t
 	{
 		Calm,	// Speed follows the music's energy, slow in quiet passages (smooth, gentle).

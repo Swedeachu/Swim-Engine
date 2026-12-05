@@ -96,7 +96,7 @@ SWIM_TEST("UI.Text", "PrewarmGlyphsFillsTheAtlasBeforePaint")
 	const auto b = ui.Create(ui.GetRoot());
 	ui.SetText(b, chain, "and me too", 20);
 	GlyphAtlas atlas;
-	SWIM_CHECK_THROWS(ui.PrewarmGlyphs(atlas), std::logic_error); // Needs a layout.
+	SWIM_CHECK_EQUAL(ui.PrewarmGlyphs(atlas), std::size_t(0)); // Nothing laid out yet: nothing to warm, no throw.
 	ui.Layout({ 400, 200 });
 	const auto added = ui.PrewarmGlyphs(atlas, ThreadedFor);
 	SWIM_CHECK(added > 10u);

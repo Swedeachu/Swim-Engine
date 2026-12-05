@@ -1,5 +1,6 @@
 #include "FileSystem.h"
 #include <SDL3/SDL_filesystem.h>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -46,9 +47,19 @@ namespace Swim::Platform
 			? executableDirectory / "Assets"
 			: desc.AssetRootOverride;
 
-		if (!desc.UserDataRootOverride.empty())
+		// SWIM_USER_DATA stands in for --user-data when nothing else sets it (development builds:
+		// test runs keep away from the real profile).
+		std::filesystem::path userDataOverride = desc.UserDataRootOverride;
+#if !SWIM_SHIPPING
+		if (userDataOverride.empty())
 		{
-			userDataRoot = desc.UserDataRootOverride;
+			userDataOverride = PathFromUtf8(std::getenv("SWIM_USER_DATA"));
+		}
+#endif
+
+		if (!userDataOverride.empty())
+		{
+			userDataRoot = userDataOverride;
 		}
 		else
 		{
@@ -68,6 +79,7 @@ namespace Swim::Platform
 
 		devPaths.clear();
 
+#if !SWIM_SHIPPING // Shipping builds never read development paths.
 		if (std::ifstream file(executableDirectory / "DevPaths.cfg"); file)
 		{
 			std::string line;
@@ -87,6 +99,7 @@ namespace Swim::Platform
 				}
 			}
 		}
+#endif
 
 		std::error_code error;
 		std::filesystem::create_directories(userDataRoot, error);

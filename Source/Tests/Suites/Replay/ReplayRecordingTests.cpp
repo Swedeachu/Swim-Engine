@@ -4,6 +4,7 @@
 #include "Tests/Framework/Test.h"
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -127,7 +128,179 @@ namespace
 		return nullptr;
 	}
 
+	// A scene that keeps making new content: a mover (x = t) wearing a material whose texture
+	// it names in its bytes, and every second a new burst node with its own 1 KB mesh that
+	// lives one second, a sound and a marker. Asset ids are re-checked when the recorder evicts.
+	class ChurningSource : public IReplayCaptureSource
+	{
+
+	  public:
+		ReplayRecorder* Recorder = nullptr;
+		AssetId Texture = NoAsset;
+		AssetId Material = NoAsset;
+		std::uint64_t Evictions = 0;
+
+		void Capture(ReplayCapture& capture) override
+		{
+			const double t = capture.GetTime();
+
+			if (Evictions != capture.GetEvictions())
+			{
+				Evictions = capture.GetEvictions();
+				Texture = capture.HasAsset(Texture) ? Texture : NoAsset;
+				Material = capture.HasAsset(Material) ? Material : NoAsset;
+			}
+
+			if (Material == NoAsset)
+			{
+				const std::vector<std::uint8_t> texture(256, 7);
+				Texture = capture.Asset(AssetKind::Texture, "Procedural/skin", texture);
+				const std::vector<std::uint8_t> material{ 1, static_cast<std::uint8_t>(Texture) };
+				Material = capture.Asset(AssetKind::Material, "material:skin", material);
+				const AssetId uses[] = { Texture };
+				capture.Depends(Material, uses);
+			}
+
+			NodeState& mover = capture.Node(10);
+			mover.Kind = capture.Name("mesh");
+			mover.Pose.Position = { static_cast<float>(t), 0.0f, 0.0f };
+			mover.Set(capture.Name("material"), Material);
+
+			const auto second = static_cast<std::uint32_t>(std::floor(t + 1.0e-9));
+			std::vector<std::uint8_t> mesh(1024, static_cast<std::uint8_t>(second));
+			std::memcpy(mesh.data(), &second, sizeof(second));
+			NodeState& burst = capture.Node(1000 + second);
+			burst.Kind = capture.Name("mesh");
+			burst.Assets = { capture.Asset(AssetKind::Mesh, "Procedural/burst" + std::to_string(second), mesh) };
+
+			if (second != lastSecond)
+			{
+				lastSecond = second;
+				ReplayEvent sound;
+				sound.Kind = capture.Name("sound");
+				sound.Asset = capture.Asset(AssetKind::Sound, "sounds/pop");
+				capture.Event(std::move(sound));
+				RecordedMarker marker;
+				marker.Time = t;
+				marker.Kind = "pop";
+				Recorder->RecordMarker(marker);
+			}
+		}
+
+	  private:
+		std::uint32_t lastSecond = ~0u;
+	};
+
 } // namespace
+
+SWIM_TEST("Replay.Recording", "RollingKeepsMemoryBoundedAndSavesAPlayableClip")
+{
+	ReplayRecorder recorder;
+	ChurningSource source;
+	source.Recorder = &recorder;
+	SWIM_CHECK(!recorder.StartRolling(0.0));
+	SWIM_REQUIRE(recorder.StartRolling(10.0));
+	SWIM_CHECK(recorder.IsRecording() && recorder.IsRolling());
+	recorder.AddSource(source);
+
+	// Ten simulated minutes at 30 frames per second: memory levels off once the window is full.
+	constexpr double Step = 1.0 / 30.0;
+	std::uint64_t at100 = 0;
+	std::uint64_t most = 0;
+	int frame = 0;
+
+	for (; frame <= 600 * 30; ++frame)
+	{
+		recorder.Capture(frame * Step);
+
+		if (frame == 100 * 30)
+		{
+			at100 = recorder.GetRollingBytes();
+		}
+		else if (frame > 100 * 30)
+		{
+			most = std::max(most, recorder.GetRollingBytes());
+		}
+	}
+
+	SWIM_CHECK(at100 > 0 && most <= at100 + at100 / 4);
+	SWIM_CHECK(recorder.GetRollingSeconds() >= 10.0 && recorder.GetRollingSeconds() <= 10.0 + RollingKeyframeInterval + Step);
+	SWIM_CHECK(recorder.GetStats().Assets > 600); // A mesh a second, most of them evicted since.
+	SWIM_CHECK(source.Evictions > 0);
+
+	// A clip of the last 5 s, while recording goes on.
+	TempFile file("swim-replay-rolling.swrp");
+	auto saving = recorder.SaveRolling(file.Path, 5.0, "{\"title\":\"clip\"}");
+
+	for (int more = 0; more < 30; ++more)
+	{
+		recorder.Capture((frame + more) * Step);
+	}
+
+	const RollingSaveResult saved = saving.get();
+	SWIM_REQUIRE(saved.Ok);
+	SWIM_CHECK(saved.Duration >= 5.0 && saved.Duration <= 5.0 + RollingKeyframeInterval + Step);
+	SWIM_CHECK(recorder.GetPendingSaves() == 0);
+
+	ReplayReader reader;
+	SWIM_REQUIRE(reader.Open(file.Path));
+	SWIM_CHECK(!reader.WasRecovered() && reader.GetMetadata() == "{\"title\":\"clip\"}");
+	SWIM_CHECK(reader.GetStartTime() == 0.0 && reader.IsKeyframe(0) && reader.GetFrameCount() == saved.Frames);
+	SWIM_CHECK(std::abs(reader.GetDuration() - saved.Duration) < 1.0e-9);
+
+	// Only the assets the clip uses, numbered from 0; the material brought its texture along.
+	SWIM_CHECK(reader.GetAssetCount() <= 12);
+	bool texture = false;
+
+	for (AssetId id = 0; id < reader.GetAssetCount(); ++id)
+	{
+		const AssetRecord* asset = reader.GetAsset(id);
+		SWIM_REQUIRE(asset != nullptr);
+		SWIM_CHECK(!asset->Key.empty());
+		texture = texture || asset->Key == "Procedural/skin";
+	}
+
+	SWIM_CHECK(texture);
+	SWIM_REQUIRE(!reader.GetMarkers().empty());
+	SWIM_CHECK(reader.GetMarkers().front().Time >= 0.0 && reader.GetMarkers().back().Time <= saved.Duration);
+
+	// It plays like any recording: the mover is where it was, a burst's mesh bytes load.
+	const double start = 600.0 - saved.Duration; // Where the clip began in the rolling recording.
+	ReplayPlayer player;
+	SWIM_REQUIRE(player.Open(file.Path));
+	player.Seek(1.0);
+	const NodeState* mover = player.FindNode(10);
+	SWIM_REQUIRE(mover != nullptr);
+	SWIM_CHECK(std::abs(mover->Pose.Position[0] - static_cast<float>(start + 1.0)) < 1.0e-3f);
+	const auto second = static_cast<std::uint32_t>(std::floor(start + 1.0 + 1.0e-6));
+	const NodeState* burst = player.FindNode(1000 + second);
+	SWIM_REQUIRE(burst != nullptr && burst->Assets.size() == 1);
+	const std::vector<std::uint8_t> bytes = player.LoadAssetData(burst->Assets[0]);
+	SWIM_REQUIRE(bytes.size() == 1024);
+	std::uint32_t stamped = 0;
+	std::memcpy(&stamped, bytes.data(), sizeof(stamped));
+	SWIM_CHECK(stamped == second);
+
+	// A byte cap keeps less than the time asks for; Stop frees it all.
+	ReplayRecorder capped;
+	ChurningSource other;
+	other.Recorder = &capped;
+	ReplayRecorderDesc desc;
+	desc.RollingMaxBytes = at100 / 4;
+	SWIM_REQUIRE(capped.StartRolling(10.0, desc));
+	capped.AddSource(other);
+
+	for (int f = 0; f <= 60 * 30; ++f)
+	{
+		capped.Capture(f * Step);
+	}
+
+	SWIM_CHECK(capped.GetRollingSeconds() < 10.0);
+	SWIM_CHECK(capped.GetRollingBytes() <= desc.RollingMaxBytes + at100 / 4);
+	capped.Stop();
+	SWIM_CHECK(capped.GetRollingBytes() == 0 && !capped.IsRecording());
+	SWIM_CHECK(!capped.SaveRolling(file.Path).get().Ok);
+}
 
 SWIM_TEST("Replay.Recording", "KeyframesDeltasAndAssetsRoundTrip")
 {

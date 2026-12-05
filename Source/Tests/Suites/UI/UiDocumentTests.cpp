@@ -47,7 +47,7 @@ SWIM_TEST("UI.Layout", "MeasuresStackPaddingMarginsAndDpiInLogicalUnits")
 	auto bStyle = Box(10, 30);
 	bStyle.Width = UiLength::Percent(0.5f);
 	ui.SetStyle(b, bStyle);
-	SWIM_CHECK_THROWS(ui.GetBounds(a), std::logic_error);
+	SWIM_CHECK(ui.GetBounds(a).Width == 0.0f); // No canvas yet: empty, never a throw.
 	ui.Layout({ 400, 200 }, 2);
 	SWIM_CHECK_NEAR(ui.GetBounds(a).X, 12, 1e-5f);
 	SWIM_CHECK_NEAR(ui.GetBounds(a).Y, 13, 1e-5f);
@@ -60,6 +60,16 @@ SWIM_TEST("UI.Layout", "MeasuresStackPaddingMarginsAndDpiInLogicalUnits")
 	ui.Layout({ 400, 200 }, 1);
 	SWIM_CHECK_EQUAL(ui.GetLayoutRevision(), revision + 1);
 	SWIM_CHECK_NEAR(ui.GetBounds(b).Width, 190, 1e-5f);
+
+	// Queries after a mutation lay out again with the last canvas instead of throwing.
+	aStyle.Width = UiLength::Pixels(60);
+	ui.SetStyle(a, aStyle);
+	SWIM_CHECK(!ui.IsLayoutCurrent());
+	SWIM_CHECK_NEAR(ui.GetBounds(a).Width, 60, 1e-5f);
+	SWIM_CHECK(ui.IsLayoutCurrent());
+	aStyle.Width = UiLength::Pixels(40);
+	ui.SetStyle(a, aStyle);
+	SWIM_CHECK(ui.HitTest({ 20, 20 }) == a && ui.IsLayoutCurrent());
 }
 
 SWIM_TEST("UI.Layout", "IntrinsicSizeMinMaxAndAbsoluteChildrenHaveDefinedSizing")

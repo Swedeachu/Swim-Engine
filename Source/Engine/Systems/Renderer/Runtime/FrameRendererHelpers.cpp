@@ -450,6 +450,18 @@ namespace Engine
 				}
 			}
 
+			if (fx.Flare > 0.0f)
+			{
+				grade.Flare[0][0] = fx.FlareCenter[0] * width;
+				grade.Flare[0][1] = fx.FlareCenter[1] * height;
+				grade.Flare[0][2] = std::max(fx.FlareSize * height, 1.0f);
+				grade.Flare[0][3] = fx.Flare;
+				grade.Flare[1][0] = fx.FlareColor[0];
+				grade.Flare[1][1] = fx.FlareColor[1];
+				grade.Flare[1][2] = fx.FlareColor[2];
+				grade.Flare[1][3] = fx.FlareStreak;
+			}
+
 			grade.Counts[1] = waves;
 			grade.Counts[2] = static_cast<std::uint32_t>(sparks.size());
 

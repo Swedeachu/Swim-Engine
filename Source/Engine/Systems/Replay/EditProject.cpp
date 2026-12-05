@@ -1,5 +1,9 @@
 #include "Engine/Systems/Replay/EditProject.h"
 
+#include "Engine/Systems/Replay/EditCameraPaths.h"
+
+#include "Engine/Systems/Replay/EditTransitions.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -45,6 +49,7 @@ namespace Swim::Replay
 				j["angle"] = t.Angle;
 			}
 
+			TransitionRegistryToJson(t, j);
 			return j;
 		}
 
@@ -66,6 +71,7 @@ namespace Swim::Replay
 			t.Color = Vec3FromJson(j["color"]);
 			t.Strength = std::max(FiniteF(j["strength"].AsFloat(0.0f), 0.0f), 0.0f);
 			t.Angle = FiniteF(j["angle"].AsFloat(0.0f), 0.0f);
+			TransitionRegistryFromJson(j, t);
 			return t;
 		}
 
@@ -178,6 +184,65 @@ namespace Swim::Replay
 				j["transition"] = TransitionJson(c.Enter);
 			}
 
+			if (!c.Stack.empty())
+			{
+				Json stack = Json::MakeArray();
+
+				for (const ClipEffect& effect : c.Stack)
+				{
+					stack.Push(ToJson(effect));
+				}
+
+				j["stack"] = std::move(stack);
+			}
+
+			if (!c.Transform.Empty())
+			{
+				j["transform"] = ToJson(c.Transform);
+			}
+
+			if (!c.Color.empty())
+			{
+				j["color"] = c.Color;
+			}
+
+			if (c.Shader)
+			{
+				j["shader"] = ToJson(*c.Shader);
+			}
+
+			if (!c.Picture.empty())
+			{
+				j["picture"] = c.Picture;
+			}
+
+			if (c.Blend != PictureBlend::Normal)
+			{
+				j["blend"] = ToString(c.Blend);
+			}
+
+			if (c.Text)
+			{
+				j["text"] = ToJson(*c.Text);
+			}
+
+			if (c.Camera)
+			{
+				j["camera"] = ToJson(*c.Camera);
+			}
+
+			if (!c.Objects.empty())
+			{
+				Json objects = Json::MakeArray();
+
+				for (const SceneObject& object : c.Objects)
+				{
+					objects.Push(ToJson(object));
+				}
+
+				j["objects"] = std::move(objects);
+			}
+
 			if (kind == TrackKind::Audio)
 			{
 				j["gain"] = c.Gain;
@@ -224,6 +289,40 @@ namespace Swim::Replay
 			c.Effects = EffectsFromJson(j["effects"]);
 			c.Lut = j["lut"].AsString();
 			c.Enter = TransitionFromJson(j["transition"]);
+
+			if (j["stack"].IsArray())
+			{
+				for (const Json& effect : j["stack"].GetArray())
+				{
+					c.Stack.push_back(ClipEffectFromJson(effect));
+				}
+			}
+
+			c.Transform = ClipTransformFromJson(j["transform"]);
+			c.Color = j["color"].AsString();
+
+			if (j["shader"].IsObject())
+			{
+				c.Shader = ShaderClipFromJson(j["shader"]);
+			}
+
+			c.Picture = j["picture"].AsString();
+			ParsePictureBlend(j["blend"].AsString("normal"), c.Blend);
+
+			if (j["text"].IsObject())
+			{
+				c.Text = TextLayerFromJson(j["text"]);
+			}
+
+			if (j["camera"].IsObject())
+			{
+				c.Camera = CameraLayerFromJson(j["camera"]);
+			}
+
+			for (const Json& object : j["objects"].GetArray())
+			{
+				c.Objects.push_back(SceneObjectFromJson(object));
+			}
 			c.Gain = std::clamp(FiniteF(j["gain"].AsFloat(1.0f), 1.0f), 0.0f, 16.0f);
 			c.FadeIn = std::max(Finite(j["fadeIn"].AsNumber(0.0), 0.0), 0.0);
 			c.FadeOut = std::max(Finite(j["fadeOut"].AsNumber(0.0), 0.0), 0.0);
@@ -267,6 +366,8 @@ namespace Swim::Replay
 			return "lut";
 		case BinKind::Image:
 			return "image";
+		case BinKind::Model:
+			return "model";
 		default:
 			return "recording";
 		}
@@ -274,7 +375,7 @@ namespace Swim::Replay
 
 	bool ParseBinKind(std::string_view text, BinKind& kind)
 	{
-		for (const BinKind k : { BinKind::Recording, BinKind::Audio, BinKind::Lut, BinKind::Image })
+		for (const BinKind k : { BinKind::Recording, BinKind::Audio, BinKind::Lut, BinKind::Image, BinKind::Model })
 		{
 			if (text == ToString(k))
 			{
@@ -296,14 +397,45 @@ namespace Swim::Replay
 			return "adjustment";
 		case TrackKind::Fx:
 			return "fx";
+		case TrackKind::Camera:
+			return "camera";
 		default:
 			return "video";
 		}
 	}
 
+	const char* ToString(PictureBlend blend)
+	{
+		switch (blend)
+		{
+		case PictureBlend::Add:
+			return "add";
+		case PictureBlend::Multiply:
+			return "multiply";
+		case PictureBlend::Screen:
+			return "screen";
+		default:
+			return "normal";
+		}
+	}
+
+	bool ParsePictureBlend(std::string_view text, PictureBlend& blend)
+	{
+		for (const PictureBlend b : { PictureBlend::Normal, PictureBlend::Add, PictureBlend::Multiply, PictureBlend::Screen })
+		{
+			if (text == ToString(b))
+			{
+				blend = b;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	bool ParseTrackKind(std::string_view text, TrackKind& kind)
 	{
-		for (const TrackKind k : { TrackKind::Video, TrackKind::Audio, TrackKind::Adjustment, TrackKind::Fx })
+		for (const TrackKind k : { TrackKind::Video, TrackKind::Audio, TrackKind::Adjustment, TrackKind::Fx, TrackKind::Camera })
 		{
 			if (text == ToString(k))
 			{
@@ -566,6 +698,22 @@ namespace Swim::Replay
 			j["name"] = item.Name;
 			j["path"] = item.Path;
 			j["duration"] = item.Duration;
+
+			if (!item.Folder.empty())
+			{
+				j["folder"] = item.Folder;
+			}
+
+			if (!item.Original.empty())
+			{
+				j["original"] = item.Original;
+			}
+
+			if (!item.Hash.empty())
+			{
+				j["hash"] = item.Hash;
+			}
+
 			bin.Push(std::move(j));
 		}
 
@@ -629,6 +777,18 @@ namespace Swim::Replay
 				{
 					tj["volume"] = t.Volume;
 					tj["pan"] = t.Pan;
+
+					if (!t.Effects.empty())
+					{
+						Json effects = Json::MakeArray();
+
+						for (const ClipEffect& effect : t.Effects)
+						{
+							effects.Push(Swim::Replay::ToJson(effect));
+						}
+
+						tj["effects"] = std::move(effects);
+					}
 				}
 
 				Json clips = Json::MakeArray();
@@ -689,6 +849,9 @@ namespace Swim::Replay
 			item.Name = j["name"].AsString();
 			item.Path = j["path"].AsString();
 			item.Duration = std::max(Finite(j["duration"].AsNumber(0.0), 0.0), 0.0);
+			item.Folder = j["folder"].AsString();
+			item.Original = j["original"].AsString();
+			item.Hash = j["hash"].AsString();
 			p.Bin.push_back(std::move(item));
 		}
 
@@ -731,7 +894,7 @@ namespace Swim::Replay
 
 				if (t.Id.empty() || !ParseTrackKind(tj["kind"].AsString("video"), t.Kind))
 				{
-					throw std::runtime_error("a track needs an id and a kind (video, audio, adjustment, fx)");
+					throw std::runtime_error("a track needs an id and a kind (video, audio, adjustment, fx, camera)");
 				}
 
 				t.Name = tj["name"].AsString(t.Id);
@@ -740,6 +903,11 @@ namespace Swim::Replay
 				t.Locked = tj["locked"].AsBool(false);
 				t.Volume = std::clamp(FiniteF(tj["volume"].AsFloat(1.0f), 1.0f), 0.0f, 4.0f);
 				t.Pan = std::clamp(FiniteF(tj["pan"].AsFloat(0.0f), 0.0f), -1.0f, 1.0f);
+
+				for (const Json& effect : tj["effects"].GetArray())
+				{
+					t.Effects.push_back(ClipEffectFromJson(effect));
+				}
 
 				for (const Json& cj : tj["clips"].GetArray())
 				{
@@ -848,6 +1016,8 @@ namespace Swim::Replay
 		try
 		{
 			EditProject loaded = FromJson(Json::Parse(text.str()));
+			// Camera paths kept inside recording clips (older projects) move onto camera tracks.
+			MigrateCameraLayers(loaded);
 			nextId = 1;
 			CopyContent(loaded);
 			nextId = loaded.nextId;
@@ -877,8 +1047,12 @@ namespace Swim::Replay
 				}
 			}
 
-			undo.clear();
-			redo.clear();
+			steps.clear();
+			position = 0;
+			historyBytes = 0;
+			open = false;
+			base.clear();
+			headValid = false;
 			savedRevision = revision;
 			return true;
 		}
@@ -893,55 +1067,224 @@ namespace Swim::Replay
 		}
 	}
 
-	void EditProject::Checkpoint()
+	HistoryLines EditProject::Snapshot() const
 	{
-		undo.push_back(ToJson().Dump());
-		redo.clear();
+		return SplitHistoryLines(ToJson().Dump(1));
+	}
 
-		if (undo.size() > MaxHistory)
+	void EditProject::PushStep(std::string label, HistoryDelta delta)
+	{
+		// A new step drops what was undone after the current one.
+		while (steps.size() > position)
 		{
-			undo.erase(undo.begin());
+			historyBytes -= steps.back().Bytes;
+			steps.pop_back();
 		}
 
+		HistoryStep step;
+		step.Label = std::move(label);
+		step.Bytes = delta.Bytes() + step.Label.size();
+		step.Delta = std::move(delta);
+		historyBytes += step.Bytes;
+		steps.push_back(std::move(step));
+		position = steps.size();
+		TrimHistory();
+	}
+
+	void EditProject::TrimHistory()
+	{
+		// The oldest done steps go first; with none, the furthest undone ones.
+		while (historyBytes > historyBudget && steps.size() > 1)
+		{
+			if (position > 0)
+			{
+				historyBytes -= steps.front().Bytes;
+				steps.pop_front();
+				--position;
+			}
+			else
+			{
+				historyBytes -= steps.back().Bytes;
+				steps.pop_back();
+			}
+		}
+	}
+
+	void EditProject::Sync()
+	{
+		if (open)
+		{
+			open = false;
+			HistoryLines now = Snapshot();
+			HistoryDelta delta = DiffHistoryLines(base, now);
+			base.clear();
+			head = std::move(now);
+			headValid = true;
+
+			if (!delta.Empty())
+			{
+				PushStep(std::move(openLabel), std::move(delta));
+			}
+
+			return;
+		}
+
+		// Changed without a checkpoint (or no snapshot yet): kept as a step of its own. Fields
+		// can change without a revision, so the live state is always compared.
+		HistoryLines now = Snapshot();
+
+		if (headValid)
+		{
+			HistoryDelta delta = DiffHistoryLines(head, now);
+
+			if (!delta.Empty())
+			{
+				PushStep("Changes", std::move(delta));
+			}
+		}
+
+		head = std::move(now);
+		headValid = true;
+	}
+
+	void EditProject::Restore(HistoryLines lines)
+	{
+		CopyContent(FromJson(Json::Parse(JoinHistoryLines(lines))));
+		// Taken again: ids are never handed out twice, so the live state keeps a higher nextId.
+		(void)lines;
+		head = Snapshot();
+		headValid = true;
+	}
+
+	void EditProject::Checkpoint(std::string_view label)
+	{
+		Sync();
+		base = head;
+		open = true;
+		openLabel = !label.empty() ? std::string(label) : !nextLabel.empty() ? nextLabel : std::string("Edit");
 		++revision;
 	}
 
 	bool EditProject::Undo()
 	{
-		if (undo.empty())
+		Sync();
+
+		if (position == 0)
 		{
 			return false;
 		}
 
-		redo.push_back(ToJson().Dump());
-		CopyContent(FromJson(Json::Parse(undo.back())));
-		undo.pop_back();
+		Restore(RevertHistoryDelta(head, steps[position - 1].Delta));
+		--position;
 		return true;
 	}
 
 	bool EditProject::Redo()
 	{
-		if (redo.empty())
+		Sync();
+
+		if (position >= steps.size())
 		{
 			return false;
 		}
 
-		undo.push_back(ToJson().Dump());
-		CopyContent(FromJson(Json::Parse(redo.back())));
-		redo.pop_back();
+		Restore(ApplyHistoryDelta(head, steps[position].Delta));
+		++position;
 		return true;
 	}
 
 	bool EditProject::Revert()
 	{
-		if (undo.empty())
+		if (open)
+		{
+			open = false;
+			HistoryLines before = std::move(base);
+			base.clear();
+			Restore(std::move(before));
+			return true;
+		}
+
+		if (!Undo())
 		{
 			return false;
 		}
 
-		CopyContent(FromJson(Json::Parse(undo.back())));
-		undo.pop_back();
+		historyBytes -= steps[position].Bytes;
+		steps.erase(steps.begin() + static_cast<std::ptrdiff_t>(position));
 		return true;
+	}
+
+	std::vector<EditHistoryEntry> EditProject::GetHistory() const
+	{
+		std::vector<EditHistoryEntry> entries;
+		entries.reserve(steps.size() + 1);
+
+		for (std::size_t i = 0; i < steps.size(); ++i)
+		{
+			if (open && i == position)
+			{
+				entries.push_back({ openLabel, 0 }); // Being made: the undone steps after it go with it.
+				return entries;
+			}
+
+			entries.push_back({ steps[i].Label, steps[i].Bytes });
+		}
+
+		if (open)
+		{
+			entries.push_back({ openLabel, 0 });
+		}
+
+		return entries;
+	}
+
+	bool EditProject::JumpToHistory(std::size_t target)
+	{
+		Sync();
+
+		if (target > steps.size())
+		{
+			return false;
+		}
+
+		if (target == position)
+		{
+			return true;
+		}
+
+		// Walk the snapshot through the deltas, then rebuild the project once.
+		HistoryLines lines = head;
+
+		while (position > target)
+		{
+			lines = RevertHistoryDelta(lines, steps[--position].Delta);
+		}
+
+		while (position < target)
+		{
+			lines = ApplyHistoryDelta(lines, steps[position++].Delta);
+		}
+
+		Restore(std::move(lines));
+		return true;
+	}
+
+	std::size_t EditProject::GetHistoryBytes() const
+	{
+		std::size_t bytes = historyBytes;
+
+		for (const std::string& line : head)
+		{
+			bytes += sizeof(std::string) + line.capacity();
+		}
+
+		return bytes;
+	}
+
+	void EditProject::SetHistoryBudget(std::size_t bytes)
+	{
+		historyBudget = bytes;
+		TrimHistory();
 	}
 
 	bool EditProject::Autosave(double now, double interval)

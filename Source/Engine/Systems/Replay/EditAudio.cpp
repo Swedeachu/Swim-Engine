@@ -1443,6 +1443,83 @@ namespace Swim::Replay
 		return sequence.Grid;
 	}
 
+	const char* ToString(RhythmSnap kind)
+	{
+		return kind == RhythmSnap::Bar ? "bar" : kind == RhythmSnap::Section ? "section" : "beat";
+	}
+
+	bool ParseRhythmSnap(std::string_view text, RhythmSnap& kind)
+	{
+		for (const RhythmSnap candidate : { RhythmSnap::Beat, RhythmSnap::Bar, RhythmSnap::Section })
+		{
+			if (text == ToString(candidate))
+			{
+				kind = candidate;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	std::optional<double> SnapToRhythm(
+		const EditProject& project, const EditSequence& sequence, double time, RhythmSnap kind, double maxDistance)
+	{
+		if (!std::isfinite(time))
+		{
+			return std::nullopt;
+		}
+
+		std::vector<double> targets;
+
+		if (kind == RhythmSnap::Section)
+		{
+			for (const EditTrack& track : sequence.Tracks)
+			{
+				if (track.Kind != TrackKind::Audio || track.Muted)
+				{
+					continue;
+				}
+
+				for (const EditClip& clip : track.Clips)
+				{
+					if (!clip.Muted)
+					{
+						const auto times = ClipAnalysisTimes(project, clip, "section");
+						targets.insert(targets.end(), times.begin(), times.end());
+					}
+				}
+			}
+
+			for (const EditMarker& marker : sequence.Markers)
+			{
+				if (marker.Kind == "section")
+				{
+					targets.push_back(marker.Time);
+				}
+			}
+		}
+		else
+		{
+			const TimelineGrid grid = ActiveGrid(project, sequence, time);
+			const bool bars = kind == RhythmSnap::Bar;
+			const double step = grid.BeatLength() * (bars ? std::max<std::uint32_t>(grid.BeatsPerBar, 1) : 1);
+			targets = grid.Beats(time - step, time + step, bars);
+		}
+
+		std::optional<double> best;
+
+		for (const double t : targets)
+		{
+			if (std::abs(t - time) <= maxDistance && (!best || std::abs(t - time) < std::abs(*best - time)))
+			{
+				best = t;
+			}
+		}
+
+		return best;
+	}
+
 	void PromoteGrid(EditProject& project, EditSequence& sequence, ClipId id)
 	{
 		const EditClip* clip = nullptr;
@@ -1630,6 +1707,117 @@ namespace Swim::Replay
 		}
 
 		return moved;
+	}
+
+	const char* ToString(BeatHitAnchor anchor)
+	{
+		switch (anchor)
+		{
+		case BeatHitAnchor::Bar:
+			return "bar";
+		case BeatHitAnchor::Marker:
+			return "marker";
+		default:
+			return "beat";
+		}
+	}
+
+	bool ParseBeatHitAnchor(std::string_view text, BeatHitAnchor& anchor)
+	{
+		for (const BeatHitAnchor a : { BeatHitAnchor::Beat, BeatHitAnchor::Bar, BeatHitAnchor::Marker })
+		{
+			if (text == ToString(a))
+			{
+				anchor = a;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	BeatHitResult ApplyBeatHits(EditProject& project, EditSequence& sequence, ClipId id, const BeatHitDesc& desc)
+	{
+		EditClip* clip = sequence.FindClip(id);
+
+		if (!clip)
+		{
+			throw EditError("no clip " + std::to_string(id));
+		}
+
+		const BeatHitPreset* preset = FindBeatHit(desc.Effect);
+
+		if (!preset)
+		{
+			throw EditError("not a beat hit: " + desc.Effect);
+		}
+
+		const double from = desc.To > desc.From ? std::max(desc.From, clip->Start) : clip->Start;
+		const double to = desc.To > desc.From ? std::min(desc.To, clip->End()) : clip->End();
+		std::vector<double> anchors;
+
+		if (desc.Anchor == BeatHitAnchor::Marker)
+		{
+			for (const EditMarker& m : sequence.Markers)
+			{
+				if (m.Time >= from && m.Time < to && (desc.MarkerKind.empty() || m.Kind == desc.MarkerKind))
+				{
+					anchors.push_back(m.Time);
+				}
+			}
+
+			std::sort(anchors.begin(), anchors.end());
+		}
+		else
+		{
+			for (const double t : ActiveGrid(project, sequence, from).Beats(from, to, desc.Anchor == BeatHitAnchor::Bar))
+			{
+				if (t >= from && t < to)
+				{
+					anchors.push_back(t);
+				}
+			}
+		}
+
+		std::vector<double> times;
+		const std::uint32_t every = std::max<std::uint32_t>(desc.Every, 1);
+
+		for (std::size_t i = 0; i < anchors.size(); i += every)
+		{
+			times.push_back(anchors[i]);
+		}
+
+		if (times.empty())
+		{
+			throw EditError("no anchors in that range");
+		}
+
+		const double attack = std::max(desc.Attack >= 0.0 ? desc.Attack : preset->Attack, 0.0);
+		const double decay = std::max(desc.Decay >= 0.0 ? desc.Decay : preset->Decay, 1.0e-3);
+		ClipEffect& effect = AddClipEffect(*clip, desc.Effect);
+		KeyClipEffect(*clip, effect.Id, "intensity", 0.0, Tooling::Json(std::clamp(desc.Intensity, 0.0f, 2.0f)), Ease::Linear, true);
+		Track<float>& hit = effect.Numbers["hit"];
+		double free = -1.0e300; // Where the last burst ended.
+
+		for (std::size_t i = 0; i < times.size(); ++i)
+		{
+			const double t = times[i];
+			const double next = i + 1 < times.size() ? times[i + 1] : 1.0e300;
+			// Bursts share the gap between anchors: decay at most up to the next one's attack.
+			const double up = std::min(attack, std::max(t - free, 0.0));
+			const double down = std::min(decay, std::max((next - t) * (attack > 0.0 ? 0.75 : 1.0), 1.0e-3));
+
+			if (up > 1.0e-6)
+			{
+				hit.Set(clip->SourceAt(t - up), 0.0f, Ease::QuadIn);
+			}
+
+			hit.Set(clip->SourceAt(t), 1.0f, Ease::QuadOut);
+			hit.Set(clip->SourceAt(t + down), 0.0f, Ease::Linear);
+			free = t + down;
+		}
+
+		return { effect.Id, times.size() };
 	}
 
 	std::size_t RampsOnHits(

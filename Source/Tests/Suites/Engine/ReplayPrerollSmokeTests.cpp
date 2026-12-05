@@ -60,12 +60,18 @@ namespace
 	{
 
 	  public:
-		SpheresSource(std::uint32_t count, std::uint32_t seed) : Count(count), Seed(seed) {}
+		SpheresSource(std::uint32_t count, std::uint32_t seed, double lateAt = 0.0) : Count(count), Seed(seed), LateAt(lateAt) {}
 
 		void Capture(Swim::Replay::ReplayCapture& capture) override
 		{
 			for (std::uint32_t i = 0; i < Count; ++i)
 			{
+				// With LateAt, the second half appears only then (just after a cut to the start).
+				if (LateAt > 0.0 && i >= Count / 2 && capture.GetTime() < LateAt)
+				{
+					continue;
+				}
+
 				Swim::Replay::NodeState& node = capture.Node(10 + i);
 				node.Kind = capture.Name("mesh");
 				node.Pose.Position = { static_cast<float>(i) - 0.5f * static_cast<float>(Count), 1.0f, 0.0f };
@@ -82,12 +88,13 @@ namespace
 
 		std::uint32_t Count;
 		std::uint32_t Seed;
+		double LateAt = 0.0;
 		std::vector<std::vector<std::uint8_t>> Meshes;
 	};
 
-	void Record(const std::filesystem::path& path, std::uint32_t count, std::uint32_t seed)
+	void Record(const std::filesystem::path& path, std::uint32_t count, std::uint32_t seed, double lateAt = 0.0)
 	{
-		SpheresSource source(count, seed);
+		SpheresSource source(count, seed, lateAt);
 		Swim::Replay::ReplayRecorder recorder;
 		SWIM_REQUIRE(recorder.Start(path, {}));
 		recorder.AddSource(source);
@@ -107,13 +114,16 @@ namespace
 		std::uint64_t NotReadyAtAdd = 0;
 		std::uint64_t Added = 0;
 		std::size_t LateAfter = 0; // Late entities 30 frames after the cut.
+		std::uint64_t NotReadyAfter = 0; // NotReadyAtAdd 30 frames after the cut (later entities too).
+		bool ReadyBeforeCut = false;	 // GetReadiness of the next player on the frame before the cut.
 		int Prerolls = 0;
 		std::uint32_t OverBudget = 0;
 	};
 
 	// Plays A then B through a sequence, one presenter per player as a client does, with a
 	// shared asynchronous cache; preroll warms B's assets a second ahead of the cut.
-	CutResult PlayCut(Engine::SwimEngine& engine, const std::filesystem::path& folder, bool preroll, double budgetMs)
+	CutResult PlayCut(Engine::SwimEngine& engine, const std::filesystem::path& folder, bool preroll, double budgetMs,
+		const char* second = "b.swrp", double ahead = 0.0)
 	{
 		Engine::Scene& scene = *engine.GetSceneSystem()->GetActiveScene();
 		Engine::ReplayAssetCacheDesc cacheDesc;
@@ -122,7 +132,7 @@ namespace
 		auto cache = std::make_shared<Engine::ReplayAssetCache>(cacheDesc);
 		Swim::Replay::SequencePlayer sequence;
 		sequence.SetRoot(folder);
-		sequence.GetSequence().Items = { { "a", "a.swrp", {}, 0.0, 2.0, {} }, { "b", "b.swrp", {}, 0.0, 2.0, {} } };
+		sequence.GetSequence().Items = { { "a", "a.swrp", {}, 0.0, 2.0, {} }, { "b", second, {}, 0.0, 2.0, {} } };
 		sequence.Changed();
 		CutResult result;
 
@@ -131,7 +141,15 @@ namespace
 			sequence.SetPreroll(1.0,
 				[&](Swim::Replay::ReplayPlayer& next, const Swim::Replay::SequenceItem&)
 				{
-					cache->Warm(next);
+					if (ahead > 0.0)
+					{
+						cache->Warm(next, Engine::ReplayWarmDesc{ .Ahead = ahead });
+					}
+					else
+					{
+						cache->Warm(next);
+					}
+
 					++result.Prerolls;
 				});
 		}
@@ -147,6 +165,11 @@ namespace
 			const auto start = Clock::now();
 			const Swim::Replay::SequenceView& view = sequence.Update(1.0 / 60.0);
 			cache->Update();
+
+			if (view.Next && view.NextIndex == 1 && view.PrimaryIndex == 0)
+			{
+				result.ReadyBeforeCut = cache->GetReadiness(*view.Next).IsReady();
+			}
 			const bool cut = view.Primary && view.Primary != showing;
 
 			if (cut)
@@ -182,6 +205,7 @@ namespace
 			if (cutFrame >= 0 && frame == cutFrame + 30)
 			{
 				result.LateAfter = presenter->GetStats().Late;
+				result.NotReadyAfter = presenter->GetStats().NotReadyAtAdd;
 			}
 
 			SWIM_REQUIRE(engine.Tick());
@@ -203,6 +227,7 @@ namespace
 		std::filesystem::create_directories(folder);
 		Record(folder / "a.swrp", 4, 0);
 		Record(folder / "b.swrp", 12, 1);
+		Record(folder / "c.swrp", 12, 2, 0.3); // Half its spheres appear 0.3 s after the cut.
 
 		Engine::EngineConfig config;
 		config.Graphics = backend;
@@ -230,6 +255,17 @@ namespace
 		SWIM_CHECK_EQUAL(warm.NotReadyAtAdd, 0u);
 		SWIM_CHECK(warm.CutMs < budget);
 		SWIM_CHECK_EQUAL(warm.OverBudget, 0u);
+		SWIM_CHECK(warm.ReadyBeforeCut);
+
+		// Warmed ahead: what appears just after the cut is resident too.
+		const CutResult ahead = PlayCut(*engine, folder, true, budget, "c.swrp", 1.0);
+		SWIM_CHECK_EQUAL(ahead.Added, 6u); // At the cut: the first half.
+		SWIM_CHECK(ahead.ReadyBeforeCut);
+		SWIM_CHECK_EQUAL(ahead.NotReadyAfter, 0u);
+
+		// Warmed at the cut's frame only: the later entities arrive before their assets.
+		const CutResult atCut = PlayCut(*engine, folder, true, budget, "c.swrp", 0.0);
+		SWIM_CHECK(atCut.NotReadyAfter > 0);
 
 		// Not pre-rolled: the cut still does not wait; the entities come in a few frames later.
 		const CutResult cold = PlayCut(*engine, folder, false, budget);
@@ -696,8 +732,20 @@ namespace
 		bool hostOn = false;
 		int hostCalls = 0;
 		std::uint32_t hostWidth = 0;
+		Swim::Replay::CameraPose hostPose; // What HostWorld was last given.
+		// A host-placed camera (off until set): replaces the pose and hides nodes.
+		std::function<void(const Swim::Replay::ReplayPlayer&, Swim::Replay::CameraPose&, std::vector<Swim::Replay::NodeId>&)> hostCamera;
+		offscreenDesc.HostCamera = [&](const Swim::Replay::ReplayPlayer& player, Swim::Replay::CameraPose& pose, std::vector<Swim::Replay::NodeId>& hidden)
+		{
+			if (hostCamera)
+			{
+				hostCamera(player, pose, hidden);
+			}
+		};
 		offscreenDesc.HostWorld = [&](const Engine::ReplayOffscreenHostView& view, std::vector<Engine::SceneViewportItem>& items)
 		{
+			hostPose = view.Camera;
+
 			if (!hostOn)
 			{
 				return true;
@@ -848,6 +896,59 @@ namespace
 		SWIM_CHECK_EQUAL(hostWidth, 160u);
 		SWIM_CHECK(yellow > 500);
 		hostOn = false;
+
+		// A camera the host places itself: the job has none (the recording's own is drawn
+		// otherwise), the host gives the pose once per job and may leave nodes out.
+		const auto placed = [&](bool hideAll)
+		{
+			int calls = 0;
+			hostCamera = [&, hideAll](const Swim::Replay::ReplayPlayer& player, Swim::Replay::CameraPose& given,
+							 std::vector<Swim::Replay::NodeId>& hidden)
+			{
+				++calls;
+				SWIM_CHECK_NEAR(player.GetTime(), 1.0, 1e-6); // Seeked, its project applied.
+				given = pose;
+
+				if (hideAll)
+				{
+					for (const Swim::Replay::NodeState& node : player.GetView().Nodes)
+					{
+						hidden.push_back(node.Id);
+					}
+				}
+			};
+			done = false;
+			Engine::ReplayOffscreenJob placedJob;
+			placedJob.Recording = folder / "poster.swrp";
+			placedJob.Time = 1.0;
+			placedJob.Width = 160;
+			placedJob.Height = 90;
+			placedJob.Done = [&](Swim::Tooling::Image image, std::string why)
+			{
+				poster = std::move(image);
+				error = std::move(why);
+				done = true;
+			};
+			offscreen.Submit(std::move(placedJob));
+
+			for (int i = 0; i < 240 && !done; ++i)
+			{
+				frame();
+				SWIM_REQUIRE(engine->Tick());
+			}
+
+			hostCamera = nullptr;
+			SWIM_REQUIRE(done);
+			SWIM_CHECK_MESSAGE(error.empty(), error.c_str());
+			SWIM_CHECK_EQUAL(calls, 1);
+			SWIM_CHECK(hostPose.Valid && hostPose.Position == pose.Position); // HostWorld sees the host's pose.
+			return CountPoster(poster);
+		};
+		const PosterCounts seen = placed(false);
+		const PosterCounts none = placed(true);
+		std::printf("[poster] host camera: drawn %d, all hidden %d\n", seen.Drawn, none.Drawn);
+		SWIM_CHECK(seen.Drawn > 400 && seen.Red > 50 && seen.Green > 50 && seen.Blue > 50); // The same frame as the given pose.
+		SWIM_CHECK(none.Drawn < 20);
 
 		// EditThumbnails through it: a bin poster lands in the project folder.
 		Swim::Replay::EditProject project;

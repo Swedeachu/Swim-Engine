@@ -347,7 +347,7 @@ namespace Swim::UI
 	void UiDocument::Impl::UpdateTooltips(float seconds)
 	{
 		// The deepest laid-out node under the pointer with a tooltip (the node itself need
-		// not take input: labels and images can have tooltips).
+		// not take input: labels, images and disabled controls, which can say why, have tooltips).
 		UiNodeId target;
 
 		if (HasPointer && !Dirty && !Pressed)
@@ -361,7 +361,7 @@ namespace Swim::UI
 
 				const auto& node = Get(*it);
 
-				if (!node.Active || !node.Bounds.Contains(LastPointer) || !node.Clip.Contains(LastPointer) || !InputAllowed(node.Id))
+				if (!node.Bounds.Contains(LastPointer) || !node.Clip.Contains(LastPointer) || !InputAllowed(node.Id))
 				{
 					continue;
 				}

@@ -19,6 +19,8 @@ namespace Swim::Commands
 namespace Engine
 {
 
+	class AudioEffectChain;
+
 	// A sound file registered with the audio system (loaded lazily on first play).
 	struct SoundHandle
 	{
@@ -110,6 +112,8 @@ namespace Engine
 		// Timeline markers in seconds; OnMarker(voice, index into Markers) as playback passes each.
 		std::vector<float> Markers;
 		std::function<void(VoiceHandle, std::uint32_t)> OnMarker;
+		// An effect chain on this voice (AudioSystem::CreateEffectChain), from the first sample.
+		std::shared_ptr<AudioEffectChain> Effects;
 	};
 
 	enum class SoundPick : std::uint8_t
@@ -252,6 +256,16 @@ namespace Engine
 
 		void SetPosition(VoiceHandle voice, const glm::vec3& position, const glm::vec3& velocity = glm::vec3(0.0f));
 
+		// An effect chain for this output (its sample rate and channels). Set its effects from
+		// the main thread whenever they change; the audio thread runs it.
+		std::shared_ptr<AudioEffectChain> CreateEffectChain() const;
+
+		// Runs a voice's or a bus's (the mix of everything on it) audio through a chain;
+		// null removes it.
+		void SetEffects(VoiceHandle voice, std::shared_ptr<AudioEffectChain> chain);
+
+		void SetBusEffects(BusHandle bus, std::shared_ptr<AudioEffectChain> chain);
+
 		bool IsPlaying(VoiceHandle voice) const;
 
 		// Where a playing voice is in its sound (seconds from the start of the file, as the
@@ -261,7 +275,7 @@ namespace Engine
 		std::optional<double> GetPlaybackSeconds(VoiceHandle voice) const;
 
 		// A bus under parent with its own saved volume variable audio_volume_<name>.
-		BusHandle AddBus(std::string name, BusHandle parent = AudioBus::Master);
+		BusHandle AddBus(std::string name, BusHandle parent = AudioBus::Master, bool saved = true);
 
 		std::optional<BusHandle> FindBus(std::string_view name) const;
 

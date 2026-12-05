@@ -94,6 +94,18 @@ try {
     $LayerDirectory = Get-SwimVulkanTestLayer -Root $Root -SdkPath $VulkanSdkPath -Validation $Validation
     if ($LayerDirectory) { $env:VK_LAYER_PATH = $LayerDirectory }
 
+    # The RHI smokes run under validation. Without the Vulkan SDK's layer (none found and none
+    # registered with the loader) the Debug tests still run, without those smokes.
+    $RunSmokes = $true
+    if (-not $LayerDirectory -and -not $VulkanSdkPath) {
+        $Registered = Get-ItemProperty -Path "HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers" -ErrorAction SilentlyContinue
+        $HasLayer = $Registered -and ($Registered.PSObject.Properties.Name | Where-Object { $_ -like "*VkLayer_khronos_validation*" })
+        if (-not $HasLayer) {
+            Write-Host "[Swim] WARNING: no Vulkan validation layer (install the Vulkan SDK to run the RHI smokes under validation). Running the tests without the RHI smokes." -ForegroundColor Yellow
+            $RunSmokes = $false
+        }
+    }
+
     if (-not $SkipBuild) {
         $BuildScript = if ($Clean) {
             Join-Path $PSScriptRoot "build-windows-clean.ps1"
@@ -151,7 +163,7 @@ try {
 
     # The RHI smoke suites register themselves only when this gate is open, so
     # an unavailable Vulkan device becomes a real failure instead of a silent skip.
-    $env:SWIM_RUN_RHI_SMOKE = "1"
+    $env:SWIM_RUN_RHI_SMOKE = if ($RunSmokes) { "1" } else { "0" }
     $env:SWIM_RHI_VALIDATION = $Validation
 
     Write-Host "[Swim] SWIM_RUN_RHI_SMOKE=1, SWIM_RHI_VALIDATION=$Validation"

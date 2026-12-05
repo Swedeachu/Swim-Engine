@@ -95,6 +95,10 @@ namespace Swim::Replay
 	// The events a named preset places (impact_small, impact_big, kill); empty when unknown.
 	std::vector<FxEvent> FxPreset(std::string_view name);
 
+	// The strength FX placed on every beat or hit get by default (fx.on_hits intensity): a preset's
+	// full strength suits one hit, not a run of them.
+	inline constexpr double DefaultBeatFxIntensity = 0.3;
+
 	const std::vector<std::string>& FxPresetNames();
 
 	struct FxShockwave

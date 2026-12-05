@@ -286,6 +286,15 @@ namespace Engine
 		// The frame's reverse-Z depth (D32Float; 0 = sky), jittered like the scene.
 		Swim::Render::GraphTexture Depth() const { return depth; }
 
+		// The render mask (Features/RenderMask.h) at the BeforePostProcess and AfterPostProcess
+		// stages when a feature of the stage returns UsesRenderMask(): R32Uint, viewport-sized,
+		// each texel the RenderMaskLayer index of what the pixel shows (0 world, 1 viewmodel,
+		// 2 entity, 3 player, 4 projectile, 5 emissive, 6 terrain, 7 custom, 8 sky); test a
+		// layer set with (set >> layer) & 1. Jittered like Depth(). Empty otherwise.
+		std::optional<Swim::Render::GraphTexture> Mask() const { return mask; }
+
+		void SetMask(std::optional<Swim::Render::GraphTexture> texture) { mask = texture; }
+
 		// A transient texture (Sampled | Storage); size 0 = the viewport's.
 		Swim::Render::GraphTexture CreateTexture(
 			Swim::Rhi::Format format, std::uint32_t width = 0, std::uint32_t height = 0, std::string_view name = "Feature texture");
@@ -318,6 +327,7 @@ namespace Engine
 		const RenderSettings& settings;
 		Swim::Render::GraphTexture color;
 		Swim::Render::GraphTexture depth;
+		std::optional<Swim::Render::GraphTexture> mask;
 		Services services;
 
 	};
@@ -486,6 +496,10 @@ namespace Engine
 		// A camera look effect (depth of field, lens, film): skipped while
 		// RenderSettings::CinematicEffects is off (competitive presets).
 		virtual bool IsCinematic() const { return false; }
+
+		// Reads RenderFeatureContext::Mask() (built for the stage when any of its features asks;
+		// the BeforeTemporal stage never has one).
+		virtual bool UsesRenderMask() const { return false; }
 
 		virtual void Record(RenderFeatureContext& context) { (void)context; }
 

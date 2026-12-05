@@ -197,6 +197,16 @@ namespace Swim::Replay::Internal
 			j["letterbox_aspect"] = e.LetterboxAspect;
 			j["chromatic"] = e.ChromaticAberration;
 
+			if (e.Glow > 0.0f)
+			{
+				j["glow"] = e.Glow;
+			}
+
+			if (e.Flare > 0.0f)
+			{
+				j["flare"] = e.Flare;
+			}
+
 			if (!e.Grade.IsNeutral())
 			{
 				j["grade"] = GradeJson(e.Grade);

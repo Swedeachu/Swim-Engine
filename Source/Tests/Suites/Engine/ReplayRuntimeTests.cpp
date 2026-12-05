@@ -1,6 +1,7 @@
 #include "Engine/Systems/Renderer/Runtime/RenderSettings.h"
 #include "Engine/Systems/Replay/Runtime/SceneReplayPresenter.h"
 #include "Engine/Systems/Replay/Runtime/SceneReplaySource.h"
+#include "Engine/Systems/Replay/Runtime/SequenceEffects.h"
 #include "Engine/Systems/Tooling/Json.h"
 #include "Engine/Systems/Tooling/Runtime/ToolTransports.h"
 #include "Tests/Framework/Test.h"
@@ -233,4 +234,38 @@ SWIM_TEST("Replay.Presenter", "EnvironmentKeysDrivePostProcessingAndRestoreIt")
 
 	presenter.Clear();
 	SWIM_CHECK(settings.Post.Grading.Saturation == 0.8f);
+}
+
+SWIM_TEST("Replay.Presenter", "SequenceEffectsLayerLeavesNothingBehindOutOfRangeAndOnClose")
+{
+	Engine::RenderSettings settings;
+	settings.Blur.Strength = 0.1f; // The host's own.
+	const auto hostFog = settings.ScreenSpace.Fog;
+	Engine::SequenceEffectsLayer layer;
+
+	Swim::Replay::EffectState blurred;
+	blurred.Blur = 0.8f;
+	blurred.Vignette = 0.5f;
+	Swim::Replay::FxState sparks;
+	Swim::Replay::FxSparks burst;
+	burst.Screen = decltype(burst.Screen)::value_type{ 0.5f, 0.5f };
+	burst.Count = 14;
+	burst.Lifetime = 1.0f;
+	sparks.Sparks.push_back(burst);
+
+	layer.Apply(blurred, sparks, settings);
+	SWIM_CHECK(layer.IsApplied() && settings.Blur.Strength == 0.8f && settings.Fx.Sparks.size() == 1);
+
+	// The effect out of range (or seeked away from): the next frame has none of it.
+	layer.Apply({}, {}, settings);
+	SWIM_CHECK(settings.Blur.Strength == 0.1f && settings.Fx.Sparks.empty() && settings.Effects.Vignette == 0.0f);
+
+	// Back into range, then the editor closes: the host's settings come back.
+	layer.Apply(blurred, sparks, settings);
+	layer.Clear(settings);
+	SWIM_CHECK(!layer.IsApplied() && settings.Blur.Strength == 0.1f && settings.Fx.Sparks.empty());
+	SWIM_CHECK(settings.Effects.Vignette == 0.0f && !settings.ParticleDeltaTime);
+	SWIM_CHECK(settings.ScreenSpace.Fog.Enabled == hostFog.Enabled && settings.ScreenSpace.Fog.Density == hostFog.Density);
+	layer.Clear(settings); // Twice is harmless.
+	SWIM_CHECK(settings.Blur.Strength == 0.1f);
 }

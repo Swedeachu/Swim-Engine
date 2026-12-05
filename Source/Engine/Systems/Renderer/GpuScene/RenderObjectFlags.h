@@ -26,6 +26,9 @@ namespace Swim::Render
 		ViewGroup2 = 1u << 10,
 		ViewGroup3 = 1u << 11,
 		ViewGroupMask = 0xfu << 8,
+		// The render mask layer post effects select by (Features/RenderMask.h): 0 untagged,
+		// else a RenderMaskLayer from Viewmodel to Custom. Set with RenderMaskFlags.
+		MaskLayerMask = 0x7u << 12,
 
 		// GpuScene-owned: the row holds a live object.
 		Live = 1u << 30,

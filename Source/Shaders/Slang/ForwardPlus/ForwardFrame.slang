@@ -246,6 +246,16 @@ ForwardClip ForwardProjectWorld(float3 world, float3 previousWorld)
 // An object id for geometry that is no scene object (the target then holds 0).
 static const uint ForwardNoObject = 0xFFFFFFFFu;
 
+// The object id that puts feature geometry on a render mask layer (Features/RenderMask.h:
+// 1 viewmodel, 2 entity, 3 player, 4 projectile, 5 emissive, 6 terrain, 7 custom), for
+// geometry no scene object can tag (first-person hands drawn by a feature).
+static const uint ForwardMaskObjectBase = 0xFFFFF0u;
+
+uint ForwardMaskObject(uint layer)
+{
+	return ForwardMaskObjectBase + (layer & 7u);
+}
+
 // The seven targets of the opaque pass (ForwardPlusTargets).
 struct ForwardOpaqueTargets
 {

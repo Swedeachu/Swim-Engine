@@ -4,6 +4,8 @@
 #include "Engine/Platform/InputTypes.h"
 #include "Engine/Platform/WindowEvents.h"
 #include <array>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -17,6 +19,14 @@ namespace Swim::Input
 		Platform::KeyCode Key = Platform::KeyCode::Unknown;
 		std::string Text;
 		bool Repeat = false;
+	};
+
+	// A file dropped on the window from the operating system (Explorer, Finder, a file manager).
+	struct FileDrop
+	{
+		std::filesystem::path Path;
+		Platform::Float2 Position{}; // Where it landed, in window coordinates (as the mouse position).
+		Platform::WindowId Window = 0;
 	};
 
 	class InputSystem
@@ -68,9 +78,22 @@ namespace Swim::Input
 		// The pointer shape the application wants over the window; the engine applies it once
 		// per frame after the update (Window::SetCursorShape skips repeats). Set it every frame
 		// while hovering something with a shape, Arrow otherwise.
-		void SetCursorShape(Platform::CursorShape shape) { cursorShape = shape; }
+		// The request stays until changed: a shape set on hover or drag start must be set back
+		// (Arrow) when it ends. Setting a shape drops any image request.
+		void SetCursorShape(Platform::CursorShape shape)
+		{
+			cursorShape = shape;
+			cursorImage.reset();
+		}
 
 		Platform::CursorShape GetCursorShape() const { return cursorShape; }
+
+		// A custom pointer image instead of the shape (tool cursors), applied the same way;
+		// the window caches one OS cursor per distinct image. Null returns to the shape. Keep
+		// the image alive and pass the same one each frame.
+		void SetCursorImage(std::shared_ptr<const Platform::CursorImage> image) { cursorImage = std::move(image); }
+
+		const std::shared_ptr<const Platform::CursorImage>& GetCursorImage() const { return cursorImage; }
 
 		Platform::Extent2D GetWindowSize() const { return windowSize; }
 
@@ -93,6 +116,16 @@ namespace Swim::Input
 		int GetTextCompositionStart() const { return textCompositionStart; }
 
 		int GetTextCompositionLength() const { return textCompositionLength; }
+
+		// The files dropped on the window this frame, in drop order (several files dropped
+		// together share one position).
+		const std::vector<FileDrop>& GetFileDrops() const { return fileDrops; }
+
+		// True while a drag from another application is over the window; GetDropHoverPosition()
+		// is then where the pointer is (for a drop highlight).
+		bool IsDropHovering() const { return dropHovering; }
+
+		Platform::Float2 GetDropHoverPosition() const { return dropHoverPosition; }
 
 		bool IsGamepadConnected(Platform::InputDeviceId device) const;
 
@@ -118,6 +151,7 @@ namespace Swim::Input
 
 	private:
 	  Platform::CursorShape cursorShape = Platform::CursorShape::Arrow;
+	  std::shared_ptr<const Platform::CursorImage> cursorImage;
 
 	  void ProcessKeyEvent(const Platform::InputEvent& event);
 
@@ -175,7 +209,10 @@ namespace Swim::Input
 		int textCompositionLength = 0;
 		int deferredTextCompositionStart = 0;
 		int deferredTextCompositionLength = 0;
-
+		std::vector<FileDrop> fileDrops;
+		std::vector<FileDrop> deferredFileDrops;
+		bool dropHovering = false;
+		Platform::Float2 dropHoverPosition{};
 	};
 
 }

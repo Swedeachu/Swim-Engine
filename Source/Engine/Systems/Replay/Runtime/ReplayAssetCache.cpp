@@ -6,17 +6,22 @@
 #include "Engine/Logging/Log.h"
 #include "Engine/Systems/Tooling/Json.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 namespace Engine
 {
@@ -76,13 +81,42 @@ namespace Engine
 			std::atomic<int> Status = Queued;
 			AssetKind Kind = AssetKind::Other;
 			std::vector<std::uint8_t> Bytes;
+			// A store file to read first (on the decode thread: opening and reading a file can
+			// take milliseconds, which the frame never waits for).
+			std::filesystem::path File;
+			std::uint64_t Offset = 0; // With File: the byte range (Size 0: the whole file).
+			std::uint64_t Size = 0;
 			bool Ok = false;
 			ProceduralMeshes::MeshData Mesh;
 			ReplayAssets::TextureData Texture;
+			Swim::Render::ParticleEmitterDesc Emitter;
 
 			void Run()
 			{
-				Ok = Kind == AssetKind::Mesh ? ReplayAssets::DecodeMesh(Bytes, Mesh) : ReplayAssets::DecodeTexture(Bytes, Texture);
+				if (!File.empty())
+				{
+					std::ifstream in(File, std::ios::binary);
+
+					if (Size > 0)
+					{
+						Bytes.resize(static_cast<std::size_t>(Size));
+						in.seekg(static_cast<std::streamoff>(Offset));
+						in.read(reinterpret_cast<char*>(Bytes.data()), static_cast<std::streamsize>(Size));
+
+						if (!in)
+						{
+							Bytes.clear();
+						}
+					}
+					else
+					{
+						Bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+					}
+				}
+
+				Ok = Kind == AssetKind::Mesh	? ReplayAssets::DecodeMesh(Bytes, Mesh)
+					: Kind == AssetKind::Effect ? ReplayAssets::DecodeEmitter(Bytes, Emitter)
+												: ReplayAssets::DecodeTexture(Bytes, Texture);
 				Bytes.clear();
 				Bytes.shrink_to_fit();
 			}
@@ -145,6 +179,14 @@ namespace Engine
 		};
 
 		std::map<std::pair<const ReplayPlayer*, AssetId>, SignatureMemo> Signatures;
+
+		// The material bytes MaterialSignature just read, for BeginMaterial in the same lookup.
+		struct
+		{
+			const ReplayPlayer* Player = nullptr;
+			AssetId Id{};
+			std::vector<std::uint8_t> Bytes;
+		} LastMaterial;
 		std::vector<std::string> Pending; // Keys not ready yet, oldest first.
 		std::uint64_t Updates = 0;
 		std::uint64_t Generation = 0;
@@ -154,7 +196,7 @@ namespace Engine
 		std::condition_variable Wake;
 		std::condition_variable Finished;
 		std::deque<std::shared_ptr<DecodeJob>> Queue;
-		std::thread Worker;
+		std::vector<std::thread> Workers; // Started with the first job.
 		bool Stopping = false;
 
 		~State()
@@ -167,9 +209,12 @@ namespace Engine
 
 			Wake.notify_all();
 
-			if (Worker.joinable())
+			for (std::thread& worker : Workers)
 			{
-				Worker.join();
+				if (worker.joinable())
+				{
+					worker.join();
+				}
 			}
 		}
 
@@ -180,13 +225,20 @@ namespace Engine
 				std::lock_guard lock(Mutex);
 				urgent ? Queue.push_front(job) : Queue.push_back(job);
 
-				if (!Worker.joinable())
+				if (Workers.empty())
 				{
-					Worker = std::thread(
-						[this]
-						{
-							WorkerLoop();
-						});
+					// Decoding is independent per asset: a few workers, leaving cores for the frame.
+					const unsigned cores = std::max(std::thread::hardware_concurrency(), 2u);
+					const unsigned count = std::clamp(cores / 2, 1u, 4u);
+
+					for (unsigned i = 0; i < count; ++i)
+					{
+						Workers.emplace_back(
+							[this]
+							{
+								WorkerLoop();
+							});
+					}
 				}
 			}
 
@@ -326,6 +378,35 @@ namespace Engine
 
 		// Meshes ------------------------------------------------------------------------------
 
+		// Asynchronous caches read the bytes on the decode threads, each with a stream of its own
+		// (the store's file, or the asset's range in the recording file).
+		void LoadJobBytes(DecodeJob& job, ReplayPlayer& player, AssetId id)
+		{
+			if (Desc.Async)
+			{
+				if (auto at = player.FindAssetData(id))
+				{
+					job.File = std::move(at->File);
+					job.Offset = at->Offset;
+					job.Size = at->Size;
+					return;
+				}
+			}
+
+			job.Bytes = player.LoadAssetData(id);
+		}
+
+		// A material's bytes, read once for both its signature and its creation.
+		std::vector<std::uint8_t> MaterialBytes(ReplayPlayer& player, AssetId id)
+		{
+			if (LastMaterial.Player == &player && LastMaterial.Id == id)
+			{
+				return std::exchange(LastMaterial.Bytes, {});
+			}
+
+			return player.LoadAssetData(id);
+		}
+
 		void BeginMesh(Entry& e, ReplayPlayer& player, AssetId id)
 		{
 			if (Desc.ResolveMesh && !BytesFirst(e))
@@ -343,7 +424,7 @@ namespace Engine
 				{
 					auto job = std::make_shared<DecodeJob>();
 					job->Kind = AssetKind::Mesh;
-					job->Bytes = player.LoadAssetData(id);
+					LoadJobBytes(*job, player, id);
 					e.Job = job;
 					return;
 				}
@@ -402,7 +483,7 @@ namespace Engine
 				{
 					auto job = std::make_shared<DecodeJob>();
 					job->Kind = AssetKind::Texture;
-					job->Bytes = player.LoadAssetData(id);
+					LoadJobBytes(*job, player, id);
 					e.Job = job;
 					return;
 				}
@@ -550,7 +631,7 @@ namespace Engine
 				}
 				else
 				{
-					const auto bytes = player.LoadAssetData(id);
+					const auto bytes = MaterialBytes(player, id);
 					const auto parsed = Json::TryParse(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 
 					if (parsed && parsed->IsObject())
@@ -651,7 +732,8 @@ namespace Engine
 
 			memo = {};
 			memo.RecordHash = record.Hash;
-			const auto bytes = player.LoadAssetData(id);
+			LastMaterial = { &player, id, player.LoadAssetData(id) };
+			const auto& bytes = LastMaterial.Bytes;
 			const auto parsed = Json::TryParse(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 
 			if (parsed && parsed->IsObject())
@@ -770,6 +852,17 @@ namespace Engine
 			MarkReady(e);
 		}
 
+		void FinishEmitter(Entry& e)
+		{
+			if (e.Job && e.Job->Ok)
+			{
+				e.Emitter = e.Job->Emitter;
+			}
+
+			e.Job.reset();
+			MarkReady(e);
+		}
+
 		// Shared lookup flow --------------------------------------------------------------------
 
 		// Completes a pending entry if it can be (decoded, or its textures ready); wait forces it.
@@ -795,6 +888,19 @@ namespace Engine
 				}
 
 				e.Record.Kind == AssetKind::Mesh ? FinishMesh(e) : FinishTexture(e);
+				return true;
+			case AssetKind::Effect:
+				if (e.Job && e.Job->Status != DecodeJob::Done)
+				{
+					if (!wait)
+					{
+						return false;
+					}
+
+					Wait(*e.Job);
+				}
+
+				FinishEmitter(e);
 				return true;
 			case AssetKind::Material:
 				if (!DepsReady(e))
@@ -887,6 +993,8 @@ namespace Engine
 				}
 			}
 
+			LastMaterial = {};
+
 			if (!e.Ready && wait)
 			{
 				++Stats.Waited;
@@ -975,21 +1083,44 @@ namespace Engine
 		}
 
 		bool added = false;
-		State::Entry& e = state->Touch(CacheKey(*record), *record, holder, added);
+		const std::string key = CacheKey(*record);
+		State::Entry& e = state->Touch(key, *record, holder, added);
 
 		if (added)
 		{
-			Swim::Render::ParticleEmitterDesc desc;
-
-			if (record->HasData && ReplayAssets::DecodeEmitter(player.LoadAssetData(id), desc))
+			if (!record->HasData)
 			{
-				e.Emitter = desc;
+				e.Ready = true;
 			}
+			else if (state->Desc.Async)
+			{
+				// Read and decoded on the decode thread; null until then (IsReady says when).
+				auto job = std::make_shared<DecodeJob>();
+				job->Kind = AssetKind::Effect;
+				state->LoadJobBytes(*job, player, id);
+				e.Job = job;
+				state->Enqueue(job, holder != 0);
+				state->Pending.push_back(key);
+				++state->Stats.Requested;
+			}
+			else
+			{
+				Swim::Render::ParticleEmitterDesc desc;
 
-			e.Ready = true;
+				if (ReplayAssets::DecodeEmitter(player.LoadAssetData(id), desc))
+				{
+					e.Emitter = desc;
+				}
+
+				e.Ready = true;
+			}
+		}
+		else if (!e.Ready)
+		{
+			state->TryFinish(e, false);
 		}
 
-		return e.Emitter ? &*e.Emitter : nullptr;
+		return e.Ready && e.Emitter ? &*e.Emitter : nullptr;
 	}
 
 	bool ReplayAssetCache::IsReady(ReplayPlayer& player, AssetId id) const
@@ -1044,6 +1175,113 @@ namespace Engine
 	{
 		const std::vector<NodeState> nodes = player.GetView().Nodes;
 		return Warm(player, nodes);
+	}
+
+	std::size_t ReplayAssetCache::Warm(ReplayPlayer& player, const ReplayWarmDesc& desc)
+	{
+		std::vector<NodeState> nodes = player.GetView().Nodes;
+		std::optional<Swim::Replay::Vec3> camera = desc.Camera;
+
+		if (!camera && player.GetView().Camera.Valid)
+		{
+			camera = player.GetView().Camera.Position;
+		}
+
+		const auto byDistance = [&](std::vector<NodeState>& list)
+		{
+			if (!camera)
+			{
+				return;
+			}
+
+			const auto distance = [&](const NodeState& n)
+			{
+				const float dx = n.Pose.Position[0] - (*camera)[0];
+				const float dy = n.Pose.Position[1] - (*camera)[1];
+				const float dz = n.Pose.Position[2] - (*camera)[2];
+				return dx * dx + dy * dy + dz * dz;
+			};
+			std::stable_sort(list.begin(), list.end(),
+				[&](const NodeState& a, const NodeState& b)
+				{
+					return distance(a) < distance(b);
+				});
+		};
+
+		byDistance(nodes);
+		std::size_t queued = Warm(player, nodes);
+
+		if (desc.Ahead > 0.0 && desc.Step > 0.0)
+		{
+			// Later samples add only nodes not seen yet (new entities, swapped assets).
+			std::set<std::pair<NodeId, std::vector<AssetId>>> seen;
+
+			for (const NodeState& n : nodes)
+			{
+				seen.emplace(n.Id, n.Assets);
+			}
+
+			const double from = player.GetTime();
+			const int steps = static_cast<int>(std::ceil(std::min(desc.Ahead, 30.0) / desc.Step));
+
+			for (int k = 1; k <= steps; ++k)
+			{
+				const double at = std::min(from + k * desc.Step, from + desc.Ahead);
+				std::vector<NodeState> later;
+
+				for (NodeState& n : player.Peek(at).Nodes)
+				{
+					if (seen.emplace(n.Id, n.Assets).second)
+					{
+						later.push_back(std::move(n));
+					}
+				}
+
+				byDistance(later);
+				queued += Warm(player, later);
+			}
+		}
+
+		return queued;
+	}
+
+	ReplayReadiness ReplayAssetCache::GetReadiness(ReplayPlayer& player, std::span<const NodeState> nodes) const
+	{
+		ReplayReadiness out;
+		std::set<AssetId> counted;
+
+		for (const NodeState& node : nodes)
+		{
+			for (const AssetId id : node.Assets)
+			{
+				const AssetRecord* record = player.GetAsset(id);
+
+				if (!record || !counted.insert(id).second)
+				{
+					continue;
+				}
+
+				switch (record->Kind)
+				{
+				case AssetKind::Mesh:
+				case AssetKind::Texture:
+				case AssetKind::Material:
+				case AssetKind::Effect:
+					++out.Assets;
+					out.Ready += IsReady(player, id) ? 1 : 0;
+					break;
+				default:
+					break;
+				}
+			}
+		}
+
+		return out;
+	}
+
+	ReplayReadiness ReplayAssetCache::GetReadiness(ReplayPlayer& player) const
+	{
+		return GetReadiness(player, player.GetView().Nodes);
 	}
 
 	void ReplayAssetCache::Update()

@@ -179,6 +179,13 @@ namespace Swim::UI
 		UiColor CaretColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 		// Paint-only: multiplies the paint of this node and its descendants (0 .. 1).
 		float Opacity = 1.0f;
+		// Paint-only transform of this node and its descendants, applied after layout: scaled by
+		// Scale about TransformOrigin (a fraction of the node's own size), then moved by
+		// Translate (logical units). Layout, GetBounds and hit testing keep the untransformed
+		// boxes, and ancestors' clips stay where they are. Meant for motion (UiDocument::Tween).
+		UiPoint Translate;
+		float Scale = 1.0f; // 0 .. 1000.
+		UiPoint TransformOrigin{ 0.5f, 0.5f };
 		// Paint-only: state changes (hover, press, focus, ...) ease the resolved paint
 		// (colors, border, radius, opacity) over this many seconds through Update(); 0 snaps.
 		float TransitionSeconds = 0.0f;
@@ -752,6 +759,63 @@ namespace Swim::UI
 		std::function<void(std::string_view)> Write;
 	};
 
+	// Easing curves for tweens: t (0 .. 1, clamped) to progress. Back and Elastic overshoot
+	// past 1 (and Back's In side dips below 0); Smooth is smoothstep.
+	enum class UiEase : std::uint8_t
+	{
+		Linear,
+		InQuad,
+		OutQuad,
+		InOutQuad,
+		InCubic,
+		OutCubic,
+		InOutCubic,
+		InQuart,
+		OutQuart,
+		InOutQuart,
+		InSine,
+		OutSine,
+		InOutSine,
+		InExpo,
+		OutExpo,
+		InOutExpo,
+		InBack,
+		OutBack,
+		InOutBack,
+		OutElastic,
+		OutBounce,
+		Smooth,
+	};
+
+	float UiEaseValue(UiEase ease, float t);
+
+	// Style properties a tween animates; unset ones are left alone. Width and Height are
+	// logical units (the style's length becomes UiLength::Pixels); Offset is UiStyle::Offset
+	// (absolute nodes); Translate, Scale and Opacity are the paint-only style fields.
+	struct UiTweenValues
+	{
+		std::optional<float> Width;
+		std::optional<float> Height;
+		std::optional<UiPoint> Offset;
+		std::optional<UiPoint> Translate;
+		std::optional<float> Scale;
+		std::optional<float> Opacity;
+	};
+
+	struct UiTweenDesc
+	{
+		float Seconds = 0.25f; // 0 .. 60; 0 jumps at the end of Delay.
+		float Delay = 0.0f;	   // 0 .. 60.
+		UiEase Ease = UiEase::OutCubic;
+		// TweenChildren: child i starts Stagger x i seconds after Delay (counted from the last
+		// child with ReverseStagger).
+		float Stagger = 0.0f;
+		bool ReverseStagger = false;
+		// Runs once from Update when every property of the call reached its target. A
+		// property taken over by a later tween, or stopped short, cancels it.
+		std::function<void()> OnComplete;
+	};
+
 	class UiControlBehavior;
 	class UiControlContext;
 
@@ -812,7 +876,9 @@ namespace Swim::UI
 
 		float GetDpiScale() const; // Of the last Layout (device pixels per logical unit).
 
-		UiRect GetBounds(UiNodeId node) const; // Requires Layout after mutations.
+		// Lays out again with the last canvas when the document changed since (empty before
+		// the first Layout).
+		UiRect GetBounds(UiNodeId node) const;
 
 		bool IsLayoutCurrent() const; // False after a mutation until the next Layout.
 
@@ -822,20 +888,20 @@ namespace Swim::UI
 		std::uint32_t GetMeasuredNodeCount() const;
 
 		// Rebuilds only the paint of nodes whose content, placement or atlas changed.
-		const std::vector<UiPaintQuad>& Paint(Text::GlyphAtlas& atlas); // Requires current Layout.
+		const std::vector<UiPaintQuad>& Paint(Text::GlyphAtlas& atlas); // Lays out again first when needed.
 
 		// Nodes whose paint was rebuilt by the last Paint.
 		std::uint32_t GetRepaintedNodeCount() const;
 
 		// Generates the atlas entries of every glyph the laid-out document shows, with
 		// distance fields built through parallelFor (for example JobSystem::ParallelFor),
-		// so a following Paint only looks glyphs up. Requires current Layout. Returns the
+		// so a following Paint only looks glyphs up. Lays out again first when needed. Returns the
 		// number of glyphs added.
 		std::size_t PrewarmGlyphs(Text::GlyphAtlas& atlas, const Text::GlyphAtlas::ParallelFor& parallelFor = {});
 
 		// Input uses framebuffer pixels. Events and callbacks are deferred until input
-		// routing ends; callbacks may mutate the document safely. HitTest requires a
-		// current Layout; the pointer methods lay out again with the last canvas when needed.
+		// routing ends; callbacks may mutate the document safely. HitTest, the pointer methods
+		// and the other queries lay out again with the last canvas when needed.
 		UiNodeId HitTest(UiPoint framebufferPoint) const;
 
 		void PointerMove(UiPoint framebufferPoint);
@@ -1082,12 +1148,30 @@ namespace Swim::UI
 
 		UiThemeClass GetThemeClass(UiNodeId node) const;
 
-		// Advances paint transitions, toggle knobs and overlay scroll bar fades by seconds
+		// Advances tweens, paint transitions, toggle knobs and overlay scroll bar fades by seconds
 		// and resolves visual states. True while anything is still animating. Knob motion
 		// needs a Layout afterwards (IsLayoutCurrent turns false).
 		bool Update(float seconds);
 
 		bool IsAnimating() const;
+
+		// --- Tweens: style properties animated over time by Update. ---
+		// Eases the node's properties from their current values (or `from`, applied at once,
+		// before Delay) to `to`. A property already tweening on the node is taken over from
+		// where it is, so reversing mid-way stays smooth. Layout properties lay the document out
+		// again every frame they move; paint properties only repaint. Throws
+		// std::invalid_argument for non-finite or out-of-range values or timings.
+		void Tween(UiNodeId node, const UiTweenValues& to, const UiTweenDesc& desc = {}, const UiTweenValues& from = {});
+
+		// The same tween on every direct child, staggered (UiTweenDesc::Stagger); OnComplete
+		// runs once after the last child.
+		void TweenChildren(UiNodeId parent, const UiTweenValues& to, const UiTweenDesc& desc = {}, const UiTweenValues& from = {});
+
+		// Ends the node's tweens, at their targets (finish; their OnComplete still runs) or
+		// where they are.
+		void StopTweens(UiNodeId node, bool finish = false);
+
+		bool IsTweening(UiNodeId node) const;
 
 		// Changes whenever Paint's output changed (render surfaces redraw only then).
 		std::uint64_t GetPaintRevision() const;

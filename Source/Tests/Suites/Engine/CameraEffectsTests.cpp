@@ -1,5 +1,6 @@
 #include "Engine/Systems/Renderer/Features/CameraEffects.h"
 #include "Engine/Systems/Renderer/Features/GravitationalLensing.h"
+#include "Engine/Systems/Renderer/Features/ScreenTransition.h"
 #include "Engine/Systems/Renderer/Runtime/RenderSettings.h"
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
 #include "Tests/Fixtures/GpuSceneFixture.h"
@@ -10,6 +11,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -44,6 +46,14 @@ namespace
 			Add("CameraLens",
 				{ { "Color", sampled }, { "Glow", sampled }, { "LinearClamp", sampler }, { "Output", storage, f16 } });
 			Add("FilmSensor", { { "Color", sampled }, { "Output", storage, S::Format::RGBA8Unorm } });
+			Add("TransitionCapture", { { "Color", sampled }, { "Output", storage, S::Format::RGBA8Unorm } });
+
+			for (const char* transition : { "TransitionCrossDissolve", "TransitionWhipPan" })
+			{
+				Add(transition,
+					{ { "Constants", S::DescriptorType::ReadOnlyStorageBuffer }, { "FromFrame", sampled }, { "ToFrame", sampled },
+						{ "LinearClamp", sampler }, { "Output", storage, S::Format::RGBA8Unorm } });
+			}
 			S::SamplerDesc samplerDesc;
 			linear = fixture.device.CreateSampler(samplerDesc);
 			view.Width = 64;
@@ -76,7 +86,8 @@ namespace
 
 		// Records `feature` at its stage over a scene colour of `format`; returns the
 		// dispatched programs (in order) and their group counts.
-		std::vector<std::pair<std::string, std::uint32_t>> Run(Engine::RenderFeature& feature, S::Format format, bool& replaced)
+		std::vector<std::pair<std::string, std::uint32_t>> Run(
+			Engine::RenderFeature& feature, S::Format format, bool& replaced, bool persistent = false)
 		{
 			R::RenderGraph graph;
 			S::TextureDesc desc;
@@ -98,6 +109,7 @@ namespace
 				{
 				});
 			Engine::RenderFeatureContext::Services services;
+			services.Device = persistent ? &fixture.device : nullptr;
 			std::vector<std::string> loaded;
 			services.LoadCompute = [&](std::string_view name) -> const Engine::RuntimeComputeProgram&
 			{
@@ -414,4 +426,59 @@ SWIM_TEST("Engine.GravitationalLensing", "LensesAreOwnedAndRecordOnePass")
 	SWIM_CHECK(replaced);
 	// Before the camera's depth of field and lens.
 	SWIM_CHECK(lensing.GetOrder() < Engine::DepthOfField().GetOrder());
+}
+
+SWIM_TEST("Engine.ScreenTransition", "PlacesPicturesHoldsFramesAndRunsTheTransitionProgram")
+{
+	// Placement: identity maps screen uv to itself; a half-size picture moved right by a
+	// quarter frame shows its centre at screen (0.75, 0.5).
+	using Place = Engine::ScreenTransition::Placement;
+	const auto map = [](const Place& p, float u, float v)
+	{
+		const auto m = Engine::ScreenTransition::PlacementConstants(p, 64.0f, 32.0f);
+		return std::pair{ m[0] * u + m[1] * v + m[4], m[2] * u + m[3] * v + m[5] };
+	};
+	auto [u, v] = map(Place{}, 0.3f, 0.7f);
+	SWIM_CHECK_NEAR(u, 0.3f, 1e-6f);
+	SWIM_CHECK_NEAR(v, 0.7f, 1e-6f);
+	Place half;
+	half.Scale = 0.5f;
+	half.X = 0.25f;
+	std::tie(u, v) = map(half, 0.75f, 0.5f);
+	SWIM_CHECK_NEAR(u, 0.5f, 1e-5f);
+	SWIM_CHECK_NEAR(v, 0.5f, 1e-5f);
+	std::tie(u, v) = map(half, 1.0f, 0.5f); // The picture's right edge.
+	SWIM_CHECK_NEAR(u, 1.0f, 1e-5f);
+	// A quarter turn clockwise about the centre: the screen point right of centre shows the
+	// picture's point above it (aspect-corrected: 8 px right is 8 px up).
+	Place turned;
+	turned.Rotation = 90.0f;
+	std::tie(u, v) = map(turned, 0.5f + 8.0f / 64.0f, 0.5f);
+	SWIM_CHECK_NEAR(u, 0.5f, 1e-5f);
+	SWIM_CHECK_NEAR(v, 0.5f - 8.0f / 32.0f, 1e-5f);
+
+	CameraWorld world;
+	bool replaced = false;
+	Engine::ScreenTransition transition;
+	SWIM_CHECK(transition.GetStage() == Engine::RenderFeatureStage::AfterPostProcess && !transition.Active());
+	SWIM_CHECK(world.Run(transition, S::Format::RGBA8Unorm, replaced).empty() && !replaced);
+
+	// A capture alone copies the live frame into the slot and leaves the frame.
+	transition.Settings.Capture = 0;
+	auto passes = world.Run(transition, S::Format::RGBA8Unorm, replaced, true);
+	SWIM_REQUIRE_EQUAL(passes.size(), std::size_t(1));
+	SWIM_CHECK(passes[0].first == "TransitionCapture" && !replaced && transition.IsHeld(0) && !transition.IsHeld(1));
+
+	// Placement only runs one pass; a transition reads the held picture and the live one.
+	transition.Settings.Capture = -1;
+	transition.Settings.From.Place = half;
+	passes = world.Run(transition, S::Format::RGBA8Unorm, replaced, true);
+	SWIM_REQUIRE_EQUAL(passes.size(), std::size_t(1));
+	SWIM_CHECK(passes[0].first == "TransitionCrossDissolve" && passes[0].second == 8u && replaced);
+	transition.Settings.Program = "TransitionWhipPan";
+	transition.Settings.Progress = 0.5f;
+	transition.Settings.From.From = Engine::ScreenTransition::Source::Held0;
+	passes = world.Run(transition, S::Format::RGBA8Unorm, replaced, true);
+	SWIM_REQUIRE_EQUAL(passes.size(), std::size_t(1));
+	SWIM_CHECK(passes[0].first == "TransitionWhipPan" && replaced);
 }

@@ -49,8 +49,20 @@ namespace Engine
 		// returns true; false waits (within TimeoutUpdates) while the host prepares meshes. Items
 		// it adds are drawn with the presenter's (the draw waits for their residency too).
 		std::function<bool(const ReplayOffscreenHostView& view, std::vector<SceneViewportItem>& items)> HostWorld;
+		// Optional: cameras the host places itself (rigs the project cannot pose, such as one
+		// riding a node). Called once per job after the player is seeked and its project applied,
+		// before HostWorld and the draw, with the pose the frame would be drawn from (the job's
+		// camera, else the player's; its Camera names the rig). It may replace the pose (the frame
+		// is drawn from it and HostWorld gets it) and list nodes the frame leaves out, with their
+		// descendants (a camera inside one).
+		std::function<void(const Swim::Replay::ReplayPlayer& player, Swim::Replay::CameraPose& pose, std::vector<Swim::Replay::NodeId>& hidden)>
+			HostCamera;
 		std::uint32_t MaxSize = 2048;		// Larger requests are refused.
 		std::uint32_t TimeoutUpdates = 600; // A job whose assets or pixels never arrive fails after this many Updates.
+		// Milliseconds of entity creation per Update for the private presenter
+		// (SceneReplayPresenterDesc::AddBudgetMs), so a big scene builds over several Updates
+		// instead of stalling one. 0: all at once.
+		double AddBudgetMs = 2.0;
 		std::array<float, 4> ClearColor{ 0.05f, 0.06f, 0.08f, 1.0f }; // Linear.
 	};
 
@@ -109,7 +121,8 @@ namespace Engine
 		void Cancel();
 
 		// A PreviewRenderer for EditThumbnails and the preview tools: Options["file"] is the
-		// recording, Options["recordingTime"] (else Time) the moment, Camera the pose when valid.
+		// recording, Camera the pose when valid. With a Project the frame is rendered through a
+		// copy of it at Time; otherwise as recorded at Options["recordingTime"] (else Time).
 		Swim::Replay::PreviewRenderer MakePreviewRenderer();
 
 		const ReplayOffscreenStats& GetStats() const;

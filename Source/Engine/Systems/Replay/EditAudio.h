@@ -239,6 +239,23 @@ namespace Swim::Replay
 	// Promotes an audio clip's grid to the sequence grid (an edit: wrap in ApplyEdit).
 	void PromoteGrid(EditProject& project, EditSequence& sequence, ClipId clip);
 
+	enum class RhythmSnap : std::uint8_t
+	{
+		Beat,
+		Bar,
+		Section,
+	};
+
+	const char* ToString(RhythmSnap kind);
+
+	bool ParseRhythmSnap(std::string_view text, RhythmSnap& kind);
+
+	// The nearest beat, bar or section start to a timeline time, within maxDistance seconds.
+	// Beats and bars come from ActiveGrid at that time; sections from the analysed audio clips
+	// (unmuted tracks) and the sequence's "section" markers. Nullopt when there is none.
+	std::optional<double> SnapToRhythm(
+		const EditProject& project, const EditSequence& sequence, double time, RhythmSnap kind, double maxDistance = 1.0e300);
+
 	// Analysis times of kinds inside an audio clip as timeline markers (sections get their
 	// names); replaces earlier markers of those kinds in the clip's range. Returns how many.
 	std::size_t MarkersFromAnalysis(EditProject& project, EditSequence& sequence, ClipId clip, const std::vector<std::string>& kinds);
@@ -257,6 +274,42 @@ namespace Swim::Replay
 	// side. Returns how many ramps.
 	std::size_t RampsOnHits(EditProject& project, EditSequence& sequence, ClipId clip, std::span<const double> times, float slow = 0.35f,
 		double length = 0.25, EaseSpec ease = Ease::SineInOut);
+
+	// Where ApplyBeatHits lands bursts.
+	enum class BeatHitAnchor : std::uint8_t
+	{
+		Beat,	// Every beat of the active grid (the analysed song under the range, else the sequence grid).
+		Bar,	// Every downbeat.
+		Marker, // Every sequence marker (of MarkerKind when set): marked anchors.
+	};
+
+	const char* ToString(BeatHitAnchor anchor);
+
+	bool ParseBeatHitAnchor(std::string_view text, BeatHitAnchor& anchor);
+
+	struct BeatHitDesc
+	{
+		std::string Effect; // A Beat Hits preset (BeatHitPresets).
+		double From = 0.0;	// Timeline range; To <= From: the whole clip.
+		double To = 0.0;
+		BeatHitAnchor Anchor = BeatHitAnchor::Beat;
+		std::string MarkerKind;	 // Marker anchors: only this kind (empty: any).
+		std::uint32_t Every = 1; // Every n-th anchor.
+		float Intensity = 1.0f;	 // 0..2.
+		double Attack = -1.0;	 // Seconds; below 0: the preset's.
+		double Decay = -1.0;
+	};
+
+	struct BeatHitResult
+	{
+		std::string Instance; // The new effect on the clip's stack.
+		std::size_t Hits = 0;
+	};
+
+	// One burst of a beat hit preset on every anchor in the range (inside the clip): adds the
+	// preset to the clip's effect stack and keys its hit envelope (up over Attack to 1 on the
+	// anchor, down over Decay, shortened where bursts would overlap). An edit: wrap in ApplyEdit.
+	BeatHitResult ApplyBeatHits(EditProject& project, EditSequence& sequence, ClipId clip, const BeatHitDesc& desc);
 
 	// Copies of FX events (a preset, times relative to 0) at each timeline time on an FX
 	// track. Returns how many events.

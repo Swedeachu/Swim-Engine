@@ -1,5 +1,9 @@
 #include "Engine/Systems/Audio/AudioSystemImpl.h"
 
+#include "Engine/Systems/Audio/AudioEffects.h"
+
+#include <cstring>
+
 namespace Engine
 {
 
@@ -194,7 +198,7 @@ namespace Engine
 		{
 			if (slot.Live)
 			{
-				ma_sound_uninit(&slot.Sound);
+				ReleaseSlot(slot);
 				slot.Live = false;
 			}
 		}
@@ -203,6 +207,7 @@ namespace Engine
 		{
 			if (groupReady[i])
 			{
+				busEffects[i] = InsertEffects(nullptr, nullptr, busEffects[i], nullptr);
 				ma_sound_group_uninit(&groupsBackend[i]);
 				groupReady[i] = false;
 			}
@@ -236,6 +241,75 @@ namespace Engine
 
 		ma_sound_group* parentGroup = parent < MaxBuses && groupReady[parent] ? &groupsBackend[parent] : nullptr;
 		groupReady[bus] = ma_sound_group_init(&engine, 0, parentGroup, &groupsBackend[bus]) == MA_SUCCESS;
+		busParents[bus] = parent;
+	}
+
+	struct EffectNode
+	{
+		ma_node_base Base{}; // First: miniaudio sees the node as its base.
+		std::shared_ptr<AudioEffectChain> Chain;
+	};
+
+	namespace
+	{
+
+		void ProcessEffects(ma_node* node, const float** input, ma_uint32*, float** output, ma_uint32* outputFrames)
+		{
+			auto* effects = reinterpret_cast<EffectNode*>(node);
+			const ma_uint32 frames = *outputFrames;
+			const ma_uint32 channels = ma_node_get_output_channels(node, 0);
+			std::memcpy(output[0], input[0], std::size_t(frames) * channels * sizeof(float));
+			effects->Chain->Process(output[0], frames);
+		}
+
+		ma_node_vtable EffectVtable = { ProcessEffects, nullptr, 1, 1, 0 };
+
+	} // namespace
+
+	EffectNode* AudioSystem::Impl::InsertEffects(
+		ma_node* source, ma_node* output, EffectNode* existing, std::shared_ptr<AudioEffectChain> chain)
+	{
+		// Reconnects the source directly first, so it is never left unattached.
+		if (existing)
+		{
+			if (source && output)
+			{
+				ma_node_attach_output_bus(source, 0, output, 0);
+			}
+
+			ma_node_uninit(&existing->Base, nullptr);
+			delete existing;
+		}
+
+		if (!chain || !source || !output || !engineReady)
+		{
+			return nullptr;
+		}
+
+		auto* effects = new EffectNode();
+		effects->Chain = std::move(chain);
+		const ma_uint32 channels = ma_engine_get_channels(&engine);
+		ma_node_config config = ma_node_config_init();
+		config.vtable = &EffectVtable;
+		config.pInputChannels = &channels;
+		config.pOutputChannels = &channels;
+
+		if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &effects->Base) != MA_SUCCESS)
+		{
+			delete effects;
+			return nullptr;
+		}
+
+		ma_node_attach_output_bus(&effects->Base, 0, output, 0);
+		ma_node_attach_output_bus(source, 0, &effects->Base, 0);
+		return effects;
+	}
+
+	void AudioSystem::Impl::ReleaseSlot(Slot& slot)
+	{
+		ma_sound_uninit(&slot.Sound);
+		slot.Effects = InsertEffects(nullptr, nullptr, slot.Effects, nullptr);
+		slot.Output = nullptr;
 	}
 
 	ma_attenuation_model AudioSystem::Impl::Model(SoundAttenuationModel model)
@@ -257,7 +331,7 @@ namespace Engine
 
 		if (slot.Live)
 		{
-			ma_sound_uninit(&slot.Sound);
+			ReleaseSlot(slot);
 			slot.Live = false;
 		}
 
@@ -270,7 +344,7 @@ namespace Engine
 
 		if (slot.Live)
 		{
-			ma_sound_uninit(&slot.Sound);
+			ReleaseSlot(slot);
 			slot.Live = false;
 		}
 
@@ -307,6 +381,13 @@ namespace Engine
 		}
 
 		slot.Live = true;
+		slot.Output = group ? reinterpret_cast<ma_node*>(group) : ma_engine_get_endpoint(&engine);
+
+		if (params.Effects)
+		{
+			slot.Effects = InsertEffects(reinterpret_cast<ma_node*>(&slot.Sound), slot.Output, nullptr, params.Effects);
+		}
+
 		slot.Paused = false;
 		slot.Stream = stream;
 		slot.Starved = false;
@@ -407,6 +488,25 @@ namespace Engine
 			break;
 		case CommandType::BusCreate:
 			CreateBus(command.Bus, command.Parent);
+			break;
+		case CommandType::VoiceEffects:
+			if (live)
+			{
+				slot->Effects = InsertEffects(reinterpret_cast<ma_node*>(&slot->Sound), slot->Output, slot->Effects, command.Effects);
+			}
+
+			break;
+		case CommandType::BusEffects:
+			if (command.Bus < MaxBuses && groupReady[command.Bus])
+			{
+				const std::uint32_t parent = busParents[command.Bus];
+				ma_node* output = command.Bus != 0 && parent < MaxBuses && groupReady[parent]
+					? reinterpret_cast<ma_node*>(&groupsBackend[parent])
+					: ma_engine_get_endpoint(&engine);
+				busEffects[command.Bus] = InsertEffects(
+					reinterpret_cast<ma_node*>(&groupsBackend[command.Bus]), output, busEffects[command.Bus], command.Effects);
+			}
+
 			break;
 		case CommandType::BusVolume:
 			if (command.Bus < MaxBuses && groupReady[command.Bus])

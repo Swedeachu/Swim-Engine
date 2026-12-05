@@ -102,6 +102,10 @@ namespace Engine
 		// The current frame slot's executor.
 		Swim::Render::RenderGraphExecutor& GetExecutor() const { return *executors[slot]; }
 
+		// A frame slot's executor (GetFrameSlot() while that frame was recorded): its readbacks
+		// stay readable until the slot records again, GetFramesInFlight() frames later.
+		Swim::Render::RenderGraphExecutor& GetExecutor(std::uint32_t frameSlot) const { return *executors[frameSlot % executors.size()]; }
+
 		// The current frame slot's executor for the small submission that draws a frame into
 		// its swapchain image after a late acquire (async present).
 		Swim::Render::RenderGraphExecutor& GetPresentExecutor() const { return *presentExecutors[slot]; }

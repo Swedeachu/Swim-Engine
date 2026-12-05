@@ -68,6 +68,10 @@ namespace Swim::Platform
 		void ShowOpenFileDialog(Window* parent, std::vector<FileDialogFilter> filters, const std::filesystem::path& start,
 			FileDialogCallback callback);
 
+		// Opens the system's folder picker the same way (one folder; the callback runs once, on the
+		// thread that pumps events).
+		void ShowOpenFolderDialog(Window* parent, const std::filesystem::path& start, FileDialogCallback callback);
+
 		// The user's folder of that kind; empty when the platform has none.
 		static std::filesystem::path GetUserFolder(UserFolder folder);
 

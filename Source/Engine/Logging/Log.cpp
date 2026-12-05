@@ -135,6 +135,7 @@ namespace Engine::Logging
 		std::streambuf* originalCoutBuffer = nullptr;
 		std::streambuf* originalCerrBuffer = nullptr;
 		std::filesystem::path logFilePath;
+		std::shared_ptr<spdlog::sinks::basic_file_sink_mt> logFileSink;
 		bool cerrWasUnitBuffered = false;
 		bool initialized = false;
 
@@ -221,6 +222,32 @@ namespace Engine::Logging
 			return stream.str();
 		}
 
+		// A new log file in the folder (created), or null when it cannot be written.
+		std::shared_ptr<spdlog::sinks::basic_file_sink_mt> OpenLogFile(const std::filesystem::path& directory, std::filesystem::path& path)
+		{
+			std::error_code directoryError;
+			std::filesystem::create_directories(directory, directoryError);
+
+			if (directoryError)
+			{
+				return nullptr;
+			}
+
+			path = directory / ("swim_engine_log_" + TimestampForFileName() + ".txt");
+
+			try
+			{
+				auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
+				sink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+				return sink;
+			}
+			catch (const spdlog::spdlog_ex&)
+			{
+				path.clear();
+				return nullptr;
+			}
+		}
+
 	}
 
 	bool Initialize()
@@ -239,24 +266,18 @@ namespace Engine::Logging
 			consoleSink->set_pattern("%^[%H:%M:%S.%e] [%l]%$ %v");
 			sinks.push_back(consoleSink);
 
-			const std::filesystem::path logsDirectory = ResolveExecutableDirectory() / "Logs";
-			std::error_code directoryError;
-			std::filesystem::create_directories(logsDirectory, directoryError);
+			// <exe dir>/Logs when it is writable (not under Program Files), else the temp folder's.
+			// SetDirectory moves later lines to the user-data root.
+			logFileSink = OpenLogFile(ResolveExecutableDirectory() / "Logs", logFilePath);
 
-			if (!directoryError)
+			if (!logFileSink)
 			{
-				logFilePath = logsDirectory / ("swim_engine_log_" + TimestampForFileName() + ".txt");
+				logFileSink = OpenLogFile(std::filesystem::temp_directory_path() / "SwimEngine" / "Logs", logFilePath);
+			}
 
-				try
-				{
-					auto fileSink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(logFilePath.string(), true);
-					fileSink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
-					sinks.push_back(fileSink);
-				}
-				catch (const spdlog::spdlog_ex&)
-				{
-					logFilePath.clear();
-				}
+			if (logFileSink)
+			{
+				sinks.push_back(logFileSink);
 			}
 
 			logger = std::make_shared<spdlog::logger>("swim_engine", sinks.begin(), sinks.end());
@@ -309,6 +330,39 @@ namespace Engine::Logging
 			std::cerr << "[Logging] Failed to initialize spdlog: " << error.what() << '\n';
 			return false;
 		}
+	}
+
+	bool SetDirectory(const std::filesystem::path& directory)
+	{
+		std::lock_guard<std::mutex> lock(stateMutex);
+
+		if (!logger)
+		{
+			return false;
+		}
+
+		std::filesystem::path path;
+		auto sink = OpenLogFile(directory, path);
+
+		if (!sink)
+		{
+			logger->warn("Cannot write logs in {}; staying with {}", directory.string(), logFilePath.string());
+			return false;
+		}
+
+		auto& sinks = logger->sinks();
+
+		if (logFileSink)
+		{
+			logger->info("Logging continues in {}", path.string());
+			logger->flush();
+			std::erase(sinks, std::static_pointer_cast<spdlog::sinks::sink>(logFileSink));
+		}
+
+		sinks.push_back(sink);
+		logFileSink = std::move(sink);
+		logFilePath = std::move(path);
+		return true;
 	}
 
 	void SetDebugLevel(int level) noexcept
@@ -409,6 +463,7 @@ namespace Engine::Logging
 
 		spdlog::shutdown();
 		logger.reset();
+		logFileSink.reset();
 		originalCoutBuffer = nullptr;
 		originalCerrBuffer = nullptr;
 		cerrWasUnitBuffered = false;

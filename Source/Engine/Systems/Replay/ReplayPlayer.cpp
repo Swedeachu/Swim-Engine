@@ -1,11 +1,17 @@
 #include "Engine/Systems/Replay/ReplayPlayer.h"
 
+#include "Engine/Logging/Log.h"
 #include "Engine/Systems/Replay/ReplayFx.h"
+#include "Engine/Systems/Replay/ReplayMotion.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
+#include <limits>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 namespace Swim::Replay
@@ -366,6 +372,47 @@ namespace Swim::Replay
 			return s.Target.value_or(Animation::Add(s.Pose.Position, Animation::Rotate(s.Pose.Rotation, Vec3{ 0.0f, 0.0f, -10.0f })));
 		}
 
+		// The override rig's name (CameraPose::Camera while a camera override shows).
+		constexpr std::string_view OverrideRig = "layer";
+
+		// Moves every key of a rig to scale * time + offset (scale above 0 keeps their order).
+		// Rates per second (orbit speed) scale with it so the motion matches the keys.
+		void RetimeRig(CameraRig& rig, double scale, double offset)
+		{
+			const auto retime = [&](auto& track)
+			{
+				for (auto& k : track.Keys)
+				{
+					k.Time = scale * k.Time + offset;
+					k.Anchor.reset();
+				}
+			};
+			retime(rig.Position);
+			retime(rig.Rotation);
+			retime(rig.Progress);
+			retime(rig.LookAt);
+			retime(rig.LookDirection);
+			retime(rig.LookProgress);
+			retime(rig.Fov);
+			retime(rig.Roll);
+			retime(rig.FocusDistance);
+			retime(rig.Aperture);
+			retime(rig.OrbitCenter);
+			retime(rig.OrbitRadius);
+			retime(rig.OrbitHeight);
+			retime(rig.OrbitAngle);
+			retime(rig.OrbitSpeed);
+			retime(rig.SwayRotation);
+			retime(rig.SwayPosition);
+			retime(rig.SwayFrequency);
+			retime(rig.SwayReact);
+
+			for (auto& k : rig.OrbitSpeed.Keys)
+			{
+				k.Data = static_cast<float>(k.Data / scale);
+			}
+		}
+
 	} // namespace
 
 	bool ReplayPlayer::Open(const std::filesystem::path& path, std::string* error)
@@ -398,10 +445,13 @@ namespace Swim::Replay
 		stateA.clear();
 		stateB.clear();
 		eventsB.clear();
+		around = {};
 		pendingEvents.clear();
 		view = {};
 		presented.clear();
 		presentedEnvironment.clear();
+		rigHistory = {};
+		cameraOverride.reset();
 	}
 
 	void ReplayPlayer::SetSpeed(double newSpeed)
@@ -518,6 +568,7 @@ namespace Swim::Replay
 		std::vector<NodeState> savedB = stateB;
 		std::vector<ReplayEvent> savedEventsB = eventsB;
 		const bool savedHaveB = haveB;
+		Around savedAround = around;
 
 		time = std::isfinite(timelineTime) ? std::clamp(timelineTime, 0.0, GetLength()) : savedTime;
 		pendingEvents.clear();
@@ -533,6 +584,7 @@ namespace Swim::Replay
 		stateB = std::move(savedB);
 		eventsB = std::move(savedEventsB);
 		haveB = savedHaveB;
+		around = std::move(savedAround);
 		return result;
 	}
 
@@ -555,29 +607,60 @@ namespace Swim::Replay
 					reader.ApplyFrame(g, stateB, &eventsB);
 				}
 
+				around.Prev.swap(stateA);
 				stateA.swap(stateB);
+				around.HavePrev = true;
 				haveB = false;
 
 				if (collectEvents)
 				{
 					pendingEvents.insert(pendingEvents.end(), eventsB.begin(), eventsB.end());
 				}
+
+				// The frame after the old B is decoded already: it becomes the next B.
+				if (around.HaveNext)
+				{
+					stateB.swap(around.Next);
+					eventsB.swap(around.NextEvents);
+					haveB = true;
+					around.HaveNext = false;
+				}
 			}
 		}
 		else
 		{
+			// A seek: the frame before is read first and the frame applied over it.
+			around.HavePrev = frame > 0 && reader.ReadState(frame - 1, around.Prev);
 			stateA.clear();
-			reader.ReadState(frame, stateA);
+
+			if (around.HavePrev)
+			{
+				stateA = around.Prev;
+				reader.ApplyFrame(frame, stateA);
+			}
+			else
+			{
+				reader.ReadState(frame, stateA);
+			}
+
+			haveB = false;
+			around.HaveNext = false;
 		}
 
 		frameA = frame;
-		haveB = false;
 
-		if (frame + 1 < reader.GetFrameCount())
+		if (!haveB && frame + 1 < reader.GetFrameCount())
 		{
 			stateB = stateA;
 			eventsB.clear();
 			haveB = reader.ApplyFrame(frame + 1, stateB, &eventsB);
+		}
+
+		if (!around.HaveNext && haveB && frame + 2 < reader.GetFrameCount())
+		{
+			around.Next = stateB;
+			around.NextEvents.clear();
+			around.HaveNext = reader.ApplyFrame(frame + 2, around.Next, &around.NextEvents);
 		}
 	}
 
@@ -602,6 +685,12 @@ namespace Swim::Replay
 			}
 
 			view.Nodes.reserve(stateA.size());
+			// Knot times around the segment (NaN: no frame there).
+			const double nan = std::numeric_limits<double>::quiet_NaN();
+			const double before = around.HavePrev && frame > 0 ? reader.GetFrameTime(frame - 1) : nan;
+			const double from = reader.GetFrameTime(frame);
+			const double to = haveB ? reader.GetFrameTime(frame + 1) : nan;
+			const double after = around.HaveNext ? reader.GetFrameTime(frame + 2) : nan;
 
 			for (const auto& node : stateA)
 			{
@@ -611,6 +700,14 @@ namespace Swim::Replay
 				if (next && next->Kind == node.Kind && next->Parent == node.Parent)
 				{
 					out.Pose = Blend(node.Pose, next->Pose, alpha);
+					const auto same = [&](const NodeState* other)
+					{
+						return other && other->Kind == node.Kind && other->Parent == node.Parent ? other : nullptr;
+					};
+					const NodeState* p = around.HavePrev ? same(FindIn(std::as_const(around.Prev), node.Id)) : nullptr;
+					const NodeState* n = around.HaveNext ? same(FindIn(std::as_const(around.Next), node.Id)) : nullptr;
+					out.Pose.Position = SmoothPosition(p ? &p->Pose.Position : nullptr, node.Pose.Position, next->Pose.Position,
+						n ? &n->Pose.Position : nullptr, { before, from, to, after }, alpha);
 
 					for (auto& prop : out.Props)
 					{
@@ -727,8 +824,10 @@ namespace Swim::Replay
 	void ReplayPlayer::EvaluateCamera()
 	{
 		CameraPose pose;
-		const auto active = project.ActiveCamera(time);
-		const auto rig = active && !active->empty() ? project.Cameras.find(*active) : project.Cameras.end();
+		// A camera override replaces the project's cameras, cuts and shots.
+		const ReplayProject& rigs = cameraOverride ? *cameraOverride : project;
+		const auto active = cameraOverride ? std::optional<std::string>(std::string(OverrideRig)) : project.ActiveCamera(time);
+		const auto rig = active && !active->empty() ? rigs.Cameras.find(*active) : rigs.Cameras.end();
 
 		// The recorded camera: the first "camera" node marked active (or the first one).
 		const NodeState* recorded = nullptr;
@@ -766,7 +865,7 @@ namespace Swim::Replay
 			}
 		}
 
-		const Shot* shot = project.ActiveShot(time);
+		const Shot* shot = cameraOverride ? nullptr : project.ActiveShot(time);
 		const CameraPath* shotPath = nullptr;
 
 		if (shot && !shot->Path.empty())
@@ -775,22 +874,22 @@ namespace Swim::Replay
 			shotPath = found == project.Paths.end() || found->second.Points.empty() ? nullptr : &found->second;
 		}
 
-		if (rig != project.Cameras.end() || shotPath)
+		if (rig != rigs.Cameras.end() || shotPath)
 		{
 			static const CameraRig none;
-			const CameraRig& r = rig != project.Cameras.end() ? rig->second : none;
+			const CameraRig& r = rig != rigs.Cameras.end() ? rig->second : none;
 			const NodeWorld current = [this](NodeId id) -> std::optional<Transform>
 			{
 				return FindNode(id) ? std::optional<Transform>(WorldPose(id)) : std::nullopt;
 			};
-			RigSample sample = EvaluateRig(project, r, shot, shotPath, time, recordedFov, current);
+			RigSample sample = EvaluateRig(rigs, r, shot, shotPath, time, recordedFov, current);
 			pose = sample.Pose;
 
-			if (rig != project.Cameras.end() && r.IsSmoothed())
+			if (rig != rigs.Cameras.end() && r.IsSmoothed())
 			{
 				Vec3 position = pose.Position;
 				Vec3 aim = AimPoint(sample);
-				SmoothRig(r, shot, shotPath, recordedFov, position, aim);
+				SmoothRig(rigs, r, shot, shotPath, recordedFov, position, aim);
 				pose.Position = position;
 
 				if (r.RotationHalfLife > 0.0f || sample.Target)
@@ -800,7 +899,7 @@ namespace Swim::Replay
 			}
 
 			// Handheld sway after the damping (it never feeds the springs).
-			if (rig != project.Cameras.end() && r.HasSway())
+			if (rig != rigs.Cameras.end() && r.HasSway())
 			{
 				float turnRate = 0.0f;
 				float travelRate = 0.0f;
@@ -836,7 +935,7 @@ namespace Swim::Replay
 						const auto b = a && haveNext && alpha > 0.0f ? WorldIn(next, id) : std::nullopt;
 						return b ? std::optional<Transform>(Blend(*a, *b, alpha)) : a;
 					};
-					const CameraPose before = EvaluateRig(project, r, shot, shotPath, time - Step, recordedFov, earlier).Pose;
+					const CameraPose before = EvaluateRig(rigs, r, shot, shotPath, time - Step, recordedFov, earlier).Pose;
 					const float dot = std::min(1.0f, std::abs(Animation::Dot(before.Rotation, sample.Pose.Rotation)));
 					turnRate = static_cast<float>(2.0 * std::acos(dot) * 180.0 / 3.14159265358979 / Step);
 					travelRate = static_cast<float>(Animation::Length(Animation::Sub(sample.Pose.Position, before.Position)) / Step);
@@ -891,8 +990,8 @@ namespace Swim::Replay
 		view.Camera = pose;
 	}
 
-	void ReplayPlayer::SmoothRig(
-		const CameraRig& r, const Shot* shot, const CameraPath* shotPath, float recordedFov, Vec3& position, Vec3& aim)
+	void ReplayPlayer::SmoothRig(const ReplayProject& rigs, const CameraRig& r, const Shot* shot, const CameraPath* shotPath, float recordedFov,
+		Vec3& position, Vec3& aim)
 	{
 		constexpr double Step = 1.0 / 60.0;
 		// After six half-lives what came before is under 1% of the result.
@@ -963,7 +1062,7 @@ namespace Swim::Replay
 			}
 
 			const bool inShot = shot && t >= shot->Start && t < shot->End;
-			const RigSample s = EvaluateRig(project, r, inShot ? shot : nullptr, inShot ? shotPath : nullptr, t, recordedFov, recorded);
+			const RigSample s = EvaluateRig(rigs, r, inShot ? shot : nullptr, inShot ? shotPath : nullptr, t, recordedFov, recorded);
 			return h.Samples.emplace(k, std::pair{ s.Pose.Position, AimPoint(s) }).first->second;
 		};
 
@@ -992,20 +1091,53 @@ namespace Swim::Replay
 		aim = a;
 	}
 
+	std::vector<RecordedMarker> ReplayPlayer::GetMarkers() const
+	{
+		std::vector<RecordedMarker> markers = reader.GetMarkers();
+
+		for (RecordedMarker& m : markers)
+		{
+			m.Time -= reader.GetStartTime();
+		}
+
+		return markers;
+	}
+
 	void ReplayPlayer::Present(IReplayPresenter& presenter)
 	{
+		// Debug level 2: where a slow present goes (the diff itself, or the presenter's calls).
+		using Clock = std::chrono::steady_clock;
+		const bool timed = Engine::Logging::GetDebugLevel() >= 2;
+		const auto start = timed ? Clock::now() : Clock::time_point{};
+		double inAdd = 0.0;
+		double inUpdate = 0.0;
+		double inRemove = 0.0;
+		std::size_t adds = 0;
+		std::size_t updates = 0;
+		std::size_t removes = 0;
+		const auto since = [](Clock::time_point from)
+		{
+			return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+		};
+
 		for (const auto& node : view.Nodes)
 		{
 			const auto found = presented.find(node.Id);
 
 			if (found == presented.end())
 			{
+				const auto call = timed ? Clock::now() : Clock::time_point{};
 				presenter.OnAdd(node);
+				inAdd += timed ? since(call) : 0.0;
+				++adds;
 				presented.emplace(node.Id, node);
 			}
 			else if (!(found->second == node))
 			{
+				const auto call = timed ? Clock::now() : Clock::time_point{};
 				presenter.OnUpdate(node, found->second);
+				inUpdate += timed ? since(call) : 0.0;
+				++updates;
 				found->second = node;
 			}
 		}
@@ -1014,12 +1146,28 @@ namespace Swim::Replay
 		{
 			if (!FindIn(std::as_const(view.Nodes), it->first))
 			{
+				const auto call = timed ? Clock::now() : Clock::time_point{};
 				presenter.OnRemove(it->second);
+				inRemove += timed ? since(call) : 0.0;
+				++removes;
 				it = presented.erase(it);
 			}
 			else
 			{
 				++it;
+			}
+		}
+
+		if (timed)
+		{
+			if (const double total = since(start); total > 4.0)
+			{
+				char text[256];
+				std::snprintf(text, sizeof(text),
+					"[ReplayPlayer] present %.1f ms over %zu nodes: adds %.1f ms (%zu), updates %.1f ms (%zu), removes %.1f ms (%zu), "
+					"diff %.1f ms",
+					total, view.Nodes.size(), inAdd, adds, inUpdate, updates, inRemove, removes, total - inAdd - inUpdate - inRemove);
+				Engine::Logging::Write(Engine::Logging::Level::Debug, text);
 			}
 		}
 
@@ -1105,6 +1253,16 @@ namespace Swim::Replay
 		return entry ? std::optional(assetStore->PathOf(*entry)) : std::nullopt;
 	}
 
+	std::optional<AssetBytesAt> ReplayPlayer::FindAssetData(AssetId id) const
+	{
+		if (auto file = GetAssetFile(id))
+		{
+			return AssetBytesAt{ std::move(*file), 0, 0 };
+		}
+
+		return id < reader.GetAssetCount() ? reader.FindAssetData(id) : std::nullopt;
+	}
+
 	std::vector<AssetRecord> ReplayPlayer::GetKeyOnlyAssets() const
 	{
 		std::vector<AssetRecord> keyOnly;
@@ -1170,6 +1328,42 @@ namespace Swim::Replay
 		}
 
 		return world;
+	}
+
+	void ReplayPlayer::SetCameraOverride(const CameraLayer* layer, double scale, double offset)
+	{
+		rigHistory.Samples.clear();
+		rigHistory.Rig.clear();
+
+		if (!layer)
+		{
+			cameraOverride.reset();
+		}
+		else
+		{
+			if (!std::isfinite(scale) || scale <= 0.0)
+			{
+				scale = 1.0;
+			}
+
+			if (!std::isfinite(offset))
+			{
+				offset = 0.0;
+			}
+
+			ReplayProject rigs;
+			CameraRig rig = layer->Rig;
+			rig.Name = std::string(OverrideRig);
+			RetimeRig(rig, scale, offset);
+			rigs.Cameras[rig.Name] = std::move(rig);
+			rigs.Paths = layer->Paths;
+			cameraOverride = std::move(rigs);
+		}
+
+		if (IsOpen())
+		{
+			EvaluateCamera();
+		}
 	}
 
 	std::optional<Transform> ReplayPlayer::SampleNode(NodeId id, double timelineTime)

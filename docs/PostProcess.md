@@ -123,6 +123,21 @@ settings.Blur.Regions[0] = { x0, y0, x1, y1 }; // frame pixels, x1/y1 exclusive 
 - **Between UI layers:** `UiDrawItem::Layer` orders the UI (lower first, list order within a layer). Inside one document, `UiStyle::Layer` puts a subtree in another layer (nearest ancestor-or-self with a nonzero value; popups and tooltips follow their anchor, tooltip target or the node focused when they opened); a quad draws in layer `item.Layer + node layer`, so one document's HUD and menus can sit on either side of the blur. With `Blur.AfterUiLayer = L` the blur runs after the layers `<= L` instead of before all UI, so e.g. a HUD at layer 0 is blurred with the scene and a menu at layer 1 stays sharp on top (`AfterUiLayer = 0`). Unset (the default) blurs before any UI. Strength 0 still records nothing.
 - **Both back ends** (the passes are ordinary runtime compute programs). `RenderStats::BlurLevels` reports the levels a frame used (0 = off).
 
+## Screen looks
+
+`RenderSettings::Looks` (`ScreenLookSettings.h`) holds editing looks for montage work, recorded by `ScreenLooks` after tone mapping, before the display-referred render features, the screen blur and the screen effects pass (so the grade, fades and bars come after them). They work on the display-referred frame: thresholds compare its 0..1 brightness, and lighting math runs in linear light. With everything off (`ScreenLooks::Active` false) nothing is recorded. In order, each only when it is on:
+
+- **Render mask** (`RenderMask.h`), only when an effect selects layers: one pass hashes the GPU scene's tagged rows (`RenderObjectFlags` bits 12-14, `WithRenderMask`), one pass maps the object id target to an R32Uint layer per pixel (`SceneMask.slang`). Untagged geometry is World, pixels with no geometry are Sky, and untagged overlay objects are Viewmodel.
+- **Glow** (`Glow`): `Deep` sums eight scales (half size to 1/256) with the weight moving to the wide scales as `Radius` grows, normalized so the glow adds light without blowing out the frame (`GlowWeights`); simple uses one to five fine scales of equal weight (S_Glow-style). `Threshold` and `Knee`, `Exposure` (stops), `Tint`, `Saturation`, and `Mask` (only those layers glow). `RenderSettings::Effects.Glow` (the `montage_deep_glow` effect) maps onto a deep glow.
+- **Halation** (red-orange bleed around highlights) and **film bloom** (a wide, soft haze screened over the frame), each its own blur chain.
+- **God rays:** a 40-step radial blur toward the sun (or `Center`) from the bright pixels of the `Mask` layers (sky by default); depth decides what blocks.
+- **Composite:** the chains and rays are added in one pass, with the **trails** (world-space polylines projected on the CPU, `ProjectTrails`, at most 1024 segments, depth tested, core plus halo).
+- **Pixel sort:** runs of pixels inside [`Lower`, `Upper`] brightness along `Angle` become a gradient through the run's darkest, average and brightest colours (an approximation; up to about 112 taps per pixel inside a run, the one deliberately heavy look).
+- **Datamosh:** the previous output is pushed along this frame's velocity in blocks, with `Refresh` of the new frame leaking in (a persistent RGBA8 history, valid only on consecutive frames).
+- **Finish:** lens distortion (barrel or pincushion, with optics compensation that scales so no edge is uncovered), edge warp, edge-weighted chromatic aberration, then contrast curves (levels, S curve around a pivot, per-channel bends, matte).
+
+Cost at 1080p: each chain is about 17 small dispatches (the largest at half size), the composite and the finish are one full-size pass each. A recording error disables the looks for the renderer's lifetime with one log line.
+
 ## Screen effects
 
 `RenderSettings::Effects` holds edit and transition effects on the finished frame. They run in one pass, `ScreenEffects.slang`, after the screen blur when that runs before the UI (otherwise before the UI). When every effect is off (`Effects.Active()` is false) the pass isn't recorded and costs nothing. In linear light, in this order:
@@ -141,9 +156,80 @@ settings.Blur.Regions[0] = { x0, y0, x1, y1 }; // frame pixels, x1/y1 exclusive 
 
 The pass runs when effects, a grade or FX are active (`ScreenEffectsActive`). `RenderStats::ScreenEffects` reports whether it ran. Replay sequences drive these settings through `Engine::ApplySequenceEffects` and `Engine::ApplySequenceFx` (see Replay.md).
 
+## Motion blur
+
+`RenderSettings::MotionBlur` (`Temporal/MotionBlurSettings.h`) blurs the scene along its motion. It runs on the HDR colour after TAA and before the `BeforePostProcess` features and the post stack, so bloom and tone mapping see the streaks. The `MotionBlur` field in `RenderSettings::Effects` is something else: a fixed-direction screen streak.
+
+```cpp
+auto& blur = settings.MotionBlur;
+blur.Enabled = true;
+blur.Mode = Swim::Render::MotionBlurMode::Object; // or Camera: the camera's own motion only
+blur.Exposure = 0.5;   // shutter open time / time the velocity covers (180 degrees at a steady frame rate)
+blur.Strength = 1;     // multiplies the streak length (0..4)
+blur.MaxBlur = 64;     // longest streak, pixels at 1080p, scaled with the frame height (2..256)
+blur.Samples = 12;     // taps per pixel, even, 4..32
+```
+
+**Method.** This is the reconstruction filter of McGuire et al. 2012, with the refinements of Jimenez 2014 and Guertin et al. 2014. Those are what Call of Duty: Advanced Warfare, Unreal, Unity HDRP and EEVEE-Next build on. The blur gathers from neighbours, so it streaks edges in both directions and is not limited to an object's own silhouette. Its cost depends only on resolution and sample count, not on scene complexity. `MotionBlur.slang` runs five compute passes:
+
+1. **Prepare.**
+   - Each pixel's motion is `ForwardPlusTargets::Velocity`, times the frame size, times `0.5 × Exposure × Strength`. That gives half the streak, and it is clamped to `MaxBlur / 2`.
+   - Pixels with no velocity are reprojected from depth with the previous view-projection. That covers the sky, and in Camera mode every pixel except the first-person overlay layer.
+   - The pass packs the motion with linear view depth.
+2. **Tiles.** Two passes of a separable reduction give each tile its longest motion vector and its shortest length. The tile size is `max(8, ⌈MaxRadius⌉)` pixels, so no streak reaches past the neighbouring tiles.
+3. **Neighbour max.** The longest vector in each tile's 3×3 neighbourhood.
+4. **Gather.**
+   - Pixels whose neighbourhood moves less than half a pixel are copied straight through. On a still frame that is almost everything.
+   - Other pixels take `Samples` taps in mirrored pairs along the neighbourhood's dominant direction. When the pixel's own motion points another way, alternate pairs follow that (Guertin).
+   - Each tap is weighted by soft depth comparison and by whether its motion covers the centre (Jimenez's foreground and background weights). Both taps of a pair take the larger weight where the background meets a moving edge, which avoids holes.
+   - The leftover weight is filled with the centre colour.
+   - Interleaved gradient noise jitters the taps and the tile lookup (up to a quarter tile), so tile edges and banding turn into fine noise that TAA and grain hide.
+
+On a camera cut (`RenderFeatureView::Cut`), or when the blur is off, nothing is recorded.
+
+**Cost.** `MotionBlurStreaksAMovingObject` (an `RHI.*.Smoke` test) prints the per-pass timings. On a laptop RTX 4070 at 1920×1080 with 12 samples:
+
+| Case | Cost |
+| --- | --- |
+| One moving object | 0.15 to 0.2 ms (prepare about 0.06, gather about 0.07) |
+| A camera turn (every pixel takes the full gather) | about 0.4 to 0.5 ms |
+
+The tile passes read 1/64 of the frame or less. Gather reads one RGBA16 tap per sample, and only where the neighbourhood moves.
+
+**Sources:**
+- McGuire, Hennessy, Bukowski, Osman, "A Reconstruction Filter for Plausible Motion Blur", I3D 2012.
+- Guertin, McGuire, Nowrouzezahrai, "A Fast and Stable Feature-Aware Motion Blur Filter", HPG 2014.
+- Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014 Advances.
+- The Blender EEVEE-Next motion blur module.
+- The NVIDIA GameWorks motion blur sample.
+
+Hybrid ray-traced blur (arXiv 2210.06159) and sub-frame rendering are more exact. They cost a frame per sample, so the edit's final renders use sub-frames instead (below).
+
+**What it does not blur.**
+- Particles write no velocity: they streak only through sub-frames.
+- Transparent surfaces blur with whatever is behind them.
+- A paused frame has no velocity, so it shows no blur.
+
+### Sub-frame accumulation
+
+`RenderSettings::Subframes` averages `Count` renders into one, for final renders:
+
+```cpp
+for (std::uint32_t i = 0; i < count; ++i)
+{
+    settings.Subframes = { count, i };   // render i of count, at the sub-frame's time
+    // set the scene to the sub-frame time, Tick
+}
+// the frame after the last render (Index = Count - 1) holds the average
+```
+
+The average is taken in linear HDR before post, in a persistent RGBA32Float sum. A render with `Index = 0` restarts the sum. Earlier renders show the running average.
+
+With the per-pixel blur on, each render can blur over its own slice of the shutter, so the slices join into one streak with no gaps. `Swim::Replay::ShutterSamples` gives the times and exposures. Sub-frames also blur what the velocity buffer misses: particles, transparency, shading changes and occlusion.
+
 ## Not yet
 
-- Depth of field and motion blur (later). AO, reflections and fog ([Screen-space effects](ScreenSpace.md), item 76) and TAA (item 75) run before this stack: `TemporalAntiAliasing`'s output is a valid `PostProcessFrame::Source` (see [Temporal anti-aliasing](TemporalAntiAliasing.md)).
+- Depth of field. AO, reflections and fog ([Screen-space effects](ScreenSpace.md), item 76) and TAA (item 75) run before this stack: `TemporalAntiAliasing`'s output is a valid `PostProcessFrame::Source` (see [Temporal anti-aliasing](TemporalAntiAliasing.md)).
 - A 3D grading LUT before tone mapping (the sequence grade's LUT runs on the finished frame).
 - Local exposure.
 - Physical camera (aperture, shutter, ISO) presets.

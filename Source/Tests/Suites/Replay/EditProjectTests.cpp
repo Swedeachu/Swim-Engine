@@ -1,4 +1,6 @@
 #include "Engine/Systems/Replay/EditAudio.h"
+#include "Engine/Systems/Replay/EditCameraPaths.h"
+#include "Engine/Systems/Replay/EditMarkers.h"
 #include "Engine/Systems/Replay/EditMigration.h"
 #include "Engine/Systems/Replay/EditOps.h"
 #include "Engine/Systems/Replay/EditPlayer.h"
@@ -6,6 +8,7 @@
 #include "Engine/Systems/Replay/EditThumbnails.h"
 #include "Engine/Systems/Replay/EditTools.h"
 #include "Engine/Systems/Replay/EditValidation.h"
+#include "Engine/Systems/Replay/ReplayEditing.h"
 #include "Engine/Systems/Replay/ReplayRecorder.h"
 #include "Tests/Framework/Test.h"
 
@@ -15,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <thread>
@@ -104,6 +108,12 @@ namespace
 				});
 			const Json after = Content(Project);
 			SWIM_CHECK(ValidateSequence(Main()).empty());
+
+			if (after == before)
+			{
+				return result; // Changed nothing: no undo step.
+			}
+
 			SWIM_REQUIRE(Project.Undo());
 			SWIM_CHECK(Content(Project) == before);
 			SWIM_REQUIRE(Project.Redo());
@@ -988,6 +998,16 @@ SWIM_TEST("Replay.Edit", "ToolsEditByIdOrTrackTimeWithOneUndoStepEach")
 	SWIM_CHECK_THROWS(call("clip.trim", R"({"clip":999,"edge":"in","to":1})"), Swim::Tooling::ToolError);
 	SWIM_CHECK(Content(f.Project) == split);
 
+	// Bin folders: normalised, saved, listed; an unknown id changes nothing.
+	call("bin.move", R"({"items":[")" + f.One + R"("],"folder":" Fights//Day 2/ "})");
+	SWIM_CHECK(f.Project.FindBin(f.One)->Folder == "Fights/Day 2");
+	SWIM_CHECK(EditProject::FromJson(f.Project.ToJson()).FindBin(f.One)->Folder == "Fights/Day 2");
+	SWIM_CHECK(call("bin.list", "{}")[std::size_t(0)]["folder"].AsString() == "Fights/Day 2");
+	SWIM_CHECK_THROWS(call("bin.move", R"({"items":["nope"],"folder":""})"), Swim::Tooling::ToolError);
+	call("project.undo", "{}");
+	SWIM_CHECK(f.Project.FindBin(f.One)->Folder.empty());
+	call("project.redo", "{}");
+
 	// Speed, transition, effects, cameras.
 	const std::string bArg = R"({"clip":)" + std::to_string(b);
 	SWIM_CHECK_NEAR(call("clip.speed", bArg + R"(,"speed":2})")["duration"].AsNumber(), 2.0, 1e-9);
@@ -1759,6 +1779,7 @@ SWIM_TEST("Replay.Edit", "ThumbnailsRenderOneAtATimeNewestFirstAndPersistInThePr
 	desc.Width = 8;
 	desc.Height = 4;
 	desc.StaleUpdates = 3;
+	desc.OpenInBackground = false; // Opens inline, so every Update below is deterministic.
 	desc.Render = [&](const PreviewRequest& request, PreviewReply reply)
 	{
 		seen.push_back(request);
@@ -1781,7 +1802,7 @@ SWIM_TEST("Replay.Edit", "ThumbnailsRenderOneAtATimeNewestFirstAndPersistInThePr
 	SWIM_REQUIRE(seen.size() == 1);
 	SWIM_CHECK(seen[0].Options["source"] == f.One && std::filesystem::exists(seen[0].Options["file"]));
 	SWIM_CHECK_NEAR(seen[0].Time, 1.25, 1e-9); // A third of 4 s, on the 0.25 s step.
-	SWIM_CHECK(seen[0].Width == 8 && seen[0].Height == 4 && !seen[0].Options.contains("clip"));
+	SWIM_CHECK(seen[0].Width == 8 && seen[0].Height == 4 && !seen[0].Options.contains("clip") && !seen[0].Project);
 	thumbs->Update(); // In flight: nothing new.
 	SWIM_CHECK(seen.size() == 1);
 	const std::uint64_t generation = thumbs->GetGeneration();
@@ -1856,6 +1877,9 @@ SWIM_TEST("Replay.Edit", "ThumbnailsRenderOneAtATimeNewestFirstAndPersistInThePr
 	thumbs->Update();
 	SWIM_REQUIRE(seen.size() == 1);
 	SWIM_CHECK(seen[0].Options["clip"] == std::to_string(a));
+	// A snapshot of the clip's project (its camera and node edits), not the live one.
+	SWIM_REQUIRE(seen[0].Project != nullptr);
+	SWIM_CHECK(seen[0].Project.get() != &f.Clip(a).Project && seen[0].Project->Cameras.size() == f.Clip(a).Project.Cameras.size());
 	SWIM_CHECK(std::abs(seen[0].Camera.Position[0] - 0.0f) < 0.5f && std::abs(seen[0].Camera.Position[2] - 10.0f) < 0.5f);
 
 	// A reopened project reads them back without rendering.
@@ -1877,6 +1901,186 @@ SWIM_TEST("Replay.Edit", "ThumbnailsRenderOneAtATimeNewestFirstAndPersistInThePr
 
 	// Not a recording: failed at once.
 	SWIM_CHECK(thumbs->Poster(f.Song).Failed);
+}
+
+SWIM_TEST("Replay.Edit", "ThumbnailUpdatesNeverWaitOnOpeningARecording")
+{
+	Fixture f("swim-edit-thumbnails-async");
+	std::vector<PreviewRequest> seen;
+	EditThumbnailsDesc desc;
+	desc.Project = &f.Project;
+	desc.Width = 8;
+	desc.Height = 4;
+	desc.SaveToDisk = false;
+	desc.Render = [&](const PreviewRequest& request, PreviewReply reply)
+	{
+		seen.push_back(request);
+		Swim::Tooling::Image image;
+		image.Width = request.Width;
+		image.Height = request.Height;
+		image.Rgba.assign(std::size_t(image.Width) * image.Height * 4, 7);
+		reply(std::move(image), {});
+	};
+	auto thumbs = std::make_unique<EditThumbnails>(desc);
+
+	// The Update that starts a thumbnail only hands the open to the worker: no render yet.
+	SWIM_CHECK(thumbs->Poster(f.One).Image == nullptr);
+	thumbs->Update();
+	SWIM_CHECK(seen.empty() && thumbs->GetPending() == 1);
+
+	// A later Update renders it once the worker has found the frame's camera.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+
+	while (!thumbs->Poster(f.One).Image && std::chrono::steady_clock::now() < deadline)
+	{
+		thumbs->Update();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+
+	SWIM_REQUIRE(seen.size() == 1);
+	SWIM_CHECK_NEAR(seen[0].Time, 1.25, 1e-9);
+	SWIM_CHECK(seen[0].Options["source"] == f.One && seen[0].Options.contains("recordingTime"));
+	SWIM_CHECK(thumbs->GetStats().Rendered == 1 && thumbs->GetPending() == 0);
+
+	// Destroyed with an open in flight: the worker stops cleanly.
+	thumbs->Invalidate(f.One);
+	thumbs->Poster(f.One, 2.0);
+	thumbs->Update();
+	thumbs.reset();
+}
+
+SWIM_TEST("Replay.Edit", "ThumbnailsSeeThroughCameraLayersAndReRenderOnlyTheCellsAPathCovers")
+{
+	Fixture f("swim-edit-thumbnails-layers");
+	std::vector<PreviewRequest> seen;
+	EditThumbnailsDesc desc;
+	desc.Project = &f.Project;
+	desc.Width = 8;
+	desc.Height = 4;
+	desc.OpenInBackground = false;
+	desc.Render = [&](const PreviewRequest& request, PreviewReply reply)
+	{
+		seen.push_back(request);
+		Swim::Tooling::Image image;
+		image.Width = request.Width;
+		image.Height = request.Height;
+		image.Rgba.assign(std::size_t(image.Width) * image.Height * 4, 1);
+		reply(std::move(image), {});
+	};
+	const auto key = [](float x)
+	{
+		CameraPathKey k;
+		k.Position = Vec3{ x, 0.0f, 0.0f };
+		return k;
+	};
+	ClipId a = NoClip;
+	ClipId layer = NoClip;
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			a = InsertClip(f.Project, s, "V1", f.One, 0.0, 4.0, 0.0);
+			layer = AddCameraLayerClip(f.Project, s, "", 1.0, 2.0); // 1..3.
+			KeyCameraLayer(*s.FindClip(layer), 1.0, key(0.0f), Ease::Linear);
+			KeyCameraLayer(*s.FindClip(layer), 3.0, key(20.0f), Ease::Linear);
+			return 0;
+		});
+	auto thumbs = std::make_unique<EditThumbnails>(desc);
+	const auto fill = [&]
+	{
+		std::vector<Thumbnail> strip;
+
+		for (int i = 0; i < 40; ++i)
+		{
+			strip = thumbs->Strip(f.Clip(a), 0.0, 4.0, 0.5);
+			thumbs->Update();
+		}
+
+		return thumbs->Strip(f.Clip(a), 0.0, 4.0, 0.5);
+	};
+
+	// Cells evenly from the clip's start to its end; those under the layer see through it.
+	std::vector<Thumbnail> strip = fill();
+	SWIM_REQUIRE(strip.size() == 8);
+	SWIM_CHECK(seen.size() == 8);
+
+	for (const Thumbnail& cell : strip)
+	{
+		const bool covered = cell.At >= 1.0 - 1e-9 && cell.At < 3.0 - 1e-9;
+		SWIM_CHECK(cell.Image != nullptr);
+		SWIM_CHECK(cell.CameraLayer == (covered ? layer : NoClip));
+	}
+
+	for (const PreviewRequest& request : seen)
+	{
+		const bool through = request.Options.contains("cameraLayer");
+		SWIM_CHECK(through == (request.Time >= 1.0 - 1e-9 && request.Time < 3.0 - 1e-9));
+
+		if (through)
+		{
+			SWIM_CHECK(request.Options.at("cameraLayer") == std::to_string(layer) && request.Options.at("clip") == std::to_string(a));
+			SWIM_CHECK(request.Camera.Valid);
+			SWIM_CHECK_NEAR(request.Camera.Position[0], static_cast<float>(10.0 * (request.Time - 1.0)), 1e-3f);
+		}
+	}
+
+	// A clip poster at a covered time is the same cell, already resident.
+	const Thumbnail poster = thumbs->Poster(f.Clip(a), 2.0);
+	SWIM_CHECK(poster.Image != nullptr && poster.CameraLayer == layer);
+
+	// Editing the path re-renders only the four cells it covers.
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			KeyCameraLayer(*s.FindClip(layer), 3.0, key(40.0f), Ease::Linear);
+			return 0;
+		});
+	strip = thumbs->Strip(f.Clip(a), 0.0, 4.0, 0.5);
+
+	for (const Thumbnail& cell : strip)
+	{
+		SWIM_CHECK((cell.Image == nullptr) == (cell.CameraLayer != NoClip));
+	}
+
+	seen.clear();
+	strip = fill();
+	SWIM_CHECK(seen.size() == 4);
+
+	for (const PreviewRequest& request : seen)
+	{
+		SWIM_CHECK_NEAR(request.Camera.Position[0], static_cast<float>(20.0 * (request.Time - 1.0)), 1e-3f);
+	}
+
+	// Saved under those names: a reopened project reads every cell back without rendering.
+	thumbs = std::make_unique<EditThumbnails>(desc);
+	seen.clear();
+	strip = fill();
+	SWIM_CHECK(seen.empty() && thumbs->GetStats().Loaded == 8);
+	SWIM_CHECK(std::all_of(strip.begin(), strip.end(),
+		[](const Thumbnail& t)
+		{
+			return t.Image != nullptr;
+		}));
+
+	// The layer moved off the clip: the cells it covered go back to the clip's own camera
+	// (rendered now, never made that way before); the others stay as they are.
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			s.FindClip(layer)->Start = 10.0;
+			return 0;
+		});
+	strip = fill();
+	SWIM_CHECK(seen.size() == 4);
+	SWIM_CHECK(std::none_of(seen.begin(), seen.end(),
+		[](const PreviewRequest& r)
+		{
+			return r.Options.contains("cameraLayer");
+		}));
+	SWIM_CHECK(std::none_of(strip.begin(), strip.end(),
+		[](const Thumbnail& t)
+		{
+			return t.CameraLayer != NoClip;
+		}));
 }
 
 SWIM_TEST("Replay.Edit", "MeterLevelsFollowClipsVolumePanMuteAndSolo")
@@ -1927,4 +2131,858 @@ SWIM_TEST("Replay.Edit", "MeterLevelsFollowClipsVolumePanMuteAndSolo")
 	f.Main().FindTrack(second)->Solo = true;
 	levels = MeterLevels(f.Project, f.Main(), 2.0);
 	SWIM_CHECK(!find(levels, "A1").Audible && find(levels, "A1").Right == 0.0f && find(levels, second).Left > 0.4f);
+}
+
+SWIM_TEST("Replay.Edit", "HistoryKeepsEveryLabelledStepWithinItsByteBudgetAndJumps")
+{
+	// The line diff turns any text into any other and back.
+	std::uint32_t seed = 7;
+	const auto next = [&]
+	{
+		seed = seed * 1664525u + 1013904223u;
+		return seed >> 8;
+	};
+
+	for (int round = 0; round < 200; ++round)
+	{
+		HistoryLines older;
+
+		for (std::uint32_t i = next() % 40; i > 0; --i)
+		{
+			older.push_back(std::to_string(next() % 6));
+		}
+
+		HistoryLines newer = older;
+
+		for (std::uint32_t e = next() % 8; e > 0; --e)
+		{
+			const std::size_t at = newer.empty() ? 0 : next() % newer.size();
+
+			if (next() % 2 && !newer.empty())
+			{
+				newer.erase(newer.begin() + static_cast<std::ptrdiff_t>(at));
+			}
+			else
+			{
+				newer.insert(newer.begin() + static_cast<std::ptrdiff_t>(at), std::to_string(next() % 6));
+			}
+		}
+
+		const HistoryDelta delta = DiffHistoryLines(older, newer);
+		SWIM_REQUIRE(ApplyHistoryDelta(older, delta) == newer);
+		SWIM_REQUIRE(RevertHistoryDelta(newer, delta) == older);
+	}
+
+	EditProject project;
+	const auto rename = [&](int i)
+	{
+		ApplyEdit(
+			project,
+			[&](EditProject& p)
+			{
+				p.GetMain().Markers.push_back({ "m" + std::to_string(i), static_cast<double>(i) });
+			},
+			"Marker " + std::to_string(i));
+	};
+
+	for (int i = 0; i < 300; ++i)
+	{
+		rename(i);
+	}
+
+	std::vector<EditHistoryEntry> history = project.GetHistory();
+	SWIM_REQUIRE(history.size() == 300); // Past the old fixed limit.
+	SWIM_CHECK(history.front().Label == "Marker 0" && history.back().Label == "Marker 299");
+	SWIM_CHECK(project.GetHistoryPosition() == 300 && project.GetHistoryBytes() < (4u << 20));
+
+	// A change that changes nothing leaves no step once the next one starts.
+	ApplyEdit(project,
+		[](EditProject&)
+		{
+		});
+	SWIM_REQUIRE(project.JumpToHistory(0));
+	SWIM_CHECK(project.GetHistory().size() == 300);
+	SWIM_CHECK(project.GetMain().Markers.empty() && project.CanRedo() && !project.CanUndo());
+	SWIM_REQUIRE(project.JumpToHistory(150));
+	SWIM_CHECK(project.GetMain().Markers.size() == 150 && project.GetMain().Markers.back().Name == "m149");
+	SWIM_REQUIRE(project.Redo());
+	SWIM_CHECK(project.GetMain().Markers.size() == 151);
+
+	// A new change drops the undone steps; a small budget drops the oldest done ones.
+	rename(1000);
+	SWIM_CHECK(project.GetHistory().size() == 152 && project.GetMain().Markers.back().Name == "m1000");
+	SWIM_REQUIRE(project.Undo() && project.Redo()); // Ends the step: the undone ones after it go.
+	project.SetHistoryBudget(4096);
+	history = project.GetHistory();
+	SWIM_CHECK(history.size() < 100 && history.size() >= 2 && history.back().Label == "Marker 1000");
+	SWIM_REQUIRE(project.Undo());
+	SWIM_CHECK(project.GetMain().Markers.size() == 151 && project.GetMain().Markers.back().Name == "m150");
+}
+
+SWIM_TEST("Replay.Edit", "ClipEffectStackAndTransformKeyEvaluateSaveAndUndo")
+{
+	Fixture f("swim-edit-fx-stack");
+	const ClipId a = f.Edit(
+		[&](EditSequence& s)
+		{
+			return InsertClip(f.Project, s, "V1", f.One, 0.0, -1.0, 0.0);
+		});
+	SWIM_REQUIRE(FindEffect("vignette") && FindEffect("lumetri") && !FindEffect("nope"));
+	SWIM_CHECK(ToJson(*FindEffect("vignette"))["folder"].AsString() == "Video Effects");
+
+	// Keyed vignette 0 -> 1 over the clip's first two seconds, a constant transform scale and a label colour.
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			EditClip& clip = *s.FindClip(a);
+			const std::string id = AddClipEffect(clip, "vignette").Id;
+			KeyClipEffect(clip, id, "amount", 0.0, Json(0.0));
+			KeyClipEffect(clip, id, "amount", 2.0, Json(5.0)); // Clamped to 1.
+			KeyClipTransform(clip, "scale", 0.0, 2.0f, Ease::Linear, true);
+			clip.Color = "#ff8800";
+			return 0;
+		});
+	SWIM_CHECK_THROWS(AddClipEffect(*f.Main().FindClip(a), "nope"), std::invalid_argument);
+	EditHit hit = ResolveVideo(f.Project, f.Main(), 1.0);
+	SWIM_REQUIRE(hit.Clip && hit.Clip->Id == a);
+	SWIM_CHECK_NEAR(hit.Effects.Vignette, 0.5f, 1e-4f);
+	SWIM_CHECK_NEAR(hit.Transform.Scale, 2.0f, 1e-6f);
+
+	// Disabled effects are skipped; saving keeps the stack, transform and colour.
+	f.Main().FindClip(a)->Stack[0].Enabled = false;
+	SWIM_CHECK(ResolveVideo(f.Project, f.Main(), 1.0).Effects.Vignette == 0.0f);
+	f.Main().FindClip(a)->Stack[0].Enabled = true;
+	const EditProject loaded = EditProject::FromJson(f.Project.ToJson());
+	const EditClip& copy = *loaded.FindSequence(f.Main().Id)->FindClip(a);
+	SWIM_CHECK(copy.Color == "#ff8800" && copy.Stack.size() == 1 && copy.Stack[0].Effect == "vignette");
+	SWIM_CHECK(ToJson(copy.Stack[0]) == ToJson(f.Clip(a).Stack[0]) && ToJson(copy.Transform) == ToJson(f.Clip(a).Transform));
+}
+
+SWIM_TEST("Replay.Edit", "ShaderTransitionsAlignOnTheirCutAndShowBothSides")
+{
+	Fixture f("swim-edit-shader-transition");
+	const ClipId a = f.Edit(
+		[&](EditSequence& s)
+		{
+			return InsertClip(f.Project, s, "V1", f.One, 0.0, 4.0, 0.0);
+		});
+	const ClipId b = f.Edit(
+		[&](EditSequence& s)
+		{
+			return InsertClip(f.Project, s, "V1", f.Two, 1.0, 3.0, 4.0);
+		});
+	SWIM_REQUIRE(
+		TransitionLibrary().size() >= 8 && FindTransition("whip_pan") && FindTransition("whip_pan")->Program == "TransitionWhipPan");
+	SWIM_CHECK(ToJson(*FindTransition("light_leak"))["folder"].AsString() == "Transitions");
+
+	// Centred on the cut at 4 s over 1 s, eased; colours take three slots.
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			ApplyTransition(s, FindJoin(s, "V1", 4.1), "dip_to_white", 1.0, std::nullopt, Json::Parse(R"({"hold":0.5})"), Ease::Smooth);
+			return 0;
+		});
+	SWIM_CHECK(f.Clip(b).Enter.Name == "dip_to_white" && f.Clip(b).Enter.Kind == TransitionKind::Cut);
+	SWIM_CHECK_THROWS(ApplyTransition(f.Main(), b, "nope"), std::invalid_argument);
+	SWIM_CHECK(!ResolveTransition(f.Project, f.Main(), 3.4).Active);
+	EditTransitionView v = ResolveTransition(f.Project, f.Main(), 3.75);
+	SWIM_REQUIRE(v.Active);
+	SWIM_CHECK(v.FromLive && v.FromClip == a && v.ToClip == b && v.Program == "TransitionDip");
+	SWIM_CHECK_NEAR(v.LinearProgress, 0.25f, 1e-5f);
+	SWIM_CHECK(v.Progress < v.LinearProgress); // Smooth eases in.
+	SWIM_CHECK_NEAR(v.ToSource, 0.75, 1e-9);   // Before b's in-point (1 s): its handle.
+	SWIM_CHECK(v.Params[0] == 1.0f && v.Params[1] == 1.0f && v.Params[2] == 1.0f && v.Params[3] == 0.5f);
+	v = ResolveTransition(f.Project, f.Main(), 4.25);
+	SWIM_CHECK(v.Active && !v.FromLive && std::abs(v.FromSource - 4.25) < 1e-9); // a played on past its end.
+
+	// Start-aligned: all after the cut. Saved and loaded alike.
+	f.Main().FindClip(b)->Enter.Align = TransitionAlign::Start;
+	SWIM_CHECK(!ResolveTransition(f.Project, f.Main(), 3.75).Active && ResolveTransition(f.Project, f.Main(), 4.9).Active);
+	const EditProject loaded = EditProject::FromJson(f.Project.ToJson());
+	const Transition& saved = loaded.FindSequence(f.Main().Id)->FindClip(b)->Enter;
+	SWIM_CHECK(saved.Name == "dip_to_white" && saved.Align == TransitionAlign::Start && saved.Easing.Kind == Ease::Smooth);
+	SWIM_CHECK(saved.Numbers.at("hold") == 0.5f && saved.Duration == 1.0);
+}
+
+SWIM_TEST("Replay.Edit", "TextClipsShowOverThePictureAndSave")
+{
+	Fixture f("swim-edit-text");
+	const ClipId a = f.Edit(
+		[&](EditSequence& s)
+		{
+			return InsertClip(f.Project, s, "V1", f.One, 0.0, -1.0, 0.0);
+		});
+	TextLayer title;
+	title.Text = "Final round\nGo";
+	title.Stroke = 0.05f;
+	title.Shadow.Opacity = 0.5f;
+	const ClipId t = f.Edit(
+		[&](EditSequence& s)
+		{
+			AddTrack(s, TrackKind::Video);
+			return AddTextClip(f.Project, s, "V2", 0.5, 2.0, title);
+		});
+	SWIM_CHECK(f.Clip(t).Name == "Final round");
+
+	// The picture comes from V1 under the title; the title is listed with its keyed placement.
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			EditClip& clip = *s.FindClip(t);
+			KeyClipTransform(clip, "opacity", clip.SourceAt(0.5), 0.0f, Ease::Linear, false);
+			KeyClipTransform(clip, "opacity", clip.SourceAt(1.5), 1.0f, Ease::Linear, false);
+			clip.Text->WorldPosition.Set(clip.SourceAt(0.5), Vec3{ 1.0f, 2.0f, 3.0f });
+			return 0;
+		});
+	const EditHit hit = ResolveVideo(f.Project, f.Main(), 1.0);
+	SWIM_REQUIRE(hit.Clip && hit.Clip->Id == a);
+	const auto texts = ResolveTexts(f.Project, f.Main(), 1.0);
+	SWIM_REQUIRE(texts.size() == 1 && texts[0].Clip == t);
+	SWIM_CHECK_NEAR(texts[0].Transform.Opacity, 0.5f, 1e-4f);
+	SWIM_CHECK(texts[0].Position[1] == 2.0f && texts[0].Layer.Text == title.Text);
+	SWIM_CHECK(ResolveTexts(f.Project, f.Main(), 3.0).empty());
+
+	// Partial updates keep the rest; saving keeps the layer and its tracks.
+	const TextLayer changed = TextLayerFromJson(Json::Parse(R"({"size":0.2,"align":"left"})"), title);
+	SWIM_CHECK(changed.Size == 0.2f && changed.Align == TextAlign::Left && changed.Stroke == title.Stroke);
+	const EditProject loaded = EditProject::FromJson(f.Project.ToJson());
+	const EditClip& copy = *loaded.FindSequence(f.Main().Id)->FindClip(t);
+	SWIM_REQUIRE(copy.Text);
+	SWIM_CHECK(ToJson(*copy.Text) == ToJson(*f.Clip(t).Text));
+	SWIM_CHECK_THROWS(AddTextClip(f.Project, f.Main(), "A1", 0.0, 1.0, title), EditError);
+}
+
+SWIM_TEST("Replay.Edit", "ModelImportsPlaceKeyedSceneObjectsInAClip")
+{
+	Fixture f("swim-edit-objects");
+	std::filesystem::create_directories(f.Dir.Path / "crate" / "tex");
+	std::ofstream(f.Dir.Path / "crate" / "crate.gltf")
+		<< R"({"asset":{"version":"2.0"},"buffers":[{"uri":"crate.bin","byteLength":4}],"images":[{"uri":"tex/wood.png"},{"uri":"data:image/png;base64,AA=="}]})";
+	std::ofstream(f.Dir.Path / "crate" / "crate.bin") << "abcd";
+	std::ofstream(f.Dir.Path / "crate" / "tex" / "wood.png") << "png";
+	const std::string model = ImportMedia(f.Project, f.Dir.Path / "crate" / "crate.gltf", BinKind::Model).Id;
+	const BinItem& item = *f.Project.FindBin(model);
+	SWIM_CHECK(item.Path == "media/models/crate/crate.gltf");
+	SWIM_CHECK(std::filesystem::exists(f.Project.Resolve("media/models/crate/crate.bin")) &&
+		std::filesystem::exists(f.Project.Resolve("media/models/crate/tex/wood.png")));
+
+	const ClipId a = f.Edit(
+		[&](EditSequence& s)
+		{
+			return InsertClip(f.Project, s, "V1", f.One, 0.0, -1.0, 0.0);
+		});
+	const std::string id = f.Edit(
+		[&](EditSequence& s)
+		{
+			EditClip& clip = *s.FindClip(a);
+			SceneObject object;
+			object.Model = model;
+			object.Animation = ObjectAnimation{ "Spin", 1.0, 2.0f, 0.0, true };
+			const std::string added = AddObject(f.Project, clip, object);
+			SceneObject& o = *FindObject(clip, added);
+			KeyObject(o, "position", 0.0, Json::Parse("[0, 0, 0]"));
+			KeyObject(o, "position", 2.0, Json::Parse("[4, 0, 0]"));
+			KeyObject(o, "scale", 0.0, Json(2.0));
+			KeyObject(o, "roughness", 0.0, Json(0.25));
+			return added;
+		});
+	SWIM_CHECK(id == "obj-1" && f.Clip(a).Objects[0].Name == "crate" && f.Clip(a).Objects[0].Material);
+	SWIM_CHECK_THROWS(KeyObject(*FindObject(*f.Main().FindClip(a), id), "nope", 0.0, Json(1.0)), std::invalid_argument);
+
+	// Evaluated at the clip's source time, with the model file resolved.
+	const EditHit hit = ResolveVideo(f.Project, f.Main(), 1.0);
+	const auto objects = ResolveObjects(f.Project, hit);
+	SWIM_REQUIRE(objects.size() == 1);
+	SWIM_CHECK_NEAR(objects[0].Position[0], 2.0f, 1e-4f);
+	SWIM_CHECK(objects[0].Scale[1] == 2.0f && objects[0].Roughness == 0.25f && !objects[0].Tint);
+	SWIM_CHECK(objects[0].Animate && objects[0].AnimationClip == "Spin");
+	SWIM_CHECK_NEAR(objects[0].AnimationTime, 0.0, 1e-9);
+	SWIM_CHECK(std::filesystem::path(objects[0].ModelPath) == f.Project.Resolve(item.Path));
+
+	// Saved with the clip; a null component removes it.
+	const EditProject loaded = EditProject::FromJson(f.Project.ToJson());
+	const EditClip& copy = *loaded.FindSequence(f.Main().Id)->FindClip(a);
+	SWIM_REQUIRE(copy.Objects.size() == 1);
+	SWIM_CHECK(ToJson(copy.Objects[0]) == ToJson(f.Clip(a).Objects[0]) && loaded.FindBin(model)->Kind == BinKind::Model);
+	SWIM_CHECK(!SceneObjectFromJson(Json::Parse(R"({"material":null})"), copy.Objects[0]).Material);
+}
+
+SWIM_TEST("Replay.Edit", "CameraPathsShowOneAtATimeStitchAndMigrateDirectorRigs")
+{
+	ReplayProject p;
+	const auto key = [](float x)
+	{
+		CameraPathKey k;
+		k.Position = Vec3{ x, 0.0f, 0.0f };
+		return k;
+	};
+
+	// Path A keys 1..5, path B 3..4: B cuts A short, and after B the clip's own camera is back.
+	const std::string a = AddCameraPath(p);
+	KeyCameraPath(p, a, 1.0, key(0.0f));
+	KeyCameraPath(p, a, 5.0, key(1.0f));
+	const std::string b = AddCameraPath(p);
+	SWIM_CHECK(a == "path-1" && b == "path-2");
+	KeyCameraPath(p, b, 3.0, key(2.0f));
+	KeyCameraPath(p, b, 4.0, key(3.0f));
+	SWIM_CHECK(p.ActiveShot(2.0) && p.ActiveShot(2.0)->Camera == a);
+	SWIM_CHECK(p.ActiveShot(3.5) && p.ActiveShot(3.5)->Camera == b);
+	SWIM_CHECK(!p.ActiveShot(4.5) && !p.ActiveShot(0.5));
+	auto paths = ListCameraPaths(p);
+	SWIM_REQUIRE(paths.size() == 2);
+	SWIM_CHECK(paths[0].Start == 1.0 && paths[0].End == 3.0 && paths[0].Last == 5.0);
+
+	// Moving and removing keys re-derive the ranges; stitching joins B onto A.
+	SWIM_CHECK(MoveCameraPathKey(p, b, 4.0, 6.0) && p.ActiveShot(5.5)->Camera == b);
+	SWIM_CHECK(RemoveCameraPathKey(p, b, 6.0) && !p.ActiveShot(5.5));
+	StitchCameraPaths(p, a, b);
+	paths = ListCameraPaths(p);
+	SWIM_REQUIRE(paths.size() == 1);
+	SWIM_CHECK(paths[0].Keys.size() == 3 && p.ActiveShot(4.0)->Camera == a && p.Shots.size() == 1);
+	SWIM_CHECK_THROWS(StitchCameraPaths(p, a, "path-9"), std::invalid_argument);
+
+	// A director rig with cuts becomes a path; its cuts and the cut back go, others stay.
+	ReplayProject old;
+	CameraRig& rig = old.Cameras["wide"];
+	rig.Name = "wide";
+	rig.Position.Set(10.0, Vec3{ 0.0f, 0.0f, 0.0f });
+	rig.Position.Set(12.0, Vec3{ 1.0f, 0.0f, 0.0f });
+	old.Cameras["still"].Name = "still";
+	old.SetCut(10.0, "wide");
+	old.SetCut(12.0, "");
+	old.SetCut(20.0, "still");
+	SWIM_CHECK(MigrateDirectorRigs(old) == 1);
+	SWIM_CHECK(old.Cameras.contains("path-1") && !old.Cameras.contains("wide"));
+	SWIM_CHECK(old.Cuts.size() == 1 && old.Cuts[0].Camera == "still");
+	SWIM_CHECK(old.ActiveShot(11.0) && old.ActiveShot(11.0)->Camera == "path-1");
+}
+
+SWIM_TEST("Replay.Edit", "CameraLayersDriveTheClipsBelowTopMostWinsAndResetOutOfRange")
+{
+	Fixture f("swim-edit-camera-layers");
+	const auto at = [](float x, float y)
+	{
+		CameraPathKey k;
+		k.Position = Vec3{ x, y, 0.0f };
+		return k;
+	};
+	ClipId a = NoClip;
+	ClipId low = NoClip;
+	ClipId high = NoClip;
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			a = InsertClip(f.Project, s, "V1", f.One, 0.0, 4.0, 0.0);
+			low = AddCameraLayerClip(f.Project, s, "", 1.0, 2.0); // 1..3 on a new camera track on top.
+			KeyCameraLayer(*s.FindClip(low), 1.0, at(0.0f, 0.0f), Ease::Linear);
+			KeyCameraLayer(*s.FindClip(low), 3.0, at(10.0f, 0.0f), Ease::Linear);
+			high = AddCameraLayerClip(f.Project, s, AddTrack(s, TrackKind::Camera), 2.0, 0.5); // 2..2.5, above.
+			KeyCameraLayer(*s.FindClip(high), 2.0, at(0.0f, 5.0f), Ease::Linear);
+			return 0;
+		});
+	const EditSequence& s = f.Main();
+	const EditTrack* lowTrack = nullptr;
+	s.FindClip(low, &lowTrack);
+	SWIM_REQUIRE(lowTrack && lowTrack->Kind == TrackKind::Camera && lowTrack->Id == "C1");
+
+	// Only over its own range, the top-most wins, and only for tracks below it.
+	SWIM_CHECK(!ResolveCameraLayer(s, 0.5, 0));
+	SWIM_CHECK(ResolveCameraLayer(s, 1.5, 0) == s.FindClip(low));
+	SWIM_CHECK(ResolveCameraLayer(s, 2.2, 0) == s.FindClip(high));
+	SWIM_CHECK(ResolveCameraLayer(s, 2.7, 0) == s.FindClip(low));
+	SWIM_CHECK(!ResolveCameraLayer(s, 3.5, 0));
+	SWIM_CHECK(!ResolveCameraLayer(s, 1.5, static_cast<int>(lowTrack - s.Tracks.data())));
+	const auto keys = ListCameraLayerKeys(*s.FindClip(low));
+	SWIM_REQUIRE(keys.size() == 2);
+	SWIM_CHECK_NEAR(keys[0].Time, 1.0, 1e-9);
+	SWIM_CHECK_NEAR(keys[1].Source, 2.0, 1e-9);
+	SWIM_CHECK(keys[1].Position && (*keys[1].Position)[0] == 10.0f);
+	SWIM_CHECK(Content(EditProject::FromJson(f.Project.ToJson())) == Content(f.Project)); // Saved and loaded as is.
+
+	auto store = std::make_shared<ReplayAssetStore>();
+	SWIM_REQUIRE(store->Open(f.Project.AssetFolder()));
+	EditPlayer player({ .Store = store });
+	player.Open(f.Project);
+	const EditView& v = player.GetView();
+	const auto cameraX = [&]
+	{
+		return v.Primary->GetView().Camera.Position[0];
+	};
+
+	player.Seek(1.5);
+	SWIM_REQUIRE(v.PrimaryClip == a && v.Primary && v.CameraLayer == low);
+	SWIM_CHECK(v.Primary->GetView().Camera.Valid);
+	SWIM_CHECK_NEAR(cameraX(), 2.5f, 1e-4f);
+	SWIM_CHECK_NEAR(v.CameraLayerSource, 0.5, 1e-9);
+	player.Seek(2.2);
+	SWIM_CHECK(v.CameraLayer == high && std::abs(v.Primary->GetView().Camera.Position[1] - 5.0f) < 1e-4f);
+
+	// Out of range the clip's own camera is back; seeking back brings the layer back.
+	player.Seek(3.5);
+	SWIM_CHECK(v.CameraLayer == NoClip && !v.Primary->HasCameraOverride());
+	SWIM_CHECK(!v.Primary->GetView().Camera.Valid || v.Primary->GetView().Camera.Camera != "layer");
+	player.Seek(1.5);
+	SWIM_CHECK(v.CameraLayer == low && v.Primary->HasCameraOverride());
+	SWIM_CHECK_NEAR(cameraX(), 2.5f, 1e-4f);
+
+	// Playing through follows the keys.
+	player.Play();
+	player.Update(0.5);
+	player.Pause();
+	SWIM_CHECK(v.CameraLayer == high);
+	player.Seek(2.75);
+	SWIM_CHECK_NEAR(cameraX(), 8.75f, 1e-4f);
+
+	// Closing drops it all: nothing carries over.
+	player.Close();
+	SWIM_CHECK(v.CameraLayer == NoClip && !v.Primary && !v.Fx.Active());
+
+	ReplayPlayer direct;
+	SWIM_REQUIRE(direct.Open(f.Dir.Path / "one.swrp"));
+	CameraLayer layer;
+	layer.Rig.Position.Set(0.0, Vec3{ 1.0f, 2.0f, 3.0f });
+	direct.SetCameraOverride(&layer, 1.0, 0.0);
+	SWIM_CHECK(direct.HasCameraOverride() && direct.GetView().Camera.Position[2] == 3.0f);
+	direct.Close();
+	SWIM_CHECK(!direct.HasCameraOverride());
+}
+
+SWIM_TEST("Replay.Edit", "NextClipCarriesTheCameraLayerItWillShowBeforeTheCut")
+{
+	Fixture f("swim-edit-next-camera-layer");
+	ClipId b = NoClip;
+	ClipId layer = NoClip;
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			InsertClip(f.Project, s, "V1", f.One, 0.0, 2.0, 0.0);
+			b = InsertClip(f.Project, s, "V1", f.Two, 0.0, 2.0, 2.0);
+			layer = AddCameraLayerClip(f.Project, s, "", 1.5, 2.0); // 1.5..3.5, over the cut at 2.
+			CameraPathKey k;
+			k.Position = Vec3{ 0.0f, 0.0f, 0.0f };
+			KeyCameraLayer(*s.FindClip(layer), 1.5, k, Ease::Linear);
+			k.Position = Vec3{ 20.0f, 0.0f, 0.0f };
+			KeyCameraLayer(*s.FindClip(layer), 3.5, k, Ease::Linear);
+			return 0;
+		});
+
+	auto store = std::make_shared<ReplayAssetStore>();
+	SWIM_REQUIRE(store->Open(f.Project.AssetFolder()));
+	EditPlayer player({ .Store = store });
+	player.Open(f.Project);
+	const EditView& v = player.GetView();
+
+	// A second before the cut: the next clip already looks through the layer, where it will be at 2.
+	player.Seek(1.0);
+	SWIM_REQUIRE(v.Next != nullptr);
+	SWIM_CHECK(v.NextClip == b);
+	SWIM_CHECK(v.CameraLayer == NoClip); // The layer starts at 1.5: the clip showing has its own camera.
+	SWIM_CHECK(v.Next->HasCameraOverride());
+	SWIM_CHECK(v.Next->GetView().Camera.Valid);
+	SWIM_CHECK_NEAR(v.Next->GetView().Camera.Position[0], 5.0f, 1e-3f);
+
+	// At the cut the same camera shows.
+	player.Seek(2.0);
+	SWIM_REQUIRE(v.PrimaryClip == b && v.Primary);
+	SWIM_CHECK(v.CameraLayer == layer);
+	SWIM_CHECK_NEAR(v.Primary->GetView().Camera.Position[0], 5.0f, 1e-3f);
+}
+
+SWIM_TEST("Replay.Edit", "PlaybackShowsEachClipOnlyFromItsCutWithPrerollAndReachesTheEnd")
+{
+	for (const bool crossfade : { false, true })
+	{
+		Fixture f(crossfade ? "swim-edit-cut-timing-xf" : "swim-edit-cut-timing");
+		ClipId a = NoClip;
+		ClipId b = NoClip;
+		ClipId c = NoClip;
+		ClipId layer = NoClip;
+		f.Edit(
+			[&](EditSequence& s)
+			{
+				a = InsertClip(f.Project, s, "V1", f.One, 0.0, 2.0, 0.0);	// 0..2
+				b = InsertClip(f.Project, s, "V1", f.Two, 1.0, 3.0, 2.5);	// 2.5..4.5, after a gap.
+				c = InsertClip(f.Project, s, "V1", f.One, 0.0, 2.0, 4.5);	// 4.5..6.5
+				s.FindClip(c)->Speed = 1.5;									// Source 0..3.
+				layer = AddCameraLayerClip(f.Project, s, "", 4.0, 2.0);		// 4..6, over the cut at 4.5.
+				CameraPathKey k;
+				k.Position = Vec3{ 1.0f, 2.0f, 3.0f };
+				KeyCameraLayer(*s.FindClip(layer), 4.0, k, Ease::Linear);
+
+				if (crossfade)
+				{
+					s.FindClip(c)->Enter.Kind = TransitionKind::Crossfade;
+					s.FindClip(c)->Enter.Duration = 0.5;
+				}
+
+				return 0;
+			});
+		const EditSequence& s = f.Main();
+		SWIM_CHECK_NEAR(s.Length(), 6.5, 1e-9);
+
+		auto store = std::make_shared<ReplayAssetStore>();
+		SWIM_REQUIRE(store->Open(f.Project.AssetFolder()));
+		EditPlayer player({ .Store = store });
+		player.Open(f.Project);
+		int prerolls = 0;
+		// A preroll as a host does it: peek the next clip a second ahead (warming) and look at it.
+		player.SetPreroll(1.0,
+			[&](ReplayPlayer& next, const EditClip&)
+			{
+				++prerolls;
+				(void)next.Peek(next.GetTime() + 1.0);
+				(void)next.GetView();
+			});
+		const EditView& v = player.GetView();
+		SWIM_CHECK_NEAR(player.GetLength(), 6.5, 1e-9);
+
+		// The clip a timeline time shows (the outgoing one through a crossfade) and its source.
+		const auto expected = [&](double t, ClipId& id) -> double
+		{
+			id = NoClip;
+
+			for (const ClipId candidate : { a, b, c })
+			{
+				const EditClip& clip = *s.FindClip(candidate);
+
+				if (t >= clip.Start - 1e-9 && t < clip.End() - 1e-9)
+				{
+					id = candidate;
+					return clip.SourceAt(t);
+				}
+			}
+
+			return 0.0;
+		};
+
+		// Seeking either side of every cut.
+		for (const double cut : { 2.0, 2.5, 4.5 })
+		{
+			for (const double t : { cut - 0.01, cut + 0.01 })
+			{
+				player.Seek(t);
+				ClipId id = NoClip;
+				const double source = expected(t, id);
+
+				if (crossfade && cut == 4.5 && t < cut)
+				{
+					SWIM_CHECK(v.PrimaryClip == b); // The crossfade comes in over the cut, not before b's frames end.
+					continue;
+				}
+
+				if (crossfade && cut == 4.5)
+				{
+					SWIM_CHECK(v.PrimaryClip == c || v.SecondaryClip == c);
+					continue;
+				}
+
+				SWIM_CHECK_MESSAGE(v.PrimaryClip == id, ("at " + std::to_string(t)).c_str());
+
+				if (id != NoClip && v.Primary)
+				{
+					SWIM_CHECK_NEAR(v.Primary->GetTime(), source, 1e-6);
+				}
+			}
+		}
+
+		// Playing through: every frame shows the clip under the playhead at its source time, the
+		// next clip never shows before its cut, and the playhead reaches the end.
+		player.Seek(0.0);
+		player.Play();
+		int wrong = 0;
+		int early = 0;
+		double last = 0.0;
+
+		for (int frame = 0; frame < 1000 && player.IsPlaying(); ++frame)
+		{
+			player.Update(1.0 / 60.0);
+			const double t = v.Time;
+			last = t;
+			ClipId id = NoClip;
+			const double source = expected(t, id);
+			const bool fading = crossfade && t > 4.5 - 0.5 && t < 4.5 + 0.5;
+
+			for (const ClipId shown : { v.PrimaryClip, v.SecondaryClip })
+			{
+				if (shown != NoClip && t < s.FindClip(shown)->Start - 1e-6 && !(fading && shown == c))
+				{
+					++early;
+				}
+			}
+
+			// On a cut's own frame either side is right (the player holds the outgoing clip's last
+			// frame within its epsilon).
+			const bool onCut = std::abs(t - 2.0) < 1e-6 || std::abs(t - 2.5) < 1e-6 || std::abs(t - 4.5) < 1e-6 || std::abs(t - 6.5) < 1e-6;
+
+			if (fading || onCut)
+			{
+				continue;
+			}
+
+			if (v.PrimaryClip != id || (id != NoClip && (!v.Primary || std::abs(v.Primary->GetTime() - source) > 1e-6)))
+			{
+				++wrong;
+			}
+		}
+
+		SWIM_CHECK_EQUAL(early, 0);
+		SWIM_CHECK_EQUAL(wrong, 0);
+		SWIM_CHECK_NEAR(last, 6.5, 1e-9);
+		SWIM_CHECK(prerolls >= 2);
+	}
+}
+
+SWIM_TEST("Replay.Edit", "LoadMovesClipCameraPathsOntoCameraLayers")
+{
+	Fixture f("swim-edit-camera-migrate");
+	ClipId a = NoClip;
+	ApplyEdit(f.Project,
+		[&](EditProject& p)
+		{
+			EditSequence& s = p.GetMain();
+			a = InsertClip(p, s, "V1", f.One, 0.5, 4.0, 2.0); // Source 0.5..4 at 2..5.5.
+			ReplayProject& scene = s.FindClip(a)->Project;
+			CameraPathKey k;
+			k.Position = Vec3{ 1.0f, 0.0f, 0.0f };
+			const std::string path = AddCameraPath(scene);
+			KeyCameraPath(scene, path, 1.0, k);
+			KeyCameraPath(scene, path, 3.0, k);
+			CameraRig& wide = scene.Cameras["wide"];
+			wide.Name = "wide";
+			wide.Position.Set(0.2, Vec3{ 0.0f, 0.0f, 0.0f });
+			wide.Position.Set(0.8, Vec3{ 1.0f, 0.0f, 0.0f });
+			scene.Cameras["still"].Name = "still";
+			scene.SetCut(0.0, "wide");
+			scene.SetCut(1.0, "");
+			scene.SetCut(3.5, "still");
+		});
+
+	// Undo snapshots (FromJson) keep it as it was; loading the saved project moves it.
+	SWIM_CHECK(EditProject::FromJson(f.Project.ToJson()).GetMain().FindClip(a)->Project.Cameras.contains("wide"));
+	SWIM_REQUIRE(f.Project.Save(f.Dir.Path / "saved"));
+	EditProject loaded;
+	SWIM_REQUIRE(loaded.Load(f.Dir.Path / "saved"));
+	const EditSequence& s = loaded.GetMain();
+	const EditClip& clip = *s.FindClip(a);
+	SWIM_CHECK(!clip.Project.Cameras.contains("wide") && !clip.Project.Cameras.contains("path-1") && clip.Project.Shots.empty());
+	SWIM_REQUIRE(clip.Project.Cuts.size() == 1);
+	SWIM_CHECK(clip.Project.Cuts[0].Camera == "still"); // Static cameras stay in the clip.
+
+	// The cut camera over what it showed (source 0.5..1), the path over its span above it.
+	const EditTrack* wideTrack = nullptr;
+	const EditTrack* pathTrack = nullptr;
+	const EditClip* wide = ResolveCameraLayer(s, 2.2);
+	const EditClip* path = ResolveCameraLayer(s, 3.0);
+	SWIM_REQUIRE(wide && path && wide != path);
+	s.FindClip(wide->Id, &wideTrack);
+	s.FindClip(path->Id, &pathTrack);
+	SWIM_CHECK_NEAR(wide->Start, 2.0, 1e-9);
+	SWIM_CHECK_NEAR(wide->End(), 2.5, 1e-9);
+	SWIM_CHECK_NEAR(wide->SourceAt(2.2), 0.7, 1e-9);
+	SWIM_CHECK(wide->Camera->Rig.Position.Keys.size() == 2 && wide->Camera->Rig.Position.Keys[0].Time == 0.2);
+	SWIM_CHECK_NEAR(path->Start, 2.5, 1e-9);
+	SWIM_CHECK_NEAR(path->End(), 4.5, 1e-9);
+	SWIM_CHECK(wideTrack->Kind == TrackKind::Camera && pathTrack > wideTrack);
+	SWIM_CHECK(!ResolveCameraLayer(s, 5.0));
+	SWIM_CHECK(ValidateSequence(s).empty());
+
+	// Loading again changes nothing.
+	SWIM_REQUIRE(loaded.Save(f.Dir.Path / "again"));
+	EditProject again;
+	SWIM_REQUIRE(again.Load(f.Dir.Path / "again"));
+	SWIM_CHECK(Content(again) == Content(loaded));
+}
+
+SWIM_TEST("Replay.Edit", "MagnetSnapsEitherClipEdgeToThePlayheadAndEdges")
+{
+	Fixture f("swim-edit-magnet");
+	ClipId a = NoClip;
+	ClipId b = NoClip;
+	f.Edit(
+		[&](EditSequence& s)
+		{
+			a = InsertClip(f.Project, s, "V1", f.One, 0.0, 2.0, 0.0);
+			b = InsertClip(f.Project, s, "V1", f.Two, 0.0, 1.0, 5.0);
+			return 0;
+		});
+
+	// b (1 s long) dropped near a's end snaps its start there; near the playhead, its end.
+	SWIM_CHECK_NEAR(SnapClipStart(f.Main(), b, 2.05, 0.1), 2.0, 1e-9);
+	SWIM_CHECK_NEAR(SnapClipStart(f.Main(), b, 2.96, 0.1, 4.0), 3.0, 1e-9);
+	SWIM_CHECK(SnapClipStart(f.Main(), b, 3.5, 0.1, 9.0) == 3.5);
+	SWIM_CHECK(SnapClipStart(f.Main(), b, 2.05, 0.0) == 2.05);
+
+	// The razor leaves the rest of the track where it was.
+	SplitClip(f.Project, f.Main(), a, 1.0);
+	SWIM_CHECK(f.Clip(b).Start == 5.0 && f.Main().FindTrack("V1")->Clips.size() == 3);
+}
+
+SWIM_TEST("Replay.Edit", "BeatHitsBurstOnBeatsBarsAndMarkers")
+{
+	Fixture f("swim-edit-beat-hits");
+	const ClipId a = f.Edit(
+		[&](EditSequence& s)
+		{
+			return InsertClip(f.Project, s, "V1", f.One, 0.0, -1.0, 0.0);
+		});
+	f.Main().Grid.Bpm = 120.0; // Beats every 0.5 s, bars every 2 s.
+	SWIM_CHECK(FindEffect("beat_zoom_pulse")->Category == "Beat Hits" && BeatHitPresets().size() == 6);
+
+	BeatHitDesc zoom;
+	zoom.Effect = "beat_zoom_pulse";
+	zoom.From = 0.0;
+	zoom.To = 2.0;
+	const BeatHitResult beats = f.Edit(
+		[&](EditSequence& s)
+		{
+			return ApplyBeatHits(f.Project, s, a, zoom);
+		});
+	SWIM_CHECK(beats.Hits == 4);
+
+	// Full punch on a beat, settled between them; the clip transform carries it.
+	SWIM_CHECK_NEAR(ResolveVideo(f.Project, f.Main(), 1.0).Transform.Scale, 1.15f, 1e-4f);
+	SWIM_CHECK_NEAR(ResolveVideo(f.Project, f.Main(), 1.45).Transform.Scale, 1.0f, 1e-3f);
+	SWIM_CHECK(ResolveVideo(f.Project, f.Main(), 3.0).Transform.Scale == 1.0f);
+
+	// Bars, and marked anchors of a kind; a flash hit lights the frame on its anchor.
+	BeatHitDesc flash;
+	flash.Effect = "beat_flash_hit";
+	flash.Anchor = BeatHitAnchor::Bar;
+	SWIM_CHECK(f.Edit(
+					[&](EditSequence& s)
+					{
+						return ApplyBeatHits(f.Project, s, a, flash);
+					})
+				   .Hits == 2);
+	SWIM_CHECK(ResolveVideo(f.Project, f.Main(), 2.0).Effects.Flash > 0.9f);
+	f.Main().Markers.push_back({ "drop", 3.25, "cue" });
+	flash.Anchor = BeatHitAnchor::Marker;
+	flash.MarkerKind = "cue";
+	flash.Effect = "beat_spin_hit";
+	SWIM_CHECK(ApplyBeatHits(f.Project, f.Main(), a, flash).Hits == 1);
+	SWIM_CHECK_NEAR(ResolveVideo(f.Project, f.Main(), 3.25).Transform.Rotation, 360.0f, 1e-3f);
+	flash.MarkerKind = "nope";
+	SWIM_CHECK_THROWS(ApplyBeatHits(f.Project, f.Main(), a, flash), EditError);
+}
+
+SWIM_TEST("Replay.Edit", "RecordedMarkersSurfaceOnClipsSnapSuggestAndRetime")
+{
+	TempDir dir("swim-edit-recorded-markers");
+	const std::filesystem::path path = dir.Path / "fight.swrp";
+	{
+		SlideSource source;
+		ReplayRecorder recorder;
+		SWIM_REQUIRE(recorder.Start(path, {}));
+		recorder.AddSource(source);
+
+		for (int frame = 0; frame <= 40; ++frame)
+		{
+			recorder.Capture(frame * 0.1);
+
+			if (frame == 10)
+			{
+				recorder.RecordMarker(
+					{ std::numeric_limits<double>::quiet_NaN(), "hit", 7, { 9 }, 4.0f, { "combo" }, { { "damage", "4" } } });
+			}
+		}
+
+		recorder.RecordMarker({ 2.5, "kill", 7, { 9 }, 0.0f, {}, {} });
+		recorder.RecordMarker({ 2.7, "hit", 9, {}, 1.0f, {}, {} });
+		SWIM_REQUIRE(recorder.Stop());
+	}
+
+	// Saved in the index (and read back sorted), with their payloads.
+	ReplayReader reader;
+	SWIM_REQUIRE(reader.Open(path));
+	SWIM_REQUIRE(reader.GetMarkers().size() == 3);
+	SWIM_CHECK(
+		reader.GetMarkers()[0].Time == 1.0 && reader.GetMarkers()[0].Data[0].second == "4" && reader.GetMarkers()[0].Tags[0] == "combo");
+
+	// On a clip trimmed to start at 0.5 s and placed at 10 s: sequence times follow the trim.
+	EditProject project;
+	project.SetFolder(dir.Path / "edit");
+	const std::string rec = ImportMedia(project, path, BinKind::Recording).Id;
+	EditSequence& s = project.GetMain();
+	const ClipId clip = InsertClip(project, s, "V1", rec, 0.5, 4.0, 10.0);
+	auto markers = SequenceMarkers(project, s);
+	SWIM_REQUIRE(markers.size() == 3);
+	SWIM_CHECK_NEAR(markers[0].Time, 10.5, 1e-6);
+	SWIM_CHECK(markers[0].Clip == clip && markers[1].Marker.Kind == "kill");
+	MarkerFilter kills;
+	kills.Kinds = { "kill" };
+	SWIM_CHECK(SequenceMarkers(project, s, kills).size() == 1);
+	MarkerFilter about9;
+	about9.Subject = 9;
+	SWIM_CHECK(SequenceMarkers(project, s, about9).size() == 3);
+
+	// Snap targets, suggestions (the kill weighs most; the hit 0.2 s later is too close).
+	const std::vector<double> times = MarkerTimes(markers);
+	SWIM_CHECK_NEAR(SnapTime(s, 12.05, 0.1, std::nullopt, NoClip, times), 12.0, 1e-6);
+	SuggestDesc desc;
+	desc.KindWeights = { { "kill", 10.0f }, { "hit", 1.0f } };
+	const auto suggested = SuggestAnchors(markers, desc);
+	SWIM_REQUIRE(suggested.size() == 2);
+	SWIM_CHECK(suggested[0].Marker.Marker.Kind == "hit" && suggested[1].Marker.Marker.Kind == "kill");
+
+	// Retime: the kill (source 2.5) lands on source 2.8; the clip's remap plays it there.
+	AnchorRetimeDesc retime;
+	retime.From = 0.5;
+	retime.To = 4.0;
+	retime.ContentAnchors = { { 2.5, 2.8 } };
+	RetimeToAnchors(s.FindClip(clip)->Project, retime, 4.0);
+	SWIM_CHECK_NEAR(SourceTimeOfRecording(s.FindClip(clip)->Project, 2.5), 2.8, 2e-3);
+}
+
+SWIM_TEST("Replay.Edit", "MontageEffectsMoveFlickerAndGlowOverTime")
+{
+	const auto stack = [](const char* id)
+	{
+		return std::vector<ClipEffect>{ ClipEffect{ "fx1", id } };
+	};
+	const auto moved = [&](const char* id, double source)
+	{
+		return EvaluateClipTransform({}, stack(id), source);
+	};
+
+	for (const char* id : { "montage_twitch", "montage_wiggle", "montage_s_shake", "montage_deep_glow", "montage_optical_flare",
+			 "montage_lens_flicker", "montage_chromatic_pulse" })
+	{
+		const EffectSpec* spec = FindEffect(id);
+		SWIM_REQUIRE(spec && spec->Category == "Montage" && spec->FindParam("intensity"));
+	}
+
+	// The moving ones move, differently over time, and the same on every evaluation.
+	for (const char* id : { "montage_twitch", "montage_wiggle", "montage_s_shake" })
+	{
+		bool changed = false;
+
+		for (double t = 0.0; t < 1.0; t += 0.07)
+		{
+			changed = changed || moved(id, t).X != moved(id, t + 0.035).X;
+			SWIM_CHECK(moved(id, t) == moved(id, t));
+		}
+
+		SWIM_CHECK(changed);
+	}
+
+	// Intensity 0 turns an effect off.
+	std::vector<ClipEffect> off = stack("montage_s_shake");
+	off[0].Numbers["intensity"].Set(0.0, 0.0f);
+	SWIM_CHECK(EvaluateClipTransform({}, off, 0.1).IsIdentity());
+
+	// Glow, flare, flicker and pulse drive the screen effects over time.
+	SWIM_CHECK(EvaluateEffectStack(stack("montage_deep_glow"), 0.3).Glow > 0.0f);
+	const EffectState flare = EvaluateEffectStack(stack("montage_optical_flare"), 0.3);
+	SWIM_CHECK(flare.Flare > 0.0f && flare.FlareCenter[0] == 0.7f);
+	bool flickers = false;
+	float peak = 0.0f;
+
+	for (double t = 0.0; t < 1.0; t += 0.01)
+	{
+		flickers = flickers || EvaluateEffectStack(stack("montage_lens_flicker"), t).Exposure != 0.0f;
+		peak = std::max(peak, EvaluateEffectStack(stack("montage_chromatic_pulse"), t).ChromaticAberration);
+	}
+
+	SWIM_CHECK(flickers);
+	SWIM_CHECK_NEAR(peak, 0.012f, 0.002f);
 }

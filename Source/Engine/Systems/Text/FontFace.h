@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -160,6 +161,14 @@ namespace Swim::Text
 		// A glyph with the same advance (an obfuscated character), picked by `random` among
 		// the face's printable ASCII glyphs; the glyph itself when none matches.
 		std::uint32_t GetSubstituteGlyph(std::uint32_t glyph, std::uint32_t random) const;
+
+		// A glyph's outline as closed polygons with the curves flattened to within tolerance
+		// (em units), in em units from the baseline origin, y up. Outer contours run
+		// counter-clockwise and holes clockwise (non-zero fill). Empty for blank glyphs and
+		// bitmap faces. For extruded (3D) text.
+		using GlyphContour = std::vector<std::array<float, 2>>;
+
+		std::vector<GlyphContour> GetOutline(std::uint32_t glyph, float tolerance = 0.002f) const;
 
 		struct BitmapFace;
 

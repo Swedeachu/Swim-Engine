@@ -8,7 +8,7 @@
 //  the colour grade (ScreenGrade.cpp's ApplyColorGrade is its CPU definition): white
 //  balance, lift/gain/gamma, contrast around a pivot, saturation and vibrance, split toning,
 //  a 3D LUT on the display encoding, then the highlight shoulder;
-//  additive spark streaks (before the shoulder, so they roll off too);
+//  additive spark streaks and the lens flare (before the shoulder, so they roll off too);
 //  vignette, film grain, flash (a screen blend toward FlashColor), fade (a cover of
 //  FadeColor), then the letterbox (or pillarbox) bars in black.
 // The frame renderer skips the pass when every effect is off and the grade is neutral.
@@ -49,6 +49,7 @@ struct ScreenGradeParams
 	float4 Misc2;	// Sharpen, grain seed.
 	uint4 Counts;	// Flags (1 colour, 2 LUT), shockwaves, sparks.
 	float4 Shockwaves[16];
+	float4 Flare[2]; // (centre px, core radius px, brightness), (rgb, streak).
 };
 
 struct SparkSegment
@@ -180,6 +181,42 @@ float3 Shoulder(float3 c, float shoulder)
 	return c * ((knee + span * (1.0 - exp(-(m - knee) / span))) / m);
 }
 
+// A lens flare from a light at Flare[0].xy: a soft core, a faint halo ring, a horizontal
+// streak, and tinted ghosts on the line through the frame centre.
+float3 LensFlare(float2 pixel, ScreenGradeParams g)
+{
+	const float2 c = g.Flare[0].xy;
+	const float size = g.Flare[0].z;
+	const float3 tint = g.Flare[1].rgb * g.Flare[0].w;
+	const float2 d = pixel - c;
+	const float r = length(d) / size;
+	float3 light = tint * (exp(-r * r * 2.0) + 0.25 * exp(-r * 0.8));
+	const float ring = (r - 2.4) / 0.25;
+	light += tint * float3(0.5, 0.7, 1.0) * 0.12 * exp(-ring * ring);
+	const float streak = g.Flare[1].w;
+
+	if (streak > 0.0)
+	{
+		const float along = abs(d.x) / (size * 12.0 * streak);
+		const float across = abs(d.y) / (size * 0.06);
+		light += tint * float3(0.7, 0.85, 1.0) * 0.6 * exp(-along - across * across);
+	}
+
+	const float2 centre = float2(Constants.OutputSize) * 0.5;
+	const float ghosts[4] = { -0.45, 0.35, 0.8, 1.35 };
+	const float radii[4] = { 0.5, 0.9, 0.35, 1.4 };
+	const float3 colors[4] = { float3(0.4, 1.0, 0.6), float3(1.0, 0.6, 0.3), float3(0.5, 0.6, 1.0), float3(0.9, 0.5, 1.0) };
+
+	for (uint i = 0; i < 4u; ++i)
+	{
+		const float2 at = c + (centre - c) * (1.0 + ghosts[i]);
+		const float gr = length(pixel - at) / (size * radii[i]);
+		light += tint * colors[i] * 0.08 * (1.0 - smoothstep(0.7, 1.0, gr));
+	}
+
+	return light;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
@@ -273,6 +310,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		const float t = saturate(dot(pixel - a, ab) / max(dot(ab, ab), 1e-6));
 		const float dist = length(pixel - (a + ab * t));
 		color += spark.Color.rgb * (1.0 - smoothstep(width * 0.5, width * 1.5, dist));
+	}
+
+	if (g.Flare[0].w > 0.0)
+	{
+		color += LensFlare(pixel, g);
 	}
 
 	color = Shoulder(color, g.Misc.x);

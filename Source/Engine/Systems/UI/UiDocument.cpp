@@ -168,6 +168,9 @@ namespace Swim::UI
 		c |= FixColor(s.SelectionColor, d.SelectionColor);
 		c |= FixColor(s.CaretColor, d.CaretColor);
 		c |= Fix(s.Opacity, 0.0f, 1.0f, d.Opacity);
+		c |= FixPoint(s.Translate, -max, max, d.Translate);
+		c |= Fix(s.Scale, 0.0f, 1000.0f, d.Scale);
+		c |= FixPoint(s.TransformOrigin, -max, max, d.TransformOrigin);
 		c |= Fix(s.TransitionSeconds, 0.0f, 60.0f, d.TransitionSeconds);
 		return c;
 	}
@@ -241,7 +244,10 @@ namespace Swim::UI
 				IsUnitPoint(s.AnchorMax) && IsUnitPoint(s.Pivot) && IsValidEnums(s) && IsValidColor(s.Background) &&
 				InRange(s.CornerRadius, 0.0f, MaxLogical) && InRange(s.BorderWidth, 0.0f, MaxLogical) && IsValidColor(s.BorderColor) &&
 				IsValidColor(s.TextColor) && InRange(s.LineSpacing, 0.25f, 8.0f) && IsValidColor(s.SelectionColor) &&
-				IsValidColor(s.CaretColor) && InRange(s.Opacity, 0.0f, 1.0f) && InRange(s.TransitionSeconds, 0.0f, 60.0f);
+				IsValidColor(s.CaretColor) && InRange(s.Opacity, 0.0f, 1.0f) && InRange(s.TransitionSeconds, 0.0f, 60.0f) &&
+				InRange(s.Translate.X, -MaxLogical, MaxLogical) && InRange(s.Translate.Y, -MaxLogical, MaxLogical) &&
+				InRange(s.Scale, 0.0f, 1000.0f) && InRange(s.TransformOrigin.X, -MaxLogical, MaxLogical) &&
+				InRange(s.TransformOrigin.Y, -MaxLogical, MaxLogical);
 
 			if (!valid)
 			{
@@ -264,7 +270,7 @@ namespace Swim::UI
 				return x.Unit == y.Unit && x.Value == y.Value;
 			};
 			// Everything except Background, CornerRadius, BorderWidth/Color, TextColor,
-			// SelectionColor, CaretColor, Opacity, TransitionSeconds and TabIndex affects
+			// SelectionColor, CaretColor, Opacity, the paint transform, TransitionSeconds and TabIndex affects
 			// measurement or arrangement.
 			return length(a.Width, b.Width) && length(a.Height, b.Height) && point(a.MinSize, b.MinSize) && point(a.MaxSize, b.MaxSize) &&
 				edges(a.Margin, b.Margin) && edges(a.Padding, b.Padding) && a.Flow == b.Flow && a.Gap == b.Gap && a.Grow == b.Grow &&
@@ -284,9 +290,9 @@ namespace Swim::UI
 
 	void UiDocument::Impl::RequireLayout() const
 	{
-		if (Dirty)
+		if (Dirty && Revision > 0 && !LayingOut)
 		{
-			throw std::logic_error("Call UiDocument::Layout after changing the document");
+			Owner->Layout(Framebuffer, Dpi);
 		}
 	}
 
@@ -723,6 +729,14 @@ namespace Swim::UI
 			return;
 		}
 
+		struct Guard
+		{
+			bool& Flag;
+
+			~Guard() { Flag = false; }
+		} guard{ impl->LayingOut };
+
+		impl->LayingOut = true;
 		impl->Dirty = true;
 		impl->Framebuffer = framebufferSize;
 		impl->Dpi = dpiScale;

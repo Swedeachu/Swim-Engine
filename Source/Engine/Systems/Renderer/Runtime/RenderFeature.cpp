@@ -263,12 +263,23 @@ namespace Engine
 			label, S::QueueType::Compute,
 			[&](R::RenderGraphBuilder& b)
 			{
-				for (const auto& resource : resources)
+				for (std::size_t i = 0; i < resources.size(); ++i)
 				{
+					const auto& resource = resources[i];
+
 					switch (resource.Type)
 					{
 					case Kind::Texture:
-						b.Read(resource.TextureHandle, S::ResourceState::ShaderRead);
+						// One texture may be read through several parameters: declared once.
+						if (std::none_of(resources.begin(), resources.begin() + static_cast<std::ptrdiff_t>(i),
+								[&](const Binding& earlier)
+								{
+									return earlier.Type == Kind::Texture && earlier.TextureHandle == resource.TextureHandle;
+								}))
+						{
+							b.Read(resource.TextureHandle, S::ResourceState::ShaderRead);
+						}
+
 						break;
 					case Kind::Storage:
 						b.Write(resource.TextureHandle, S::ResourceState::ShaderWrite);
@@ -289,7 +300,6 @@ namespace Engine
 						break;
 					}
 				}
-
 			},
 			[program, label, textures, samplers, buffers, constants = constants, dispatch](R::RenderCommandContext& c)
 			{

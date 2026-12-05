@@ -49,6 +49,11 @@ namespace Swim::Replay
 					k["in"] = std::move(in);
 				}
 
+				if (key.Anchor)
+				{
+					k["anchor"] = *key.Anchor;
+				}
+
 				if constexpr (std::is_same_v<T, Vec3>)
 				{
 					const auto tangent = [](const Vec3& v)
@@ -104,6 +109,11 @@ namespace Swim::Replay
 						{
 							key.InHandle[c] = k["in"][c].AsFloat(key.InHandle[c]);
 						}
+					}
+
+					if (k["anchor"].IsNumber() && std::isfinite(k["anchor"].AsNumber()))
+					{
+						key.Anchor = k["anchor"].AsNumber();
 					}
 
 					if constexpr (std::is_same_v<T, Vec3>)

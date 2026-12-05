@@ -24,6 +24,7 @@ namespace Swim::Input
 		mouseButtonState = {};
 		gamepads.clear();
 		cursorShape = Platform::CursorShape::Arrow;
+		cursorImage.reset();
 		hasFocus = true;
 		windowSize = {};
 		mouseWheelDelta = 0.0f;
@@ -33,6 +34,9 @@ namespace Swim::Input
 		deferredMouseDelta = {};
 		textInput.clear();
 		deferredTextInput.clear();
+		fileDrops.clear();
+		deferredFileDrops.clear();
+		dropHovering = false;
 		keyPresses.clear();
 		deferredKeyPresses.clear();
 		textEditEvents.clear();
@@ -72,6 +76,8 @@ namespace Swim::Input
 
 		textInput = std::move(deferredTextInput);
 		deferredTextInput.clear();
+		fileDrops = std::move(deferredFileDrops);
+		deferredFileDrops.clear();
 		keyPresses = std::move(deferredKeyPresses);
 		deferredKeyPresses.clear();
 		textEditEvents = std::move(deferredTextEditEvents);
@@ -156,6 +162,26 @@ namespace Swim::Input
 					deferredTextEditEvents.push_back({ KeyCode::Unknown, event.Text, false });
 				}
 
+				break;
+
+			case InputEventType::FileDrop:
+
+				if (!event.Text.empty())
+				{
+					deferredFileDrops.push_back(
+						{ std::filesystem::path(std::u8string(event.Text.begin(), event.Text.end())), event.Position, event.Window });
+				}
+
+				dropHoverPosition = event.Position;
+				break;
+
+			case InputEventType::DropHover:
+				dropHovering = true;
+				dropHoverPosition = event.Position;
+				break;
+
+			case InputEventType::DropEnd:
+				dropHovering = false;
 				break;
 
 			case InputEventType::TextEditing:

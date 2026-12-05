@@ -45,7 +45,8 @@ namespace Swim::Platform
 		MappedFile MapFileReadOnly(const std::filesystem::path& path) const;
 
 		// A machine-specific development path from DevPaths.cfg next to the executable
-		// (Key=Value lines, written by the build); empty when the file or key is missing.
+		// (Key=Value lines, written by the build); empty when the file or key is missing, and
+		// always in shipping builds (SWIM_SHIPPING).
 		std::filesystem::path GetDevPath(std::string_view key) const;
 
 	private:

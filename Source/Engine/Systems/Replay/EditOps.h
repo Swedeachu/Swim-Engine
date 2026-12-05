@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,7 +25,51 @@ namespace Swim::Replay
 	};
 
 	// One undo step: Checkpoint, run, Revert when it throws.
-	void ApplyEdit(EditProject& project, const std::function<void(EditProject&)>& change);
+	void ApplyEdit(EditProject& project, const std::function<void(EditProject&)>& change, std::string_view label = {});
+
+	// A text clip (a title, or 3D text with Extrude > 0) on a video track over [start, start +
+	// duration), overwriting what was there (like AddAdjustmentClip). Returns its id.
+	// Places a model bin item in a recording clip's scene. Returns the object's new id (the
+	// object's own Id is ignored).
+	std::string AddObject(EditProject& project, EditClip& clip, SceneObject object);
+
+	SceneObject* FindObject(EditClip& clip, std::string_view id);
+
+	ClipId AddTextClip(EditProject& project, EditSequence& sequence, std::string_view track, double start, double duration, TextLayer text);
+
+	// A picture clip (an image bin item over what is below, placed by its Transform) on a
+	// video track; overwrites what was there.
+	ClipId AddPictureClip(
+		EditProject& project, EditSequence& sequence, std::string_view track, std::string_view image, double start, double duration);
+
+	// A file's content hash as BinItem::Hash stores it (empty when it cannot be read).
+	std::string HashMediaFile(const std::filesystem::path& file);
+
+	struct MissingMedia
+	{
+		std::string Id;
+		BinKind Kind = BinKind::Recording;
+		std::string Path;			 // Where the project expects it.
+		std::string Original;		 // Where it was imported from.
+		bool OriginalExists = false; // Relinking to Original would work.
+	};
+
+	// Bin items whose file is gone.
+	std::vector<MissingMedia> FindMissingMedia(const EditProject& project);
+
+	struct RelinkReport
+	{
+		std::string Path;		 // The item's new path.
+		bool HashMatches = true; // The new file has the content it was imported with (false: a different file).
+	};
+
+	// Points a bin item at another file (imported like ImportMedia: copied into media/ with
+	// copy, OBJ converted); clips keep using it. Throws when the file cannot be read.
+	RelinkReport RelinkMedia(EditProject& project, std::string_view id, const std::filesystem::path& file, bool copy = true);
+
+	// A shader clip (ShaderClip) on a video or adjustment track; overwrites what was there.
+	ClipId AddShaderClip(
+		EditProject& project, EditSequence& sequence, std::string_view track, double start, double duration, ShaderClip shader);
 
 	// How long a clip's source is in source seconds (0: unbounded). Recordings: the bin
 	// item's duration through the clip's time remap; audio: the file's duration; adjustment
@@ -52,6 +97,11 @@ namespace Swim::Replay
 	// An adjustment clip (effects and grade over everything below) on an adjustment track.
 	ClipId AddAdjustmentClip(EditProject& project, EditSequence& sequence, std::string_view track, double at, double duration);
 
+	// An empty camera-path layer (EditClip::Camera; key it with KeyCameraLayer) on a camera
+	// track, overwriting what was there; empty track: the top-most camera track, made on top of
+	// every track when there is none. It drives the camera of the recording clips below it.
+	ClipId AddCameraLayerClip(EditProject& project, EditSequence& sequence, std::string_view track, double at, double duration);
+
 	// Razor: cuts a clip in two at a time; returns the right part's id.
 	ClipId SplitClip(EditProject& project, EditSequence& sequence, ClipId clip, double time);
 
@@ -74,8 +124,15 @@ namespace Swim::Replay
 
 	// The nearest snapping target within tolerance (time itself when none): the playhead,
 	// clip edges (except ignore's), markers and beat lines of the grid.
-	double SnapTime(
-		const EditSequence& sequence, double time, double tolerance, std::optional<double> playhead = std::nullopt, ClipId ignore = NoClip);
+	// extra: more targets (recorded markers' sequence times, say).
+	double SnapTime(const EditSequence& sequence, double time, double tolerance, std::optional<double> playhead = std::nullopt,
+		ClipId ignore = NoClip, std::span<const double> extra = {});
+
+	// Magnet for a moved clip: the start that puts its start or its end edge (whichever lands
+	// nearer) on a snapping target within tolerance (start itself when none). Ignores the
+	// clip's own edges.
+	double SnapClipStart(const EditSequence& sequence, ClipId clip, double start, double tolerance,
+		std::optional<double> playhead = std::nullopt, std::span<const double> extra = {});
 
 	// A clipboard: clips with all their cameras, keys and effects, and the tracks they came from.
 	struct ClipboardClip
@@ -134,7 +191,8 @@ namespace Swim::Replay
 
 	void UngroupClips(EditSequence& sequence, const std::vector<ClipId>& clips);
 
-	// Adds a track of a kind (video tracks go on top); returns its id.
+	// Adds a track of a kind (video tracks go on top of the video tracks, others on top of
+	// every track); returns its id.
 	std::string AddTrack(EditSequence& sequence, TrackKind kind, std::string name = {});
 
 	void RemoveTrack(EditSequence& sequence, std::string_view track);

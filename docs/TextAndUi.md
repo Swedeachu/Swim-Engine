@@ -13,10 +13,11 @@ The assembled runtime now uses the retained UI with scene-side canvases and mode
 
 | Path | Role | Depends on |
 | --- | --- | --- |
-| `Systems/Text` | `FontFace`, `FontCollection`, `GlyphAtlas`, `TextSegmentation`, `TextLayout`, `Utf8` | FreeType, HarfBuzz, msdfgen, SheenBidi, libunibreak (private) |
+| `Systems/Text` | `FontFace` (`GetOutline`: flattened glyph contours), `FontCollection`, `GlyphAtlas`, `TextSegmentation`, `TextLayout`, `TextMesh` (`LayOutTitle`, `TriangulateContours`, `ExtrudeText`), `Utf8` | FreeType, HarfBuzz, msdfgen, SheenBidi, libunibreak (private) |
 | `Systems/UI` | `UiDocument` (tree/API, layout, paint, input, editing, control host, bindings, popups and visual-state units), `UiControlBehavior`/`UiControlRegistry`, `Widgets/` (one unit per control type), `UiTheme`, `UiWidgets`, `UiCanvas` (placement math), `UiCanvasRouter` (multi-canvas input) | Text |
 | `Systems/UiInput` | `UiInputBridge`: `Input::InputSystem` frame → a `UiDocument` or a `UiCanvasRouter` (mouse, keys, text, IME, gamepad) | UI, Input |
 | `Renderer/UiRendering` | `UiRenderer` (screen and world canvases), `UiAtlasTextures`, `UiRenderSurfaces`, `UiRenderReference` (`Ui::` CPU definition), records/bindings/settings | RenderGraph, RHI contract, Resources, UI/Text headers |
+| `Renderer/TextFeatures` | `TitleLayers`: titles over the finished frame (fill, stroke, drop shadow, placement), its own wide-range MSDF atlas | Text, render features |
 | `Shaders/Slang/Ui` | `UiRecords.slang`, `UiQuad.slang` (`SwimUiQuad`) | — |
 
 `scripts/verify-build-layout.py` enforces the boundaries: text libraries stay inside `Systems/Text`/`Systems/UI` and the Text tests, no public header names a library type, `Systems/UI` includes only UI and Text headers (no renderer, scene, platform, input, SDL, EnTT or glm), `UiRendering` includes only RenderGraph/RHI/Resources renderer headers, no other renderer module includes UI, and `UiInput` includes only UI, Text and Input. It also requires the controls/canvas/popup/selection units, their suites, the popup/selection API and widgets, and both native UI smokes.
@@ -81,7 +82,7 @@ Shaping runs twice per line (measure, then per line segment). Contexts are not s
 
 ### Input and editing
 
-Pointer input is still in framebuffer pixels; `PointerDown` takes modifiers (Shift extends a text selection). `Wheel(point, delta)` scrolls the innermost clipped node under the point that can still move. `PointerMove/Down/Up`, `Wheel` and `FocusNext` lay the document out again with the last canvas when it changed since (for example after typing earlier in the same frame); `HitTest`, `GetBounds` and `Paint` still require a current `Layout` (`IsLayoutCurrent`).
+Pointer input is still in framebuffer pixels; `PointerDown` takes modifiers (Shift extends a text selection). `Wheel(point, delta)` scrolls the innermost clipped node under the point that can still move. `PointerMove/Down/Up`, `Wheel` and `FocusNext` lay the document out again with the last canvas when it changed since (for example after typing earlier in the same frame); `HitTest`, `GetBounds`, `Paint` and `PrewarmGlyphs` do the same, so a query after a mutation never sees stale arrangement and never throws. Before the first `Layout` there is no canvas and queries see empty bounds.
 
 `SetEditable(node, true, {Multiline, MaxBytes})` makes a text node an editor (focusable and hit-testable regardless of its style):
 
@@ -135,7 +136,7 @@ A popup is a child of the root that the document shows, places and dismisses (`O
 
 - **Menus** are popups of buttons: arrows navigate inside the focused node's popup only (never out to the page), Enter/click activates and closes.
 - **Context menus**: `SetContextMenu(target, menu)`; `OpenContextMenu(point)` opens the menu of the top-most node under the point (or its nearest ancestor with one) at the point, `OpenContextMenuForFocus()` the focused node's below it. Both emit `ContextMenu` (the target) and close on activation. The bridge maps the right mouse button, Shift+F10 and gamepad North to them.
-- **Tooltips**: `SetTooltip(target, tooltip, delay)`; after the pointer rests on the target (or a descendant; any node, not only interactive ones) for the delay — through `Update`, which keeps returning true while a delay runs — the tooltip opens 20 units below the pointer. It never takes input or focus; leaving, pressing, the wheel or Escape closes it (a press or wheel suppresses it until the pointer moves to another target).
+- **Tooltips**: `SetTooltip(target, tooltip, delay)`; after the pointer rests on the target (or a descendant; any node, not only interactive ones; disabled nodes too, so a tooltip can say why a control is unavailable) for the delay — through `Update`, which keeps returning true while a delay runs — the tooltip opens 20 units below the pointer. It never takes input or focus; leaving, pressing, the wheel or Escape closes it (a press or wheel suppresses it until the pointer moves to another target).
 - **`DismissPopups()`** closes light-dismiss popups as a press elsewhere would; the canvas router calls it on every other canvas when one is pressed (or all of them when the press lands in the world).
 - Popups are ordinary nodes: any style, theme class or content. A popup's theme should not set its size when it must fit its content; `UiMetrics::PopupMaxHeight` caps themed popups, whose items then scroll.
 
@@ -148,6 +149,31 @@ The paint a node is drawn with (`GetVisual`, a `UiResolvedVisual`) is its style'
 - **State changes ease** over the node's `TransitionSeconds` (smoothstep on colors, widths, radius and opacity; images switch at once) when the application calls `Update(seconds)` each frame; style, rule and theme changes snap. With 0 (the default) nothing needs `Update`.
 - **`Opacity`** (style or rule) multiplies the node's paint and its descendants' (premultiplied, so blending stays correct); 0 paints nothing. It is paint-only.
 - `Paint` resolves visuals before painting and repaints only nodes whose visual, bounds, clip, scroll or effective opacity changed. `GetPaintRevision()` changes whenever `Paint`'s output did (render surfaces redraw only then).
+
+### Tweens and paint transforms
+
+`UiDocument::Tween(node, to, desc, from)` animates style properties over time, advanced by `Update(seconds)`:
+
+- **Properties** (`UiTweenValues`, each optional): `Width` and `Height` (logical units; the style's length becomes `Pixels`, and a tween from `Auto` or a percentage starts at the laid-out size), `Offset` (absolute nodes), and the paint-only `Translate`, `Scale` and `Opacity`. Layout properties lay the document out again on every frame they move; paint properties only repaint.
+- **Timing** (`UiTweenDesc`): `Seconds`, `Delay` and an easing curve (`UiEase`: Linear, In/Out/InOut Quad, Cubic, Quart, Sine, Expo and Back, OutElastic, OutBounce, Smooth; `UiEaseValue(ease, t)` evaluates one). Overshooting curves are clamped to each property's valid range.
+- **Start values**: a property starts from where it is when its delay ends, or from `from`, which is applied at once (so staggered children wait hidden). A new tween of a property that is already tweening takes it over from its current value, so reversing half-way stays smooth.
+- **Children**: `TweenChildren(parent, to, desc, from)` tweens every direct child, child *i* starting `Stagger × i` seconds after `Delay` (counted from the last child with `ReverseStagger`): a panel opens and its content cascades in, then leaves in reverse.
+- **Completion**: `OnComplete` runs once from `Update` when every property of the call (or of all children) reached its target; a property taken over by a later tween, or stopped short, cancels it. `StopTweens(node, finish)` ends a node's tweens at their targets or where they are; `IsTweening(node)` and `IsAnimating()` report running tweens, and removed nodes drop theirs.
+
+`UiStyle::Translate`, `Scale` (0 .. 1000) and `TransformOrigin` (a fraction of the node's own size, the centre by default) form a **paint transform** of the node and its descendants, applied after layout: quads, clips, corner radii and border widths scale about the origin and move by the translation, composed down the tree. Layout, `GetBounds` and hit testing keep the untransformed boxes, and ancestors' clips stay where they are, so transforms suit motion (slides, pops, shakes) rather than placement.
+
+A panel that opens from a button:
+
+```cpp
+UiTweenDesc grow;
+grow.Seconds = 0.34f;
+document.Tween(panel, { .Width = 360.0f, .Height = 480.0f }, grow);
+UiTweenDesc rise;
+rise.Seconds = 0.3f;
+rise.Delay = 0.08f;
+rise.Stagger = 0.04f;
+document.TweenChildren(content, { .Translate = UiPoint{ 0, 0 }, .Opacity = 1.0f }, rise, { .Translate = UiPoint{ 0, 16 }, .Opacity = 0.0f });
+```
 
 ### Themes (`UiTheme.h`)
 
@@ -308,7 +334,7 @@ router.SetWorldPlacement(terminalCanvas, toWorld, { 512, 256 });
 const auto consumed = input.Apply(inputSystem, router, &camera, {}, deltaSeconds); // PointerOverUi / KeyboardCaptured for the game.
 for (const auto& event : hud.DrainEvents()) { /* Click, ValueChanged (mode.Root: the index), PopupClosed, ContextMenu, ... */ }
 // if (event.Kind == Click && event.Node == quitButton) Swim::UI::OpenModal(hud, quit);
-hud.Update(deltaSeconds); // Transitions, toggle knobs, overlay scroll bars, held step buttons, tooltip delays.
+hud.Update(deltaSeconds); // Tweens, transitions, toggle knobs, overlay scroll bars, held step buttons, tooltip delays.
 terminal.Update(deltaSeconds);
 hud.Layout({ framebufferWidth, framebufferHeight }, dpiScale);
 terminal.Layout({ 512, 256 });

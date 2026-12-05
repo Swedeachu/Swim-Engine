@@ -103,13 +103,9 @@ namespace Engine
 				});
 		}
 
-		UiCanvas component;
-		component.Document = document;
-		component.BlocksPointer = true;
-		component.Order = 1000;
-		component.Visible = false;
+		// The entity holds a canvas only while the menu is up, so a closed menu is not one of the
+		// scene's canvases (switches that show or hide every canvas leave it alone).
 		canvas = scene.CreateEntity("Pause menu");
-		scene.AddComponent<UiCanvas>(canvas, component);
 	}
 
 	void PauseMenu::Reset()
@@ -128,7 +124,18 @@ namespace Engine
 
 		if (auto& registry = scene.GetRegistry(); registry.valid(canvas))
 		{
-			registry.get<UiCanvas>(canvas).Visible = value;
+			if (value && document)
+			{
+				UiCanvas component;
+				component.Document = document;
+				component.BlocksPointer = true;
+				component.Order = 1000;
+				registry.emplace_or_replace<UiCanvas>(canvas, std::move(component));
+			}
+			else
+			{
+				registry.remove<UiCanvas>(canvas);
+			}
 		}
 
 		if (document)

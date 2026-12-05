@@ -7,6 +7,7 @@
 #include "Engine/Systems/Renderer/ClusteredLighting/ClusteredLightAssigner.h"
 #include "Engine/Systems/Renderer/Environment/EnvironmentBindings.h"
 #include "Engine/Systems/Renderer/Environment/EnvironmentBuilder.h"
+#include "Engine/Systems/Renderer/Features/ScreenLooks.h"
 #include "Engine/Systems/Renderer/ForwardPlus/ForwardPlusRenderer.h"
 #include "Engine/Systems/Renderer/Geometry/GeometryHeap.h"
 #include "Engine/Systems/Renderer/GpuMaterials/GpuMaterialTable.h"
@@ -27,6 +28,7 @@
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
+#include "Engine/Systems/Renderer/Runtime/MotionBlur.h"
 #include "Engine/Systems/Renderer/Runtime/RenderDevice.h"
 #include "Engine/Systems/Renderer/Runtime/SceneViewports.h"
 #include "Engine/Systems/Renderer/Runtime/ShaderLibrary.h"
@@ -188,7 +190,9 @@ namespace Engine
 		std::unique_ptr<S::GraphicsPipeline> forwardOpaquePipeline, forwardTransparentPipeline, forwardDepthPipeline,
 			forwardPrepassedPipeline, shadowDepthPipeline, shadowMaskedPipeline;
 		std::unique_ptr<S::GraphicsPipeline> particleAdditive, particleAlpha, uiPipeline, uiDepthPipeline, uiInvertPipeline,
-			uiInvertDepthPipeline, skyPipeline, sceneViewportPipeline, sceneViewportTranslucentPipeline;
+			uiInvertDepthPipeline, skyPipeline, sceneViewportPipeline, sceneViewportTranslucentPipeline, sceneViewportOverlayPipeline,
+			sceneViewportOverlayDepthPipeline, sceneOverlayPipeline;
+		SceneOverlay overlay; // The main view's (SetOverlay).
 		std::map<S::Format, std::unique_ptr<S::GraphicsPipeline>> presentPipelines;
 
 		// Shared resources.
@@ -232,7 +236,10 @@ namespace Engine
 		R::PlanarReflections::Planner planarPlanner;
 		std::unique_ptr<R::ScreenSpaceEffects> screenSpace;
 		std::unique_ptr<R::TemporalAntiAliasing> temporal;
+		SubframeAccumulator subframes;
 		std::unique_ptr<R::PostProcessor> post;
+		ScreenLooks looks; // RenderSettings::Looks (RecordPost).
+		bool looksEnabled = true;
 		std::unique_ptr<R::UiRenderer> ui;
 		std::unique_ptr<R::UiAtlasTextures> atlasTextures;
 		std::unique_ptr<SceneViewports> viewports;

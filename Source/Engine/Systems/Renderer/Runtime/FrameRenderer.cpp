@@ -280,7 +280,7 @@ namespace Engine
 		particleView.View = camera.View;
 		particleView.Projection = camera.Projection;
 		particleView.Jitter = in.Jitter;
-		const float delta = in.Input.SimulationDeltaTime;
+		const float delta = in.Settings.ParticleDeltaTime.value_or(in.Input.SimulationDeltaTime);
 		const float dt = std::clamp(std::isfinite(delta) ? delta : 0.0f, 0.0f, 0.1f);
 		auto simulated = particles->Simulate(in.Graph, particleView, dt);
 		pending.Particles = true;
@@ -372,6 +372,12 @@ namespace Engine
 			{ graph, settings, camera, in.Width, in.Height, in.Jitter, in.Temporal, draw3D, targets, probeInputs, planarInputs });
 
 		auto postOutput = RecordPost(sceneInputs, screen.Output, simulatedParticles);
+
+		if (!overlay.Empty() && sceneOverlayPipeline)
+		{
+			SceneViewports::RecordOverlay(graph, postOutput, in.Width, in.Height, overlay, in.ViewProjection, *sceneOverlayPipeline,
+				*sceneViewport.Layout, bindless->GetTable(), true);
+		}
 
 		lap("Build: Screen space, TAA, features and post");
 		std::uint32_t frameWidth = in.Width;
@@ -552,7 +558,24 @@ namespace Engine
 		std::uint32_t sceneWidth = width;
 		std::uint32_t sceneHeight = height;
 
-		if (!input.Viewport.IsFull(width, height))
+		const auto fixedSize = input.SceneSize ? input.SceneSize : sceneSize;
+
+		if (fixedSize && (*fixedSize)[0] > 0 && (*fixedSize)[1] > 0)
+		{
+			// A fixed size, fitted inside the viewport.
+			sceneWidth = (*fixedSize)[0];
+			sceneHeight = (*fixedSize)[1];
+			const PixelRect area = input.Viewport.ToPixels(width, height);
+			const double scale = std::min(double(area.Width) / sceneWidth, double(area.Height) / sceneHeight);
+			PixelRect fitted;
+			fitted.Width = std::clamp(static_cast<std::uint32_t>(std::lround(sceneWidth * scale)), 1u, area.Width);
+			fitted.Height = std::clamp(static_cast<std::uint32_t>(std::lround(sceneHeight * scale)), 1u, area.Height);
+			fitted.X = area.X + (area.Width - fitted.Width) / 2;
+			fitted.Y = area.Y + (area.Height - fitted.Height) / 2;
+			viewport = fitted;
+			I.viewportSizer.Reset();
+		}
+		else if (!input.Viewport.IsFull(width, height))
 		{
 			viewport = input.Viewport.ToPixels(width, height);
 			const auto size = I.viewportSizer.Update(viewport->Width, viewport->Height);
