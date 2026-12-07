@@ -1,0 +1,192 @@
+#pragma once
+
+#include "Game/Racing/RaceLook.h"
+#include "Game/Racing/RacingContent.h"
+#include "Game/Racing/ShowCar.h"
+#include "Game/Racing/Track.h"
+
+#include <entt/entt.hpp>
+#include <glm/glm.hpp>
+
+#include <array>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+namespace Engine
+{
+	class Scene;
+} // namespace Engine
+
+// The attract-mode reel behind the loading and title screens: a car flat out down an endless
+// street, weaving through traffic (and past a rival), filmed from a set of camera setups that
+// cut, with a white flash, to a new place every few seconds. The street is a ring of tiles
+// that leap ahead of the car as it passes them, so it never ends; each cut puts the car back
+// at the start in a new environment (a track theme's sky, sun and buildings).
+namespace Game::Racing
+{
+
+	class Showreel
+	{
+
+	  public:
+
+		enum class Mode
+		{
+			Loading, // Every setup, ten seconds each.
+			Title,	 // High, top-down chase shots, shaking hard.
+		};
+
+		// `origin`: where the street starts (it runs along -Z from there). `themeIndex`: the
+		// first setup's environment (the next ones are picked at random).
+		void Build(Engine::Scene& scene, Mode mode, const glm::vec3& origin, int carType, int paint, int themeIndex);
+
+		void Destroy(Engine::Scene& scene);
+
+		// Moves everything; with `ownsCamera` it also films it (camera, blur, shake, flash).
+		void Update(Engine::Scene& scene, float dt, bool ownsCamera);
+
+		// The reel's sun, sky and grade on or off (off while another set is on screen).
+		void ShowLook(Engine::Scene& scene, bool on);
+
+		// The hero car's paint job / model, when the player changes it.
+		void SetCar(Engine::Scene& scene, int carType, int paint);
+
+		bool Built() const { return built; }
+
+		// The current environment's name (for a caption).
+		const char* PlaceName() const;
+
+	  private:
+
+		struct Tile
+		{
+			float Z = 0.0f; // Centre, along the street (relative to the origin).
+			int Index = 0;	// Which tile of the ring (for its looks).
+			entt::entity Road = entt::null;
+			entt::entity Ground = entt::null;
+			std::array<entt::entity, 2> Kerb{ entt::null, entt::null };
+			std::array<entt::entity, 2> Building{ entt::null, entt::null };
+			entt::entity Lamp = entt::null;
+			entt::entity LampHead = entt::null;
+			entt::entity Gantry = entt::null;
+		};
+
+		struct Traffic
+		{
+			entt::entity Entity = entt::null;
+			std::array<entt::entity, 4> Wheels{ entt::null, entt::null, entt::null, entt::null };
+			BodyStyle Style = BodyStyle::Sedan;
+			float X = 0.0f;
+			float Target = 0.0f; // The lane it is moving into (out of a racer's way).
+			float Vx = 0.0f;	 // Sideways speed (eased, never a jump).
+			bool Yielded = false; // Already moved over once (it never dithers back and forth).
+			float Spin = 0.0f;
+			float Z = 0.0f;
+			float Speed = 20.0f; // Along -Z; oncoming cars go the other way.
+			bool Oncoming = false;
+		};
+
+		struct Racer
+		{
+			float X = 1.8f;
+			float Target = 1.8f;
+			float Vx = 0.0f;
+			float Z = 0.0f;
+			float Yaw = 0.0f;
+			float Roll = 0.0f;
+			float Seek = 0.0f; // Seconds until it looks for a new lane anyway.
+			float Lock = 0.0f; // Seconds before it may change its mind about the lane it chose.
+			float Spin = 0.0f; // Wheel roll angle.
+		};
+
+		void MakeContent(Engine::Scene& scene);
+
+		void Setup(Engine::Scene& scene, bool first);
+
+		void PlaceTile(Engine::Scene& scene, Tile& tile);
+
+		void Respawn(Traffic& car, float aheadOf);
+
+		// Traffic about to be run into by a racer moves over to the free lane on its side.
+		void Yield(Traffic& car, float dt);
+
+
+		void Drive(Racer& racer, float dt, float z, bool rival);
+
+		// Seconds until a car in lane `x` at `z` would run into traffic (99: never).
+		float TimeToHit(float x, float z) const;
+
+		void Film(Engine::Scene& scene, float dt);
+
+		// The camera position moved clear of the street's buildings, poles and gantries and
+		// lifted over any car it would be inside.
+		glm::vec3 Clear(glm::vec3 eye, float dt);
+
+		// Rolls the next procedural close shot.
+		void PlanClose();
+
+		struct ClosePlan
+		{
+			float Azimuth = 45.0f; // Degrees from straight behind, toward the right flank.
+			float Drift = 0.0f;	   // Degrees it swings through over the shot.
+			float Elevation = 25.0f;
+			float Distance = 5.0f;
+			float Fov = 46.0f;
+			float Height = 0.5f; // Where it looks: above the car's ground point...
+			float Lead = 0.0f;	 // ...and along it (- toward the nose).
+		};
+
+		void Pose(Engine::Scene& scene, entt::entity entity, const glm::vec3& position, const glm::quat& rotation);
+
+		Mode mode = Mode::Loading;
+		glm::vec3 origin{ 0.0f };
+		bool built = false;
+		bool lookOn = false;
+		RaceLook look;
+		TrackTheme theme{};
+		int themeIndex = 0;
+		int setupCount = 0;
+		std::mt19937 random{ 7u };
+		ShowCar hero;
+		ShowCar rival;
+		int heroType = 0;
+		int heroPaint = 0;
+		std::vector<Tile> tiles;
+		std::vector<Traffic> traffic;
+		Racer heroDrive;
+		Racer rivalDrive;
+		float distance = 0.0f; // How far the car has gone since the cut.
+		float shotTime = 0.0f;
+		float shotLength = 10.0f;
+		float clock = 0.0f;
+		float cameraLift = 0.0f;
+		bool bandAbove = false; // The shot keeps above the overhead lamps and gantries.
+		float rivalOffset = 8.0f; // The rival's distance behind the hero (- ahead).
+		ClosePlan plan;
+		std::array<int, 3> recentShots{ -1, -1, -1 };
+		int shot = 0;
+		float flash = 0.0f;
+		float kick = 0.0f;
+		bool cut = true;
+		glm::vec3 eyeSmooth{ 0.0f };
+		// Content handles.
+		std::uint32_t roadMaterial = 0;
+		std::uint32_t groundMaterial = 0;
+		std::uint32_t kerbMaterial = 0;
+		std::uint32_t facadeDay = 0;
+		std::uint32_t facadeNight = 0;
+		std::uint32_t steelMaterial = 0;
+		std::uint32_t lampMaterial = 0;
+		std::uint32_t signMaterial = 0;
+		MeshHandle roadMesh{};
+		MeshHandle groundMesh{};
+		MeshHandle kerbMesh{};
+		MeshHandle lampMesh{};
+		MeshHandle lampHeadMesh{};
+		MeshHandle gantryMesh{};
+		MeshHandle signMesh{};
+		std::array<MeshHandle, 16> buildingMeshes{}; // Style * 4 + storeys of 14 m - 1.
+	};
+
+} // namespace Game::Racing

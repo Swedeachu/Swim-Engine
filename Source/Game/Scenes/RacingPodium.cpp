@@ -272,6 +272,11 @@ namespace Game
 			Music().Skip();
 		}
 
+		if (input.Pressed(Pad::SongPrev))
+		{
+			Music().Previous();
+		}
+
 		// Round the podium, slowly closing in.
 		if (auto* cameras = GetCameraSystem())
 		{

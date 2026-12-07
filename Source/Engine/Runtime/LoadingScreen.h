@@ -43,6 +43,14 @@ namespace Engine
 
 		bool IsUp() const { return state != State::Hidden; }
 
+		// The next time it comes up, a plain fade to black: no ring, title or bar (a scene
+		// that shows its own loading screen first asks for this before it moves on).
+		static void PlainNext() { plainNext = true; }
+
+		// Scenes that always get the plain fade, coming or going (a game with its own loading
+		// screens never shows this one's ring and title).
+		static void AddPlainScene(std::string scene) { PlainScenes().push_back(std::move(scene)); }
+
 	  private:
 
 		enum class State
@@ -81,6 +89,16 @@ namespace Engine
 		float settling = 0.0f; // Seconds since the scene was done.
 		float progress = 0.0f; // As shown: it never goes back.
 		int steady = 0;		   // Frames in a row that took no longer than they should.
+		bool plain = false;
+		static inline bool plainNext = false;
+
+		static std::vector<std::string>& PlainScenes()
+		{
+			static std::vector<std::string> names;
+			return names;
+		}
+
+		static bool IsPlainScene(const std::string& scene);
 
 	};
 

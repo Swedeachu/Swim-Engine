@@ -7,6 +7,7 @@
 #include "Engine/Components/UiCanvas.h"
 #include "Engine/Input/InputSystem.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
+#include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/UiRuntime.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
@@ -15,6 +16,7 @@
 #include "Engine/Systems/UI/UiWidgets.h"
 #include "Game/DemoMenu.h"
 #include "Game/Racing/RaceAudio.h"
+#include "Game/Racing/RaceCommands.h"
 #include "Game/Racing/RaceFonts.h"
 #include "Game/Racing/RaceSounds.h"
 #include "Game/Racing/RacingContent.h"
@@ -41,6 +43,8 @@ namespace Game
 		constexpr std::uint32_t Grey = 0xa9a49a;
 		constexpr std::uint32_t Dark = 0x0b0a09;
 		constexpr std::uint32_t Gold = 0xf2c14e;
+
+		const glm::vec3 ReelOrigin(4000.0f, 0.0f, 0.0f);
 
 		constexpr float TrafficLevels[] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f };
 		constexpr const char* TrafficNames[] = { "OFF", "LIGHT", "NORMAL", "HEAVY", "RUSH HOUR" };
@@ -140,12 +144,39 @@ namespace Game
 		page = Page::Main;
 		shownCarType = shownPaint = -1;
 		trackPanel = {};
-		CurrentSession().Autopilot = CurrentSession().Autopilot && CurrentSession().HasResult;
+		CurrentSession().Autopilot = false; // A test-run switch for tools (racing_race), not a menu option.
 
-		if (auto* render = GetRenderServices(); first && render && render->Settings)
+		(void)first;
+		BuildGarage();
+		BuildUi();
+		Music().Attach(*this);
+		// Behind the menu: the reel, a long way from the garage.
+		reel.Build(*this, Showreel::Mode::Title, ReelOrigin, CurrentSession().CarType, CurrentSession().Paint, CurrentSession().Track);
+		garage = false;
+		static bool titleShown = false;
+		SetAttract(!titleShown);
+		titleShown = true;
+		Rebuild();
+		return 0;
+	}
+
+	void RacingMenu::ShowGarage(bool on)
+	{
+		garage = on;
+		reel.ShowLook(*this, !on);
+
+		if (auto* render = GetRenderServices(); on && render && render->Settings)
 		{
 			// A garage under bright work lamps, the car lit like a showroom.
 			auto& settings = *render->Settings;
+			// The street's grade and haze stay outside.
+			settings.ScreenSpace.Fog.Enabled = false;
+			settings.MotionBlur.Enabled = false;
+			settings.Effects = decltype(settings.Effects){};
+			settings.Grade = decltype(settings.Grade){};
+			settings.Post.Grading = decltype(settings.Post.Grading){};
+			settings.Post.Exposure.Compensation = 0.0f;
+			settings.Post.Bloom = decltype(settings.Post.Bloom){};
 			settings.SkyBackground = false;
 			settings.ClearColor = { 0.03f, 0.028f, 0.026f };
 			settings.EnvironmentIntensity = 0.8f;
@@ -161,18 +192,32 @@ namespace Game
 			settings.Effects.Vignette = 0.25f;
 		}
 
-		if (auto* cameras = GetCameraSystem())
+		if (auto* cameras = GetCameraSystem(); on && cameras)
 		{
 			cameras->GetCamera().SetFieldOfView(40.0f);
 			cameras->GetCamera().LookAt({ -3.2f, 2.0f, 9.5f }, { -1.6f, 0.9f, 0.0f });
 			cameras->RequestCameraCut();
 		}
+	}
 
-		BuildGarage();
-		BuildUi();
-		Music().Attach(*this);
-		Rebuild();
-		return 0;
+	void RacingMenu::SetAttract(bool on)
+	{
+		attract = on;
+
+		if (!document)
+		{
+			return;
+		}
+
+		for (const auto& [node, visible] : { std::pair{ attractNode, on }, std::pair{ side, !on }, std::pair{ hintNode, !on } })
+		{
+			if (node && document->Contains(node))
+			{
+				auto style = document->GetStyle(node);
+				style.Visible = visible;
+				document->SetStyle(node, style);
+			}
+		}
 	}
 
 	void RacingMenu::BuildGarage()
@@ -274,9 +319,9 @@ namespace Game
 			tape.AnchorMin = { 0.0f, y };
 			tape.AnchorMax = { 1.0f, y };
 			tape.Pivot = { 0.0f, y };
-			tape.Height = UiLength::Pixels(14.0f);
+			tape.Height = UiLength::Pixels(18.0f);
 			tape.Background = UiSrgbHex(Yellow);
-			Art(CreateStyledNode(*document, root, tape), true);
+			Art(CreateStyledNode(*document, root, tape), true, 1920.0f / (18.0f * 4.0f));
 		}
 
 		UiStyle sideStyle;
@@ -309,7 +354,7 @@ namespace Game
 		hint.Pivot = { 0.0f, 1.0f };
 		hint.Offset = { 64.0f, -26.0f };
 		hint.TextColor = UiSrgbHex(Grey);
-		ArcadeLabel(*document, root, RaceFonts(ui).Small, "ENTER / A: SELECT      BACKSPACE / B: BACK      LEFT RIGHT: CHANGE      TAB / Y: NEXT SONG", 17.0f, hint);
+		hintNode = ArcadeLabel(*document, root, RaceFonts(ui).Small, "ENTER / A: SELECT      BACKSPACE / B: BACK      LEFT RIGHT: CHANGE      PGUP PGDN / LB RB: SONGS", 17.0f, hint);
 		UiStyle song;
 		song.Absolute = true;
 		song.AnchorMin = song.AnchorMax = { 1.0f, 0.0f };
@@ -317,6 +362,42 @@ namespace Game
 		song.Offset = { -30.0f, 26.0f };
 		song.TextColor = UiSrgbHex(White);
 		songLabel = ArcadeLabel(*document, root, RaceFonts(ui).Small, "", 18.0f, song);
+
+		// The title screen: the name big over the reel, "press start" low down.
+		{
+			UiStyle cover;
+			cover.Absolute = true;
+			cover.Width = cover.Height = UiLength::Percent(1.0f);
+			cover.Visible = false;
+			attractNode = CreateStyledNode(*document, root, cover);
+			UiStyle title;
+			title.Absolute = true;
+			title.AnchorMin = title.AnchorMax = title.Pivot = { 0.5f, 0.0f };
+			title.Offset = { 0.0f, 70.0f };
+			title.AlignItems = UiAlign::Center;
+			title.Padding = { 90, 18, 90, 22 };
+			title.Background = UiSrgbHex(Dark, 0.5f);
+			const UiNodeId logo = CreateStyledNode(*document, attractNode, title);
+			UiStyle name;
+			name.TextColor = UiSrgbHex(0xe8361e);
+			ArcadeLabel(*document, logo, RaceFonts(ui).Display, "TAKEDOWN RUSH", 132.0f, name);
+			UiStyle tag;
+			tag.TextColor = UiSrgbHex(Gold);
+			tag.Margin = { 0, -10, 0, 0 };
+			ArcadeLabel(*document, logo, RaceFonts(ui).Label, "ARCADE CRASH RACING", 30.0f, tag);
+			UiStyle bottom;
+			bottom.Absolute = true;
+			bottom.AnchorMin = bottom.AnchorMax = bottom.Pivot = { 0.5f, 1.0f };
+			bottom.Offset = { 0.0f, -90.0f };
+			bottom.AlignItems = UiAlign::Center;
+			const UiNodeId low = CreateStyledNode(*document, attractNode, bottom);
+			UiStyle press;
+			press.TextColor = UiSrgbHex(White);
+			pressStart = ArcadeLabel(*document, low, RaceFonts(ui).Display, "PRESS START", 48.0f, press);
+			UiStyle keys;
+			keys.TextColor = UiSrgbHex(Grey);
+			ArcadeLabel(*document, low, RaceFonts(ui).Small, "ENTER / A", 18.0f, keys);
+		}
 
 		Engine::UiCanvas canvas;
 		canvas.Document = document;
@@ -412,14 +493,14 @@ namespace Game
 			track.Label = "TRACK";
 			track.Value = Upper(GetTrackTheme(session.Track).Name);
 			track.Adjust = [](int step) { CurrentSession().Track = Wrap(CurrentSession().Track + step, TrackCount); };
-			track.Activate = [this] { Go(Page::Car); };
+			track.Activate = [this] { Go(Page::Event); };
 			list.push_back(std::move(track));
 			Row random;
 			random.Label = "RANDOM TRACK";
 			random.Activate = [this]
 			{
 				CurrentSession().Track = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch().count() % TrackCount);
-				Go(Page::Car);
+				Go(Page::Event);
 			};
 			list.push_back(std::move(random));
 			break;
@@ -437,13 +518,13 @@ namespace Game
 				s.CarType = Wrap(s.CarType + step, CarTypeCount);
 				s.Stats = GetCarType(s.CarType).Stats;
 			};
-			carRow.Activate = [this] { Go(Page::Event); };
+			carRow.Activate = [this] { StartRace(); };
 			list.push_back(std::move(carRow));
 			Row paint;
 			paint.Label = "PAINT";
 			paint.Value = Upper(PaintName(session.Paint));
 			paint.Adjust = [](int step) { CurrentSession().Paint = Wrap(CurrentSession().Paint + step, PaintCount); };
-			paint.Activate = [this] { Go(Page::Event); };
+			paint.Activate = [this] { StartRace(); };
 			list.push_back(std::move(paint));
 			const float budget = type.Stats.Total();
 			const int left = static_cast<int>(std::lround(budget - session.Stats.Total()));
@@ -468,7 +549,7 @@ namespace Game
 						s.Stats[i] -= 1.0f;
 					}
 				};
-				stat.Activate = [this] { Go(Page::Event); };
+				stat.Activate = [this] { StartRace(); };
 				list.push_back(std::move(stat));
 			}
 
@@ -482,8 +563,8 @@ namespace Game
 			reset.Activate = [] { CurrentSession().Stats = GetCarType(CurrentSession().CarType).Stats; };
 			list.push_back(std::move(reset));
 			Row next;
-			next.Label = "CONTINUE";
-			next.Activate = [this] { Go(Page::Event); };
+			next.Label = "START RACE";
+			next.Activate = [this] { StartRace(); };
 			list.push_back(std::move(next));
 			break;
 		}
@@ -529,14 +610,16 @@ namespace Game
 			traffic.Value = TrafficNames[TrafficIndex(session.TrafficDensity)];
 			traffic.Adjust = [](int step) { CurrentSession().TrafficDensity = TrafficLevels[std::clamp(TrafficIndex(CurrentSession().TrafficDensity) + step, 0, 4)]; };
 			list.push_back(std::move(traffic));
-			Row autopilot;
-			autopilot.Label = "AUTOPILOT (TEST RUN)";
-			autopilot.Value = session.Autopilot ? "ON" : "OFF";
-			autopilot.Adjust = [](int) { CurrentSession().Autopilot = !CurrentSession().Autopilot; };
-			list.push_back(std::move(autopilot));
+			// The same saved setting as Options, here where the race is set up.
+			Row assist;
+			assist.Label = "DRIFT ASSIST";
+			assist.Value = DriftAssistName(DriftAssistLevel());
+			assist.Adjust = [](int direction) { SetDriftAssistLevel(DriftAssistLevel() + (direction < 0 ? -1 : 1)); };
+			list.push_back(std::move(assist));
+			// The garage comes last: the car is the final choice before the race.
 			Row start;
-			start.Label = "START";
-			start.Activate = [this] { StartRace(); };
+			start.Label = "CONTINUE TO GARAGE";
+			start.Activate = [this] { Go(Page::Car); };
 			list.push_back(std::move(start));
 			break;
 		}
@@ -548,6 +631,11 @@ namespace Game
 			units.Value = UseMph() ? "MPH" : "KM/H";
 			units.Adjust = [](int) { SetUseMph(!UseMph()); };
 			list.push_back(std::move(units));
+			Row assist;
+			assist.Label = "DRIFT ASSIST";
+			assist.Value = DriftAssistName(DriftAssistLevel());
+			assist.Adjust = [](int direction) { SetDriftAssistLevel(DriftAssistLevel() + (direction < 0 ? -1 : 1)); };
+			list.push_back(std::move(assist));
 			Row folder;
 			folder.Label = "MUSIC FOLDER";
 			const std::u8string path = Music().Folder().u8string();
@@ -836,7 +924,7 @@ namespace Game
 				chip.Width = UiLength::Pixels(64.0f);
 				chip.Height = UiLength::Pixels(22.0f);
 				chip.Background = UiSrgbHex(Yellow);
-				Art(CreateStyledNode(*document, node, chip), true);
+				Art(CreateStyledNode(*document, node, chip), true, 64.0f / (22.0f * 4.0f));
 			}
 			const int index = static_cast<int>(i);
 			document->On(node, UiEventKind::Enter, [this, index](const UiEvent&) { hoverRow = index; });
@@ -893,13 +981,13 @@ namespace Game
 		}
 	}
 
-	void RacingMenu::Art(UiNodeId node, bool hazard)
+	void RacingMenu::Art(UiNodeId node, bool hazard, float repeat)
 	{
 		const std::uint32_t index = hazard ? hazardIndex : grungeIndex;
 
 		if (index == 0)
 		{
-			pendingArt.emplace_back(node, hazard);
+			pendingArt.push_back({ node, hazard, repeat });
 			return;
 		}
 
@@ -912,6 +1000,7 @@ namespace Game
 		image.Texture = index;
 		image.Sampler = artSampler;
 		image.Size = { 1.0f, 1.0f };
+		image.Uv = { 0.0f, 0.0f, hazard ? repeat : 1.0f, 1.0f }; // The sampler repeats.
 		image.Tint = hazard ? UiColor{ 1.0f, 1.0f, 1.0f, 1.0f } : UiColor{ 1.0f, 1.0f, 1.0f, 0.55f };
 		document->SetImage(node, image);
 	}
@@ -933,12 +1022,14 @@ namespace Game
 			page = Page::Main;
 			break;
 		case Page::Car:
-			page = Page::Track;
+			page = Page::Event;
 			break;
 		case Page::Event:
-			page = Page::Car;
+			page = Page::Track;
 			break;
 		case Page::Main:
+			SetAttract(true);
+			RaceAudio::PlayUi(GetAudio(), RaceSound::Back, 0.6f);
 			return;
 		}
 
@@ -952,7 +1043,8 @@ namespace Game
 		session.Seed = static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff) | 1u;
 		leaving = true;
 		RaceAudio::PlayUi(GetAudio(), RaceSound::Go, 0.8f);
-		DispatchCommand(std::string("load RacingRace ") + ModeName(session.Mode));
+		Engine::LoadingScreen::PlainNext(); // Our own loading screen is the next scene.
+		DispatchCommand("load RacingLoading");
 	}
 
 	void RacingMenu::BeginFolderEdit()
@@ -1040,9 +1132,9 @@ namespace Game
 				const auto pending = std::move(pendingArt);
 				pendingArt.clear();
 
-				for (const auto& [node, isHazard] : pending)
+				for (const PendingArt& art : pending)
 				{
-					Art(node, isHazard);
+					Art(art.Node, art.Hazard, art.Repeat);
 				}
 			}
 		}
@@ -1053,14 +1145,47 @@ namespace Game
 			SetArcadeText(*document, songLabel, song.empty() ? std::string() : "NOW PLAYING: " + song, RaceFonts(*GetRenderServices()->Ui).Small, 18.0f);
 		}
 
-		// The turntable.
-		spin += realDt * 0.45f;
-		car.Place(*this, { 0.6f, 0.12f, 0.0f }, glm::angleAxis(spin, glm::vec3(0, 1, 0)));
-
-		if (auto* cameras = GetCameraSystem())
+		if (const bool wantGarage = page == Page::Car && !attract; wantGarage != garage)
 		{
-			const glm::vec3 eye(-3.2f + 0.2f * std::sin(time * 0.3f), 2.0f + 0.1f * std::sin(time * 0.23f), 9.5f);
-			cameras->GetCamera().LookAt(eye, { -1.6f, 0.9f, 0.0f });
+			ShowGarage(wantGarage);
+		}
+
+		if (garage)
+		{
+			// The turntable.
+			spin += realDt * 0.45f;
+			car.Place(*this, { 0.6f, 0.12f, 0.0f }, glm::angleAxis(spin, glm::vec3(0, 1, 0)));
+
+			if (auto* cameras = GetCameraSystem())
+			{
+				const glm::vec3 eye(-3.2f + 0.2f * std::sin(time * 0.3f), 2.0f + 0.1f * std::sin(time * 0.23f), 9.5f);
+				cameras->GetCamera().LookAt(eye, { -1.6f, 0.9f, 0.0f });
+			}
+		}
+		else
+		{
+			reel.Update(*this, realDt, true);
+		}
+
+		// The songs (LB / RB, LT, PgUp / PgDn, Tab): on every page, the title screen too.
+		if (!leaving)
+		{
+			if (input.Pressed(Pad::Skip))
+			{
+				Music().Skip();
+			}
+
+			if (input.Pressed(Pad::SongPrev))
+			{
+				Music().Previous();
+			}
+		}
+
+		if (attract && document && pressStart)
+		{
+			auto style = document->GetStyle(pressStart);
+			style.Opacity = std::fmod(time, 1.0f) < 0.6f ? 1.0f : 0.15f;
+			document->SetStyle(pressStart, style);
 		}
 
 		if (leaving || rows.empty())
@@ -1068,9 +1193,17 @@ namespace Game
 			return;
 		}
 
-		if (input.Pressed(Pad::Skip))
+		if (attract)
 		{
-			Music().Skip();
+			if (input.Pressed(Pad::Confirm) || input.Pressed(Pad::Pause) || clickRow >= 0)
+			{
+				clickRow = hoverRow = -1;
+				SetAttract(false);
+				RaceAudio::PlayUi(GetAudio(), RaceSound::Go, 0.7f);
+			}
+
+			hoverRow = -1;
+			return;
 		}
 
 		int& choice = selected[static_cast<int>(page)];
@@ -1169,6 +1302,7 @@ namespace Game
 	int RacingMenu::Exit()
 	{
 		car.Destroy(*this);
+		reel.Destroy(*this);
 		document.reset();
 		fieldDocument.reset();
 		rows.clear();

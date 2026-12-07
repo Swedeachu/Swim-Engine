@@ -1224,14 +1224,48 @@ namespace Game::Racing
 						continue;
 					}
 
+					// A string needs a post at each end: not where a junction opens the roadside
+					// (the post would stand in the other road).
+					if (s.Flags & (TrackNoWallLeft | TrackNoWallRight))
+					{
+						continue;
+					}
+
 					FlatMesh& m = P.S.Flat(s.Position);
 					const int count = 9;
-
-					for (int i = 0; i < count; ++i)
+					const float ropeTop = 8.9f;
+					const auto rope = [&](float t)
 					{
-						const float t = static_cast<float>(i) / (count - 1);
 						const float sag = 1.2f * (1.0f - (2.0f * t - 1.0f) * (2.0f * t - 1.0f));
-						Lantern(m, s.Position + right * glm::mix(-span, span, t) + glm::vec3(0, 8.0f - sag, 0));
+						return s.Position + right * glm::mix(-span, span, t) + glm::vec3(0, ropeTop - sag, 0);
+					};
+
+					// Lacquered posts with a cross arm, and the rope sagging between them.
+					for (const float side : { -1.0f, 1.0f })
+					{
+						const glm::vec3 base = s.Position + right * side * span + glm::vec3(0, -0.6f, 0);
+						const float height = ropeTop + 0.6f + 0.5f;
+						m.Cylinder(base + glm::vec3(0, height * 0.5f, 0), { 0, 1, 0 }, 0.16f, height * 0.5f, 6, EnvRedPaint, EnvWoodDark);
+						m.Box(base + glm::vec3(0, height - 0.15f, 0), { 0.7f, 0.1f, 0.12f }, glm::mat3(glm::vec3(right.x, 0, right.z), glm::vec3(0, 1, 0),
+							glm::vec3(-right.z, 0, right.x)), EnvWoodDark);
+					}
+
+					constexpr int ropeSegments = 16;
+
+					for (int i = 0; i < ropeSegments; ++i)
+					{
+						const glm::vec3 a0 = rope(static_cast<float>(i) / ropeSegments);
+						const glm::vec3 a1 = rope(static_cast<float>(i + 1) / ropeSegments);
+						const glm::vec3 d = a1 - a0;
+						m.Cylinder((a0 + a1) * 0.5f, glm::normalize(d), 0.035f, glm::length(d) * 0.5f, 4, EnvWoodDark, EnvWoodDark);
+					}
+
+					// Each lantern hangs from the rope on a short cord.
+					for (int i = 1; i < count - 1; ++i)
+					{
+						const glm::vec3 hook = rope(static_cast<float>(i) / (count - 1));
+						m.Cylinder(hook + glm::vec3(0, -0.25f, 0), { 0, 1, 0 }, 0.02f, 0.25f, 4, EnvBlackPaint, EnvBlackPaint);
+						Lantern(m, hook + glm::vec3(0, -0.85f, 0));
 					}
 
 					if (k % 3 == 0 && P.S.Light(s.Position + glm::vec3(0, 7.0f, 0), { 1.0f, 0.3f, 0.12f }, 700.0f, 22.0f))

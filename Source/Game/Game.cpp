@@ -1,5 +1,6 @@
 #include "Game/Game.h"
 
+#include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Systems/Scene/SceneSystem.h"
 #include "Game/Behaviors/BallShooter.h"
 #include "Game/Behaviors/Motion.h"
@@ -8,6 +9,7 @@
 #include "Game/Scenes/PortalEndless.h"
 #include "Game/Scenes/PortalLab.h"
 #include "Game/Scenes/ProfileTerrain.h"
+#include "Game/Scenes/RacingLoading.h"
 #include "Game/Scenes/RacingMenu.h"
 #include "Game/Scenes/RacingPodium.h"
 #include "Game/Scenes/RacingRace.h"
@@ -31,8 +33,15 @@ namespace Game
 		scenes.RegisterSceneType<PortalEndless>("PortalEndless");
 		scenes.RegisterSceneType<ProfileTerrain>("ProfileTerrain");
 		scenes.RegisterSceneType<RacingMenu>("RacingMenu");
+		scenes.RegisterSceneType<RacingLoading>("RacingLoading");
 		scenes.RegisterSceneType<RacingRace>("RacingRace");
 		scenes.RegisterSceneType<RacingPodium>("RacingPodium");
+
+		// Takedown Rush has its own loading screen; the engine's only fades to black.
+		for (const char* name : { "RacingMenu", "RacingLoading", "RacingRace", "RacingPodium" })
+		{
+			Engine::LoadingScreen::AddPlainScene(name);
+		}
 
 		if (scenes.GetStartupScene().empty())
 		{

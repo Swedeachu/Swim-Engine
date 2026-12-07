@@ -137,16 +137,74 @@ namespace Game::Racing
 			float Clearance;
 			float Radius;
 			Profile P;
+			BodyStyle Style = BodyStyle::Sedan;
 			std::vector<glm::vec3> Wheels;
 
 			float Z(float u) const { return -L + 2.0f * L * u; }
 
+			// Bare wheels on purpose: monster trucks stand outside the body, hot rods' front
+			// wheels sit beside a narrow hood.
+			bool Exposed(const glm::vec3& wheel) const
+			{
+				if (P.BottomRaise > 0.0f)
+				{
+					return true;
+				}
+
+				return P.FrontNarrowU > 0.0f && (wheel.z + L) / (2.0f * L) < P.FrontNarrowU;
+			}
+
+			// How much the fender over the nearest covered wheel shapes the body at u (1 over
+			// the axle, 0 clear of the arch), and that wheel.
+			float Fender(float u, const glm::vec3** which = nullptr) const
+			{
+				const float z = Z(u);
+				float best = 0.0f;
+
+				for (const auto& wheel : Wheels)
+				{
+					if (wheel.x < 0.0f || Exposed(wheel))
+					{
+						continue;
+					}
+
+					const float reach = Radius + 0.32f;
+					const float d = std::abs(z - wheel.z) / reach;
+					const float weight = d < 1.0f ? 0.5f + 0.5f * std::cos(d * glm::pi<float>()) : 0.0f;
+
+					if (weight > best)
+					{
+						best = weight;
+
+						if (which)
+						{
+							*which = &wheel;
+						}
+					}
+				}
+
+				return best;
+			}
+
 			float Top(float u) const
 			{
 				const float lift = P.BottomRaise;
-				return lift + H * Keys({ { 0.0f, P.Nose }, { P.HoodFrontU, Lerp(P.Nose, P.Hood, 0.65f) }, { P.WindshieldU, P.Hood },
-										  { P.RearU, P.Deck }, { 0.95f, P.Tail }, { 1.0f, P.Tail - 0.12f } },
-									   u);
+				float top = lift + H * Keys({ { 0.0f, P.Nose }, { P.HoodFrontU, Lerp(P.Nose, P.Hood, 0.65f) }, { P.WindshieldU, P.Hood },
+										   { P.RearU, P.Deck }, { 0.95f, P.Tail }, { 1.0f, P.Tail - 0.12f } },
+										u);
+				// A fender hump over each wheel, so a low hood or deck never leaves the tyre
+				// standing out of the bodywork.
+				const glm::vec3* wheel = nullptr;
+				const float fender = Fender(u, &wheel);
+
+				if (wheel && fender > 0.0f)
+				{
+					// The arch's top (see Bottom) plus a fender skin over it.
+					const float crown = wheel->y + Radius + 0.05f + 0.15f;
+					top = std::max(top, glm::mix(top, crown, std::min(1.0f, fender * 1.6f)));
+				}
+
+				return top;
 			}
 
 			float Width(float u) const
@@ -157,6 +215,17 @@ namespace Game::Racing
 				{
 					const float t = std::clamp((P.FrontNarrowU - u) / 0.06f, 0.0f, 1.0f);
 					w *= Lerp(1.0f, P.FrontNarrow, t);
+				}
+
+				// Flared arches: the side of the body stays outside the tyre's outer face.
+				const glm::vec3* wheel = nullptr;
+				const float fender = Fender(u, &wheel);
+
+				if (wheel && fender > 0.0f)
+				{
+					const bool rear = wheel->z > 0.0f;
+					const float outer = wheel->x + WheelWidth(Style, rear) * 0.5f + 0.03f;
+					w = std::max(w, glm::mix(w, outer, std::min(1.0f, fender * 1.6f)));
 				}
 
 				return w;
@@ -199,6 +268,7 @@ namespace Game::Racing
 			f.Clearance = BodyClearance(style);
 			f.Radius = BodyWheelRadius(style);
 			f.P = ProfileOf(style);
+			f.Style = style;
 			f.Wheels = WheelPositions(style);
 			return f;
 		}
@@ -579,9 +649,28 @@ namespace Game::Racing
 				mesh.Box({ 0.0f, hood + 0.34f, f.Z(0.24f) }, { f.W * 0.2f, 0.09f, 0.28f }, I, SwMetalDark);
 				mesh.Box({ 0.0f, hood + 0.48f, f.Z(0.2f) }, { f.W * 0.16f, 0.06f, 0.1f }, I, SwChrome);
 
+				// The exposed front end: a dropped beam axle between the front hubs, a leaf spring over
+				// it and a radius rod from each hub back to the frame, so the wheels hang off the car
+				// instead of floating beside the narrow nose.
+				const glm::vec3 hub = f.Wheels[1]; // Front right.
+				const float frontWidth = WheelWidth(style, false);
+				const float inner = hub.x - frontWidth * 0.5f;
+				const float rearZ = f.Wheels[3].z;
+				mesh.Box({ 0.0f, hub.y - 0.02f, hub.z }, { inner, 0.035f, 0.04f }, I, SwChrome);
+				mesh.Box({ 0.0f, hub.y + 0.1f, hub.z - 0.02f }, { f.Width(0.14f) * 0.9f, 0.03f, 0.05f }, I, SwMetalDark);
+
 				for (const float side : { 1.0f, -1.0f })
 				{
-					mesh.Cylinder({ side * f.W * 0.98f, f.Bottom(0.5f) + 0.12f, f.Z(0.52f) }, { 0, 0, 1 }, 0.06f, f.L * 0.55f, 10,
+					// King pin and a radius rod angled back to the frame rail under the cab.
+					mesh.Box({ side * (inner - 0.02f), hub.y, hub.z }, { 0.03f, 0.09f, 0.03f }, I, SwChrome);
+					const glm::vec3 from(side * (inner - 0.04f), hub.y, hub.z);
+					const glm::vec3 to(side * f.W * 0.4f, f.Bottom(0.4f) + 0.04f, f.Z(0.4f));
+					const glm::vec3 d = to - from;
+					mesh.Cylinder((from + to) * 0.5f, glm::normalize(d), 0.022f, glm::length(d) * 0.5f, 6, SwChrome, SwChrome);
+					// Side pipes between the wheels (clear of both tyres).
+					const float z0 = hub.z + f.Radius + 0.12f;
+					const float z1 = rearZ - f.Radius * 1.08f - 0.12f;
+					mesh.Cylinder({ side * f.W * 0.98f, f.Bottom(0.5f) + 0.12f, (z0 + z1) * 0.5f }, { 0, 0, 1 }, 0.06f, (z1 - z0) * 0.5f, 10,
 						SwChrome, SwTrim);
 					// Flames along the narrow hood sides.
 					const float x = side * (f.Width(0.2f) + 0.006f);
@@ -733,6 +822,7 @@ namespace Game::Racing
 		const float r = BodyWheelRadius(style);
 		const float y = -he.y - BodyClearance(style) + r;
 		float track = he.x * 0.86f;
+		float frontTrack = -1.0f;
 		float front = -he.z * 0.66f;
 		float rear = he.z * 0.66f;
 
@@ -744,8 +834,11 @@ namespace Game::Racing
 			rear = he.z * 0.62f;
 			break;
 		case BodyStyle::HotRod:
+			// Front wheels tucked in a little: they stand free beside the narrow nose on the beam
+			// axle (see Character), the fat rears fill their fenders.
 			track = he.x * 0.92f;
-			front = -he.z * 0.72f;
+			frontTrack = he.x * 0.82f;
+			front = -he.z * 0.84f; // Out at the nose, the grille between them;
 			rear = he.z * 0.6f;
 			break;
 		case BodyStyle::Bus:
@@ -764,7 +857,12 @@ namespace Game::Racing
 			break;
 		}
 
-		return { { -track, y, front }, { track, y, front }, { -track, y, rear }, { track, y, rear } };
+		if (frontTrack < 0.0f)
+		{
+			frontTrack = track;
+		}
+
+		return { { -frontTrack, y, front }, { frontTrack, y, front }, { -track, y, rear }, { track, y, rear } };
 	}
 
 	float WheelWidth(BodyStyle style, bool rear)
@@ -964,10 +1062,13 @@ namespace Game::Racing
 			{
 			// Deep clear-coated paint (the PS2/PS3 racers' signature: the sky and street sliding
 			// over the panels), with the grime and scratches of the palette roughening it in places.
+			// Clear coat over the colour: a mirror-smooth lacquer (low roughness) with only a hint
+			// of metal flake, so reflections stay white and sharp instead of tinting the paint
+			// like coloured plastic.
 			case SwPaint:
-				return { paint * 0.9f, 0.16f, 0.3f, {} };
+				return { paint * 0.82f, 0.07f, 0.12f, {} };
 			case SwPaintDark:
-				return { paint * 0.5f, 0.24f, 0.3f, {} };
+				return { paint * 0.45f, 0.12f, 0.12f, {} };
 			case SwGlass:
 				return { { 0.04f, 0.06f, 0.09f }, 0.04f, 0.0f, {} };
 			case SwChrome:
@@ -1092,7 +1193,7 @@ namespace Game::Racing
 		// Seeded by the paint so every car's wear differs a little.
 		const auto seed = static_cast<std::uint32_t>(paint.r * 1000.0f) * 31u + static_cast<std::uint32_t>(paint.g * 1000.0f) * 17u +
 			static_cast<std::uint32_t>(paint.b * 1000.0f);
-		return MakePaletteImages(PaletteSize, swatches, 0.95f, seed); // Road grime, dust and chips.
+		return MakePaletteImages(PaletteSize, swatches, 0.7f, seed); // Road grime, dust and chips (lighter: the lacquer still reads).
 	}
 
 } // namespace Game::Racing

@@ -103,6 +103,18 @@ namespace Game::Racing
 	glm::vec3 BodyHalfExtents(BodyStyle style);
 	float BodyWheelRadius(BodyStyle style);
 
+	// The fastest the wheels are shown turning (rad/s). The true rate at racing speed (200+)
+	// strobes against the frame rate and reads as parked wheels; this reads as spinning hard
+	// (at high frame rates; doubled from 24 on request).
+	inline constexpr float VisibleWheelRate = 48.0f;
+
+	// Advances a wheel's shown spin angle for `speed` m/s along the car.
+	inline float SpinWheel(float angle, float speed, float radius, float dt)
+	{
+		const float rate = 2.0f * speed / (radius > 0.2f ? radius : 0.2f);
+		return angle + (rate > VisibleWheelRate ? VisibleWheelRate : (rate < -VisibleWheelRate ? -VisibleWheelRate : rate)) * dt;
+	}
+
 	enum class Difficulty : std::uint8_t
 	{
 		Easy,

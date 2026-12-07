@@ -101,6 +101,10 @@ namespace Game::Racing
 		std::string songShown; // The title the banner last announced.
 		float songFor = 0.0f;  // Seconds the banner stays out.
 		Node controls{};
+		Node breakerPanel{}; // Crash breaker: the prompt and the fuse.
+		Node breakerFuse{};
+		Node breakerKeys{};
+		bool breakerFiredShown = false;
 		Node minimap{};
 		Node results{};
 		std::vector<Node> mapDots;

@@ -29,7 +29,7 @@ namespace Engine
 			std::uint32_t Mode;
 			std::uint32_t Frame;
 			float DepthScale;
-			std::uint32_t Reserved;
+			float CameraShare; // Mode 2.
 		};
 
 		static_assert(sizeof(MotionBlurConstants) == 48);
@@ -122,7 +122,8 @@ namespace Engine
 		constants.MaxRadius = tiling.MaxRadius;
 		constants.TileSize = tiling.TileSize;
 		constants.Samples = std::clamp(blur.Samples + (blur.Samples & 1u), 4u, 32u);
-		constants.Mode = blur.Mode == Swim::Render::MotionBlurMode::Camera ? 1u : 0u;
+		constants.Mode = blur.Mode == Swim::Render::MotionBlurMode::Camera ? 1u : (blur.Mode == Swim::Render::MotionBlurMode::Objects ? 2u : 0u);
+		constants.CameraShare = std::clamp(blur.CameraShare, 0.0f, 1.0f);
 		constants.Frame = view.Temporal ? view.Frame : 0u;
 		constants.DepthScale = DepthScale;
 

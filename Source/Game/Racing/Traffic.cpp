@@ -10,7 +10,10 @@
 #include "Game/Racing/RacingContent.h"
 #include "Game/Racing/TrackScenery.h"
 
+#include <glm/gtc/constants.hpp>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace Game::Racing
@@ -151,9 +154,23 @@ namespace Game::Racing
 				car.Entity = scene.CreateEntity("Traffic");
 				scene.AddComponent<Engine::Transform>(car.Entity, Engine::Transform(car.Position, glm::vec3(1.0f), car.Rotation));
 				Engine::MeshRenderer renderer;
-				renderer.Parts.push_back({ GetTrafficMeshes(*render, car.Style).Body, GetTrafficMaterial(*render, car.Paint) });
+				const TrafficMeshes& meshes = GetTrafficMeshes(*render, car.Style);
+				const std::uint32_t paint = GetTrafficMaterial(*render, car.Paint);
+				renderer.Parts.push_back({ meshes.Bare, paint });
 				renderer.Flags = Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
 				scene.AddComponent<Engine::MeshRenderer>(car.Entity, std::move(renderer));
+
+				// Separate wheels, so they turn.
+				for (int w = 0; w < 4; ++w)
+				{
+					const entt::entity wheel = scene.CreateEntity("Traffic wheel");
+					scene.AddComponent<Engine::Transform>(wheel, Engine::Transform(car.Position, glm::vec3(1.0f), car.Rotation));
+					Engine::MeshRenderer wheelRenderer;
+					wheelRenderer.Parts.push_back({ w < 2 ? meshes.WheelFront : meshes.WheelRear, paint });
+					wheelRenderer.Flags = Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
+					scene.AddComponent<Engine::MeshRenderer>(wheel, std::move(wheelRenderer));
+					car.Wheels[static_cast<std::size_t>(w)] = wheel;
+				}
 			}
 		}
 	}
@@ -173,6 +190,16 @@ namespace Game::Racing
 			if (registry.valid(car.Entity))
 			{
 				scene.DestroyEntity(car.Entity);
+			}
+
+			for (entt::entity& wheel : car.Wheels)
+			{
+				if (registry.valid(wheel))
+				{
+					scene.DestroyEntity(wheel);
+				}
+
+				wheel = entt::null;
 			}
 		}
 
@@ -280,8 +307,23 @@ namespace Game::Racing
 			[&](Engine::MeshRenderer& renderer)
 			{
 				renderer.Parts.clear();
-				renderer.Parts.push_back({ wreck ? meshes.Wreck : meshes.Body, paint });
+				renderer.Parts.push_back({ wreck ? meshes.Wreck : meshes.Bare, paint });
 			});
+
+		// The wreck has its wheels baked in (bent); the turning ones go while it shows.
+		for (const entt::entity wheel : car.Wheels)
+		{
+			if (registry.valid(wheel))
+			{
+				registry.patch<Engine::MeshRenderer>(wheel,
+					[&](Engine::MeshRenderer& renderer)
+					{
+						renderer.Flags = wreck ? Swim::Render::RenderObjectFlags::None
+											   : Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
+					});
+			}
+		}
+
 		car.ShowingWreck = wreck;
 	}
 
@@ -343,6 +385,7 @@ namespace Game::Racing
 			TrafficCar& car = cars[i];
 			car.PrevPosition = car.Position;
 			car.PrevRotation = car.Rotation;
+			car.WheelSpin = SpinWheel(car.WheelSpin, glm::dot(car.Velocity, car.Forward()), BodyWheelRadius(car.Style), dt);
 
 			if (car.Loose)
 			{
@@ -483,6 +526,39 @@ namespace Game::Racing
 					transform.SetPosition(position);
 					transform.SetRotation(rotation);
 				});
+
+			if (car.ShowingWreck || !registry.valid(car.Wheels[0]))
+			{
+				continue;
+			}
+
+			// Wheel layouts per style, worked out once.
+			static std::array<std::vector<glm::vec3>, static_cast<std::size_t>(BodyStyle::Count)> layouts;
+			auto& local = layouts[static_cast<std::size_t>(car.Style)];
+
+			if (local.empty())
+			{
+				local = WheelPositions(car.Style);
+			}
+
+			for (std::size_t w = 0; w < 4 && w < local.size(); ++w)
+			{
+				const bool left = local[w].x < 0.0f;
+				glm::quat wheelRotation = rotation;
+
+				if (left)
+				{
+					wheelRotation = wheelRotation * glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0));
+				}
+
+				wheelRotation = wheelRotation * glm::angleAxis(left ? car.WheelSpin : -car.WheelSpin, glm::vec3(1, 0, 0));
+				registry.patch<Engine::Transform>(car.Wheels[w],
+					[&](Engine::Transform& transform)
+					{
+						transform.SetPosition(position + rotation * local[w]);
+						transform.SetRotation(wheelRotation);
+					});
+			}
 		}
 	}
 

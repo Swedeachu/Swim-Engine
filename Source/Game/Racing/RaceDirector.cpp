@@ -5,6 +5,7 @@
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Physics/PhysicsWorld.h"
 #include "Engine/Systems/Scene/Scene.h"
+#include "Game/Racing/TrackScenery.h"
 
 #include <algorithm>
 #include <iostream>
@@ -222,7 +223,7 @@ namespace Game::Racing
 			{
 				const float base = session.Level == Difficulty::Easy ? 0.62f : (session.Level == Difficulty::Hard ? 0.95f : 0.82f);
 				style.Skill = std::clamp(base + (Random() - 0.5f) * 0.14f, 0.3f, 1.0f);
-				style.Aggression = std::clamp((session.Level == Difficulty::Easy ? 0.25f : (session.Level == Difficulty::Hard ? 0.75f : 0.5f)) +
+				style.Aggression = std::clamp((session.Level == Difficulty::Easy ? 0.4f : (session.Level == Difficulty::Hard ? 0.85f : 0.65f)) +
 												  (Random() - 0.5f) * 0.4f + (session.Mode == GameMode::RoadRage ? 0.2f : 0.0f),
 					0.0f, 1.0f);
 				style.ShortcutChance = 0.3f + Random() * 0.4f;
@@ -397,7 +398,9 @@ namespace Game::Racing
 				}
 				else
 				{
-					const int target = session.Mode == GameMode::RoadRage || Random() < 0.002f ? player : -1;
+					// The player is everyone's prey once they are close (Road Rage: always).
+					const bool near = std::abs(car.Progress - Player().Progress) < 60.0f;
+					const int target = session.Mode == GameMode::RoadRage || near ? player : -1;
 					input = drivers[i].Think(car, *track, obstacles, time, dt, isPlayer ? -1 : target);
 				}
 			}
@@ -482,8 +485,48 @@ namespace Game::Racing
 				}
 			}
 
-			const float intoWall = -glm::dot(before, wallNormal);
-			const float squareness = glm::length(before) > 1.0f ? intoWall / glm::length(before) : 0.0f;
+			float intoWall = -glm::dot(before, wallNormal);
+			float squareness = glm::length(before) > 1.0f ? intoWall / glm::length(before) : 0.0f;
+			const bool playerCar = i == static_cast<std::size_t>(player);
+
+			// The player riding a wall is never wrecked by it: what the logs showed as 280 km/h
+			// "square" hits while scraping along were the blunt ends of barriers (a gap at a
+			// junction, a wall that steps in). Against the road's own inward direction, and only
+			// with the nose actually pointed at the barrier, is it a crash. A blunt end met
+			// travelling along the road gives the speed back instead.
+			if (playerCar && car.Location.Valid && !car.Wrecked)
+			{
+				const TrackSample& sample = track->GetPath(car.Location.Path).Samples[static_cast<std::size_t>(car.Location.Index)];
+				glm::vec3 inward = Flat(sample.Right) * (car.Location.Lateral >= 0.0f ? -1.0f : 1.0f);
+				glm::vec3 tangent = Flat(sample.Forward);
+
+				if (glm::length(inward) > 1e-3f && glm::length(tangent) > 1e-3f)
+				{
+					inward = glm::normalize(inward);
+					tangent = glm::normalize(tangent);
+					const glm::vec3 nose = SafeNormalize(Flat(car.Forward()), tangent);
+					const float roadInto = -glm::dot(before, inward);
+					const float noseInto = -glm::dot(nose, inward);
+					intoWall = std::min(intoWall, roadInto);
+					squareness = std::min(squareness, noseInto);
+					const float edge = sample.HalfWidth - std::abs(car.Location.Lateral);
+
+					if (edge < car.Tuning.HalfExtents.z + 1.5f && contactUntil[i] < time && glm::dot(car.ImpactDelta, tangent) < -6.0f && noseInto < 0.45f &&
+						glm::dot(before, tangent) > 10.0f)
+					{
+						if (auto* world = scene.GetPhysicsWorld())
+						{
+							const float along = glm::dot(before, tangent) * 0.93f;
+							glm::vec3 v = tangent * along + inward * 2.5f;
+							v.y = car.Velocity.y;
+							world->SetLinearVelocity(car.Body, v);
+							car.Velocity = v;
+							car.ImpactDelta = glm::vec3(0.0f);
+							car.Scrape = std::max(car.Scrape, 0.9f);
+						}
+					}
+				}
+			}
 			// The player only wrecks on a wall driving square into it flat out, or when a rival
 			// has just checked them into it; anything glancing, scraping or merely fast is let go.
 			const bool isPlayer = i == static_cast<std::size_t>(player);
@@ -494,6 +537,10 @@ namespace Game::Racing
 														: (session.Level == Difficulty::Easy ? 56.0f : (session.Level == Difficulty::Hard ? 45.0f : 50.0f)))
 											 : (shuntedByPlayer ? 22.0f : 38.0f);
 			const float squareLimit = isPlayer ? (checked ? 0.75f : 0.9f) : (shuntedByPlayer ? 0.45f : 0.75f);
+			// Or simply very hard into it, nose well round toward it (37 degrees or more): the
+			// strict head-on test alone let a 45-degree slam at full speed stop the car dead and
+			// bounce it, instead of wrecking it.
+			const float slamLimit = isPlayer ? (session.Level == Difficulty::Easy ? 38.0f : (session.Level == Difficulty::Hard ? 30.0f : 34.0f)) : 30.0f;
 
 			// The road's collision is a chain of box slabs; the car's box can catch a slab edge on
 			// a crest or a curve and stop dead in the middle of the road. The walls are only at
@@ -543,7 +590,8 @@ namespace Game::Racing
 				}
 			}
 
-			if (racing && nearEdge && !car.Wrecked && contactUntil[i] < time && car.RespawnShield <= 0.0f && lost > (shuntedByPlayer ? 18.0f : 32.0f) && intoWall > wallLimit && squareness > squareLimit)
+			if (racing && nearEdge && !car.Wrecked && contactUntil[i] < time && car.RespawnShield <= 0.0f && lost > (shuntedByPlayer ? 18.0f : 32.0f) &&
+				((intoWall > wallLimit && squareness > squareLimit) || (intoWall > slamLimit && squareness > 0.6f)))
 			{
 				car.WreckRule = 1;
 
@@ -556,6 +604,42 @@ namespace Game::Racing
 				}
 				car.Wreck(scene, WreckCause::Wall, glm::vec3(0.0f), time);
 				Emit(RaceEventKind::Impact, static_cast<int>(i), -1, 1.0f, car.Position + car.Forward() * car.Tuning.HalfExtents.z);
+			}
+
+			// A blunt wall end met head on (the split where a shortcut leaves the road, a wall that
+			// steps in): the side-wall tests above read that as running along the road, so the
+			// player neither wrecked nor got the speed back, and stopped dead against it. A big
+			// stop with a wall right in front of the nose is a crash; with none it stays a snag.
+			if (racing && isPlayer && !car.Wrecked && !car.Invulnerable && contactUntil[i] < time && car.RespawnShield <= 0.0f)
+			{
+				const float speedBefore = glm::length(before);
+				const float speedAfter = glm::length(Flat(car.Velocity));
+
+				if (speedBefore > 22.0f && lost > 18.0f && speedAfter < speedBefore * 0.45f)
+				{
+					if (auto* world = scene.GetPhysicsWorld())
+					{
+						Engine::RaycastHit hit;
+						Engine::CollisionLayer filter;
+						filter.Layer = RaceLayers::Car;
+						filter.Mask = RaceLayers::Wall;
+						const glm::vec3 from = car.Position + glm::vec3(0.0f, 0.3f, 0.0f);
+
+						if (world->Raycast(from, before / speedBefore, car.Tuning.HalfExtents.z + 2.0f, hit, filter))
+						{
+							car.WreckRule = 6;
+
+							if (RaceLogLevel() >= 2)
+							{
+								std::cout << "[Racing] head-on wall " << car.Setup.Name << " speed " << speedBefore << " left " << speedAfter << " path " << car.Location.Path
+										  << " along " << car.Location.Along << std::endl;
+							}
+
+							car.Wreck(scene, WreckCause::Wall, glm::vec3(0.0f), time);
+							Emit(RaceEventKind::Impact, static_cast<int>(i), -1, 1.0f, car.Position + car.Forward() * car.Tuning.HalfExtents.z);
+						}
+					}
+				}
 			}
 
 			if (car.Wrecked && !wasWrecked[i])
@@ -579,9 +663,10 @@ namespace Game::Racing
 
 		if (racing)
 		{
+			CrashBreaker(scene);
 			Respawns(scene);
 			UpdatePlaces();
-			UpdatePace();
+			UpdatePace(dt);
 			CatchUp(scene);
 			CheckModeRules(scene);
 		}
@@ -779,7 +864,7 @@ namespace Game::Racing
 		}
 	}
 
-	void RaceDirector::UpdatePace()
+	void RaceDirector::UpdatePace(float dt)
 	{
 		const RaceCar& me = Player();
 		const float base = session.Level == Difficulty::Easy ? 0.9f : (session.Level == Difficulty::Hard ? 1.03f : 0.97f);
@@ -796,15 +881,22 @@ namespace Game::Racing
 				continue;
 			}
 
-			// Rubber band: ahead of the player, ease off; behind, push on.
+			// Rubber band: ahead of the player, ease off; behind, push on hard enough to stay on the
+			// player's tail (a gentler band let the player drive away from the whole field). The
+			// push fades out late in the final lap, so the help never decides the finish.
 			const float gap = car.Progress - me.Progress;
-			const float pull = std::clamp(gap / 350.0f, -1.0f, 1.0f);
 			const float skill = drivers[static_cast<std::size_t>(car.Index)].GetStyle().Skill;
-			// Far behind: an extra shove, so the pack stays in the player's mirrors.
-			// Both ease off late in the final lap, so the help never decides the finish.
-			const float far = gap < -100.0f ? std::clamp((-gap - 100.0f) / 200.0f, 0.0f, 1.0f) * 0.12f * taper : 0.0f;
-			const float push = pull < 0.0f ? pull * taper : pull;
-			car.SetPace(std::clamp(base * (0.94f + 0.08f * skill) - push * band + far, 0.8f, 1.2f));
+			const float behind = std::clamp((-gap - 8.0f) / 140.0f, 0.0f, 1.0f);
+			const float ahead = std::clamp((gap - 30.0f) / 220.0f, 0.0f, 1.0f);
+			const float reach = session.Level == Difficulty::Easy ? 0.26f : (session.Level == Difficulty::Hard ? 0.46f : 0.38f);
+			const float push = std::sqrt(behind) * reach * taper;
+			car.SetPace(std::clamp(base * (0.94f + 0.08f * skill) + push - ahead * band, 0.8f, 1.5f));
+
+			// Behind: boost trickles in, so it can burn back up to the player on the straights.
+			if (gap < -25.0f && taper > 0.5f)
+			{
+				car.AddBoost(dt * 0.14f * behind);
+			}
 		}
 
 		// A little help for a player left far behind.
@@ -844,6 +936,11 @@ namespace Game::Racing
 			else if (b >= 0 && ta >= 0)
 			{
 				CarHitTraffic(scene, b, ta, contact.Position);
+			}
+
+			if (a == player || b == player)
+			{
+				Steady(scene, Player());
 			}
 			else if (ta >= 0 && tb >= 0)
 			{
@@ -1011,8 +1108,20 @@ namespace Game::Racing
 
 		if (auto* world = scene.GetPhysicsWorld())
 		{
-			world->AddForce(victim.Body, toVictim * std::min(closing * 0.35f, 5.0f), Engine::ForceMode::VelocityChange);
-			world->SetAngularVelocity(victim.Body, victim.AngularVelocity + glm::vec3(0.0f, (Random() - 0.5f) * closing * 0.12f, 0.0f));
+			if (victim.Index == player)
+			{
+				// Rivals lean on the player, they do not spin them round or stop them dead: a
+				// small sideways shove and the speed kept.
+				glm::vec3 v = victim.PreStepVelocity * 0.97f + Flat(toVictim) * std::min(closing * 0.12f, 2.0f);
+				v.y = std::min(v.y, 0.5f);
+				world->SetLinearVelocity(victim.Body, v);
+				victim.Velocity = v;
+			}
+			else
+			{
+				world->AddForce(victim.Body, toVictim * std::min(closing * 0.35f, 5.0f), Engine::ForceMode::VelocityChange);
+				world->SetAngularVelocity(victim.Body, victim.AngularVelocity + glm::vec3(0.0f, (Random() - 0.5f) * closing * 0.12f, 0.0f));
+			}
 		}
 
 		attacker.AddBoost(0.05f);
@@ -1072,6 +1181,38 @@ namespace Game::Racing
 		const glm::vec3 toOther = SafeNormalize(Flat(other.Position - car.Position), heading);
 		const bool frontal = glm::dot(toOther, heading) > 0.8f;
 
+		// The face of the traffic car that was hit (it is a box: side, nose or tail) and how fast
+		// we drove into that face. Judging a bus by the line between the centres called most real
+		// hits on it glances, and a "glance" that kept the speed pointed into the bus left the
+		// physics to throw the car back out backwards.
+		const glm::vec3 tf = SafeNormalize(Flat(other.Forward()), glm::vec3(0.0f, 0.0f, -1.0f));
+		const glm::vec3 tr(-tf.z, 0.0f, tf.x);
+		const glm::vec3 offset = Flat(car.Position - other.Position);
+		const float faceX = glm::dot(offset, tr) / std::max(other.HalfExtents.x + car.Tuning.HalfExtents.x, 0.1f);
+		const float faceZ = glm::dot(offset, tf) / std::max(other.HalfExtents.z + car.Tuning.HalfExtents.z, 0.1f);
+		const glm::vec3 face = std::abs(faceX) > std::abs(faceZ) ? tr * (faceX >= 0.0f ? 1.0f : -1.0f) : tf * (faceZ >= 0.0f ? 1.0f : -1.0f);
+		const float intoFace = -glm::dot(Flat(rel), face);
+
+		// Off the face: whatever was driving into it is gone, the rest kept, a nudge away.
+		const auto slideOff = [&](float keep, float out)
+		{
+			if (auto* world = scene.GetPhysicsWorld())
+			{
+				glm::vec3 v = Flat(car.PreStepVelocity);
+				const float pressing = glm::dot(v, face);
+
+				if (pressing < 0.0f)
+				{
+					v -= face * pressing;
+				}
+
+				v = v * keep + face * out;
+				v.y = std::min(car.Velocity.y, 0.5f);
+				world->SetLinearVelocity(car.Body, v);
+				car.Velocity = v;
+			}
+		};
+
 		if (sameWay && !other.Heavy)
 		{
 			// Traffic check: a car going our way (and no bigger than us) is smashed up the road
@@ -1125,9 +1266,12 @@ namespace Game::Racing
 		{
 			trafficLimit = other.Heavy ? 36.0f : 50.0f;
 		}
-		else if (frontal && other.Heavy && ownSpeed > 26.0f)
+
+		// A bus or truck: driving square into any face of it fast is a crash, whatever the angle
+		// between the centres.
+		if (other.Heavy && ownSpeed > 15.0f)
 		{
-			trafficLimit = 22.0f;
+			trafficLimit = intoFace > (carIndex == player ? 17.0f : 15.0f) ? 0.0f : 1000.0f;
 		}
 
 		if (relSpeed <= trafficLimit && relSpeed > 6.0f && !other.Heavy)
@@ -1153,16 +1297,7 @@ namespace Game::Racing
 		{
 			// Glance: bounce off sideways keeping most of the speed, and send the traffic spinning
 			// (a bus barely moves).
-			const glm::vec3 away = SafeNormalize(Flat(car.Position - other.Position), -toOther);
-			const glm::vec3 side = away - heading * glm::dot(away, heading);
-
-			if (auto* world = scene.GetPhysicsWorld())
-			{
-				glm::vec3 v = car.PreStepVelocity * (other.Heavy ? 0.8f : 0.9f) + SafeNormalize(side, away) * 3.0f;
-				v.y = std::min(v.y, 0.5f);
-				world->SetLinearVelocity(car.Body, v);
-				car.Velocity = v;
-			}
+			slideOff(other.Heavy ? 0.85f : 0.92f, 2.5f);
 
 			if (!other.Heavy)
 			{
@@ -1197,15 +1332,74 @@ namespace Game::Racing
 				Emit(RaceEventKind::Impact, carIndex, -1, 0.3f, position);
 			}
 
+			// Brushing a bus: slide off it instead of pressing into it (which the physics answered
+			// by shoving the car back out).
+			if (relSpeed > 3.0f)
+			{
+				slideOff(carIndex == player ? 0.92f : 0.85f, 1.5f);
+			}
+
 			return;
+		}
+
+		if (carIndex == player)
+		{
+			KeepPace(scene, car, 0.94f, glm::vec3(0.0f));
 		}
 
 		traffic.Knock(scene, trafficIndex, other.Velocity * 0.4f + rel * 0.6f + glm::vec3(0.0f, 1.0f, 0.0f), spin * 0.3f, carIndex, time);
 		Emit(RaceEventKind::Impact, carIndex, -1, 0.3f, position);
 	}
 
+	void RaceDirector::Steady(Engine::Scene& scene, RaceCar& car)
+	{
+		// A knock never spins the player round: the yaw the drive model asked for is all it keeps
+		// (the contact's own spin used to throw the car sideways or backwards).
+		auto* world = scene.GetPhysicsWorld();
+
+		if (!world || !car.Body || car.Wrecked)
+		{
+			return;
+		}
+
+		const glm::vec3 w = car.Up() * car.LastYawSet;
+		world->SetAngularVelocity(car.Body, w);
+		car.AngularVelocity = w;
+	}
+
+	void RaceDirector::KeepPace(Engine::Scene& scene, RaceCar& car, float keep, const glm::vec3& shove)
+	{
+		auto* world = scene.GetPhysicsWorld();
+
+		if (!world || !car.Body || car.Wrecked)
+		{
+			return;
+		}
+
+		glm::vec3 v = car.PreStepVelocity * keep + shove;
+		v.y = std::min(v.y, 0.5f);
+		world->SetLinearVelocity(car.Body, v);
+		car.Velocity = v;
+	}
+
 	bool RaceDirector::OnScreen(Engine::Scene& scene, const glm::vec3& position, float range) const
 	{
+		// What the chase camera would show counts as seen even while a cinematic camera (a crash,
+		// a takedown, the crash breaker) looks elsewhere: cars placed "unseen" up the road from a
+		// side-on crash shot used to be sitting right there when the chase camera came back.
+		if (const RaceCar& me = Player(); me.Location.Valid && track)
+		{
+			const glm::vec3 ahead = SafeNormalize(Flat(track->Sample(0, me.MainDistance).Forward), glm::vec3(0.0f, 0.0f, -1.0f));
+			const glm::vec3 eye = me.Position - ahead * 8.0f + glm::vec3(0.0f, 2.5f, 0.0f);
+			const glm::vec3 to = position - eye;
+			const float flat = glm::length(Flat(to));
+
+			if (flat < std::min(range, 350.0f) && flat > 0.1f && glm::dot(Flat(to) / flat, ahead) > 0.55f) // Past ~350 m a car is lost in the haze.
+			{
+				return true;
+			}
+		}
+
 		auto* cameras = scene.GetCameraSystem();
 
 		if (!cameras)
@@ -1461,14 +1655,14 @@ namespace Game::Racing
 
 		for (RaceCar& car : cars)
 		{
-			if (!spare(car) || me.Progress - car.Progress < 260.0f || OnScreen(scene, car.Position, 900.0f))
+			if (!spare(car) || me.Progress - car.Progress < 120.0f || OnScreen(scene, car.Position, 900.0f))
 			{
 				continue;
 			}
 
 			catchUpAt[static_cast<std::size_t>(car.Index)] = time + 6.0f;
-			const float back = 130.0f + 25.0f * static_cast<float>(car.Index % 4);
-			PlaceRival(scene, car, HiddenBehind(scene, back), std::clamp(me.Speed() * 1.03f, 30.0f, 75.0f), -25.0f, avoid);
+			const float back = 60.0f + 15.0f * static_cast<float>(car.Index % 4);
+			PlaceRival(scene, car, HiddenBehind(scene, back), std::clamp(me.Speed() * 1.08f, 30.0f, 78.0f), -25.0f, avoid);
 
 			if (RaceLogLevel() >= 2)
 			{
@@ -1539,10 +1733,8 @@ namespace Game::Racing
 						const glm::vec3 spin = glm::vec3(Random() - 0.5f, Random() - 0.5f, Random() - 0.5f) * (other.Loose ? 8.0f : 5.0f);
 						traffic.Knock(scene, static_cast<int>(t), launch, spin, other.Loose ? other.HitBy : car.Index, time);
 
-						if (other.Loose)
-						{
-							Emit(RaceEventKind::Impact, car.Index, -1, 0.25f, other.Position);
-						}
+						// Felt every time (a fresh car smashed aside used to make no shake at all).
+						Emit(RaceEventKind::Impact, car.Index, -1, other.Loose ? 0.35f : 0.6f, other.Position);
 					}
 
 					// Keep the speed we had before touching it.
@@ -1659,6 +1851,28 @@ namespace Game::Racing
 			v += forward * (godSpeed * 0.97f - along);
 		}
 
+		// Pointed down the road: a car spun by the hit (or by traffic during the shot) is turned
+		// back while the camera is away, so the cut back never finds it facing a wall or the
+		// wrong way. Its sideways and backward speed goes with the spin.
+		{
+			const glm::vec3 nose = SafeNormalize(Flat(car.Forward()), forward);
+			const float angle = std::atan2(glm::dot(glm::cross(nose, forward), glm::vec3(0, 1, 0)), glm::dot(nose, forward));
+
+			if (std::abs(angle) > 0.02f)
+			{
+				const float step = std::copysign(std::min(std::abs(angle), std::max(3.5f, std::abs(angle) * 4.0f) * dt), angle);
+				car.Rotation = glm::normalize(glm::angleAxis(step, glm::vec3(0, 1, 0)) * car.Rotation);
+				world->SetBodyPose(car.Body, { car.Position, car.Rotation });
+			}
+
+			car.AngularVelocity = glm::vec3(0.0f);
+			world->SetAngularVelocity(car.Body, car.AngularVelocity);
+			car.LastYawSet = 0.0f;
+			car.Drifting = false;
+			const float sideways = glm::dot(Flat(v), right);
+			v = forward * std::max(glm::dot(Flat(v), forward), godSpeed * 0.97f) + right * sideways * std::exp(-dt * 3.0f) + glm::vec3(0.0f, v.y, 0.0f);
+		}
+
 		const float room = frame.HalfWidth - std::abs(car.Location.Lateral) - car.Tuning.HalfExtents.x;
 
 		if (room < 2.5f)
@@ -1756,6 +1970,10 @@ namespace Game::Racing
 		{
 			oncomingTime = 0.0f;
 			driftTime = 0.0f;
+			breakerArmed = phase == RacePhase::Racing && car.Cause != WreckCause::Eliminated && !car.Finished;
+			breakerFired = false;
+			detonateRequested = false;
+			respawnRequested = false;
 
 			if (session.Mode == GameMode::RoadRage && session.Totalling && phase == RacePhase::Racing)
 			{
@@ -1792,10 +2010,25 @@ namespace Game::Racing
 			}
 
 			// Game seconds; the player's crash opens in slow motion, so ~2.1 s of game time is ~3 s on screen.
-			const float wait = car.Index == player ? 2.1f : (session.Mode == GameMode::RoadRage ? 1.4f : 2.4f);
+			float wait = car.Index == player ? 2.1f : (session.Mode == GameMode::RoadRage ? 1.4f : 2.4f);
+			bool now = false;
 
-			if ((car.Wrecked && car.WreckTime > wait) || (!car.Wrecked && car.StuckTime > 2.5f))
+			// Crash breaker: the fuse, or a moment after the blast to watch it; Y skips straight on.
+			if (car.Index == player && breakerArmed && car.Wrecked)
 			{
+				wait = breakerFired ? breakerFiredAt + 0.55f : BreakerFuse;
+				now = respawnRequested;
+			}
+
+			if ((car.Wrecked && (car.WreckTime > wait || now)) || (!car.Wrecked && car.StuckTime > 2.5f))
+			{
+				if (car.Index == player)
+				{
+					breakerArmed = false;
+					respawnRequested = false;
+					detonateRequested = false;
+				}
+
 				std::vector<glm::vec3> avoid;
 				avoid.reserve(traffic.Cars().size());
 
@@ -1824,6 +2057,98 @@ namespace Game::Racing
 
 				Emit(RaceEventKind::Respawn, car.Index, -1, 0.0f, car.Position);
 			}
+		}
+	}
+
+	void RaceDirector::WreckPlayer(Engine::Scene& scene)
+	{
+		RaceCar& me = Player();
+
+		if (!me.Wrecked && me.Body)
+		{
+			me.WreckRule = 9;
+			me.Wreck(scene, WreckCause::Wall, me.Right() * 3.0f, time);
+		}
+	}
+
+	void RaceDirector::CrashBreaker(Engine::Scene& scene)
+	{
+		RaceCar& me = Player();
+		const bool fire = detonateRequested && BreakerReady() && me.WreckTime <= BreakerFuse;
+		detonateRequested = false;
+
+		if (!me.Wrecked)
+		{
+			respawnRequested = false;
+		}
+
+		if (!fire || !me.Body)
+		{
+			return;
+		}
+
+		breakerFired = true;
+		breakerFiredAt = me.WreckTime;
+		const glm::vec3 at = me.Position;
+		int racers = 0;
+		int civilians = 0;
+		// Thrown out from the blast: harder the closer, always up off the road.
+		const auto throwFrom = [&](const glm::vec3& position, float speedNear)
+		{
+			const glm::vec3 away = Flat(position - at);
+			const float distance = glm::length(away);
+			const float near = 1.0f - std::clamp(distance / BreakerRadius, 0.0f, 1.0f);
+			const glm::vec3 out = distance > 0.1f ? away / distance : glm::vec3(0.0f, 0.0f, -1.0f);
+			return out * (speedNear * (0.45f + 0.55f * near)) + glm::vec3(0.0f, 2.5f + 3.0f * near, 0.0f);
+		};
+
+		for (RaceCar& car : cars)
+		{
+			if (car.Index == player || !car.Body || car.Wrecked || car.Eliminated || car.Finished || car.Invulnerable)
+			{
+				continue;
+			}
+
+			if (glm::distance(car.Position, at) > BreakerRadius)
+			{
+				continue;
+			}
+
+			Takedown(scene, player, car.Index, 3, throwFrom(car.Position, 16.0f));
+			racers += 1;
+		}
+
+		auto& list = traffic.Cars();
+
+		for (std::size_t t = 0; t < list.size(); ++t)
+		{
+			const TrafficCar& other = list[t];
+
+			if (glm::distance(other.Position, at) > BreakerRadius)
+			{
+				continue;
+			}
+
+			const glm::vec3 spin = glm::vec3(Random() - 0.5f, Random() - 0.5f, Random() - 0.5f) * 6.0f;
+			traffic.Knock(scene, static_cast<int>(t), other.Velocity * 0.5f + throwFrom(other.Position, 14.0f), spin, player, time);
+			civilians += 1;
+		}
+
+		// The wreck itself goes up with it. Everything caught pays out boost for the respawn (each
+		// rival is a takedown, which fills the bar on its own).
+		if (auto* world = scene.GetPhysicsWorld())
+		{
+			world->AddForce(me.Body, glm::vec3(0.0f, 3.5f, 0.0f), Engine::ForceMode::VelocityChange);
+			world->SetAngularVelocity(me.Body, me.AngularVelocity + glm::vec3(Random() - 0.5f, 1.0f, Random() - 0.5f) * 5.0f);
+		}
+
+		me.Char(scene);
+		me.AddBoost(0.15f + 0.1f * static_cast<float>(civilians));
+		Emit(RaceEventKind::CrashBreaker, player, civilians, static_cast<float>(racers), at);
+
+		if (RaceLogLevel() >= 2)
+		{
+			std::cout << "[Racing] crash breaker at " << breakerFiredAt << " s: " << racers << " racers, " << civilians << " traffic" << std::endl;
 		}
 	}
 

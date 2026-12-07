@@ -115,7 +115,11 @@ namespace Game::Racing
 	float CpuDriver::CornerSpeed(const RaceCar& self, const Track& track, float lookAhead) const
 	{
 		const float grip = std::sqrt(std::max(self.Tuning.Grip, 1.0f) / 9.0f);
-		const float limit = (0.8f + 0.22f * style.Skill) * grip * 0.93f * (style.SafeAutopilot ? 0.92f : 1.0f);
+		// Corners were taken at 75-95% of the layout speed while the cars grip ~3.9 g (the
+		// layouts assume 2.4 g), so the player left every rival behind in the bends. Now at
+		// or above the layout speed, and quicker still while the rubber band pushes it on.
+		const float push = std::clamp(self.GetPace(), 0.9f, 1.15f);
+		const float limit = (0.98f + 0.18f * style.Skill) * grip * push * (style.SafeAutopilot ? 0.86f : 1.0f);
 		const float decel = 20.0f * (0.75f + 0.25f * style.Skill);
 		float best = 1e9f;
 
@@ -255,26 +259,29 @@ namespace Game::Racing
 				continue; // Over or under a bridge.
 			}
 
-			// Takedown attempts: a rival alongside, or one just ahead to ram.
+			// Takedown attempts: a rival alongside to side-swipe, or one just ahead to ram. Racers
+			// near each other go for it often (they barely ever did); the target (the player close
+			// by, or the hunted car in Road Rage) most of all.
 			if (!style.SafeAutopilot && obstacle.Car >= 0 && !obstacle.Wrecked && attackCar < 0)
 			{
-				// Mostly after the player (the target); rarely each other.
-				const float want = style.Aggression * (obstacle.Car == target ? 2.5f : 0.4f);
-				const bool alongside = std::abs(along) < 6.0f && std::abs(across) < 5.5f && std::abs(across) > 1.4f;
-				const bool behindThem = along > 3.0f && along < 14.0f && std::abs(across) < 1.8f && glm::dot(self.Velocity - obstacle.Velocity, forward) > 3.0f;
+				const float want = style.Aggression * (obstacle.Car == target ? 2.5f : 1.0f);
+				const bool alongside = std::abs(along) < 8.0f && std::abs(across) < 7.0f && std::abs(across) > 1.2f;
+				const bool behindThem = along > 2.5f && along < 22.0f && std::abs(across) < 3.0f && glm::dot(self.Velocity - obstacle.Velocity, forward) > 1.0f;
 
-				if ((alongside || behindThem) && Random() < want * dt * (alongside ? 2.2f : 1.2f))
+				if ((alongside || behindThem) && Random() < want * dt * (alongside ? 4.0f : 2.5f))
 				{
 					attackCar = obstacle.Car;
-					attackUntil = time + (alongside ? 1.0f : 1.6f);
+					attackRam = !alongside;
+					attackUntil = time + (alongside ? 1.3f : 2.0f);
 				}
 			}
 
 			if (obstacle.Car >= 0 && obstacle.Car == attackCar)
 			{
-				// Steer into them.
-				// Onto their line, not past it (1.4x overshot and ran it across the road).
-				dodgeTarget = std::clamp(dodge + across, -6.0f, 6.0f);
+				// Steer into them: a side-swipe leans a little past their line so it lands with weight
+				// (the full 1.4x overshot and ran it across the road); a ram aims dead on.
+				const float lean = attackRam ? 0.0f : (across > 0.0f ? 0.9f : -0.9f);
+				dodgeTarget = std::clamp(dodge + across + lean, -6.5f, 6.5f);
 				soonest = 0.0f;
 				continue;
 			}
@@ -447,6 +454,15 @@ namespace Game::Racing
 		if (boostHold > 0.0f && self.Boosting && input.Brake < 0.05f)
 		{
 			input.Boost = true;
+		}
+
+		// Going for someone: foot down (and boost into a ram) instead of cruising onto their line.
+		// (Never through a corner it has to brake for.)
+		if (attackCar >= 0 && attackUntil >= time && speed < targetSpeed + 6.0f)
+		{
+			input.Throttle = 1.0f;
+			input.Brake = 0.0f;
+			input.Boost = input.Boost || (attackRam && self.Boost > 0.05f);
 		}
 
 		// --- Unstick: back out, turned away. ---

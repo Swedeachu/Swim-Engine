@@ -74,8 +74,11 @@ namespace Game::Racing
 	// Traffic: wheels baked into the body (they never steer), and its crumpled twin.
 	struct TrafficMeshes
 	{
-		MeshHandle Body;
-		MeshHandle Wreck;
+		MeshHandle Body;  // Wheels baked in.
+		MeshHandle Wreck; // Crumpled, wheels baked in.
+		MeshHandle Bare;  // Without wheels, for separate spinning ones.
+		MeshHandle WheelFront;
+		MeshHandle WheelRear;
 	};
 
 	const TrafficMeshes& GetTrafficMeshes(Engine::RenderServices& render, BodyStyle style);

@@ -1,6 +1,7 @@
 #include "Game/Racing/RaceCar.h"
 
 #include "Engine/Components/MeshRenderer.h"
+#include "Engine/Components/ReflectionProbe.h"
 #include "Engine/Components/Transform.h"
 #include "Engine/Systems/Physics/PhysicsWorld.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
@@ -112,6 +113,20 @@ namespace Game::Racing
 			renderer.Parts.push_back({ meshes.Body, paintMaterial });
 			renderer.Flags = flags;
 			scene.AddComponent<Engine::MeshRenderer>(BodyEntity, std::move(renderer));
+			// Its own reflections: a small probe captured from inside the car (the car itself left
+			// out), used only by its pixels; the player's refreshes first.
+			Engine::ReflectionProbe probe;
+			probe.ObjectProbe = true;
+			probe.Dynamic = true;
+			probe.CaptureNear = 0.3f;
+			probe.Priority = 4.0f;
+			probe.Offset = glm::vec3(0.0f, 0.4f, 0.0f);
+			// The player's only: every probe is cube faces rendered each frame and a parallax march on
+			// its pixels (six cars cost about 1.3 ms of composite at 1080p); rivals take SSR and the sky.
+			if (setup.Player)
+			{
+				scene.AddComponent<Engine::ReflectionProbe>(BodyEntity, probe);
+			}
 			Damage3d.Begin(setup.Style, std::to_string(Index));
 
 			for (int i = 0; i < 4; ++i)
@@ -250,6 +265,57 @@ namespace Game::Racing
 		GroundNormal = WheelsDown > 0 ? glm::normalize(normals) : glm::vec3(0, 1, 0);
 	}
 
+	float RaceCar::AssistedDriftTurn(const Track& track, const glm::vec3& v, const glm::vec3& n, float into, float speed, float raw, float strength) const
+	{
+		const auto flat = [&](const glm::vec3& d)
+		{
+			const glm::vec3 p = d - n * glm::dot(d, n);
+			const float l = glm::length(p);
+			return l > 1e-4f ? p / l : glm::vec3(0.0f);
+		};
+
+		// How fast the road ahead turns at this speed (rad/s, + right).
+		const float look = std::clamp(speed * 0.45f, 12.0f, 45.0f);
+		const TrackFrame here = track.Sample(Location.Path, Location.Along);
+		const TrackFrame ahead = track.Sample(Location.Path, Location.Along + look * 0.5f);
+		const TrackFrame further = track.Sample(Location.Path, Location.Along + look);
+		const glm::vec3 t0 = flat(here.Forward);
+		const glm::vec3 t1 = flat(further.Forward);
+		const float bend = std::atan2(glm::dot(glm::cross(t0, t1), n), glm::dot(t0, t1)); // + left.
+		const float roadTurn = -bend * std::max(speed, 1.0f) / look;
+
+		// Only a corner earns help: the road ahead has to bend the way the car is drifting, and
+		// the help grows with how sharp the bend is (full from ~20 degrees over the look-ahead).
+		// A drift on a straight, or flicked against the bend, is the plain drift.
+		const float corner = roadTurn * DriftDirection > 0.0f ? glm::smoothstep(0.06f, 0.35f, std::abs(bend)) : 0.0f;
+		const float share = std::clamp(strength, 0.0f, 1.0f) * corner;
+
+		if (share <= 0.0f)
+		{
+			return raw;
+		}
+
+		// Held in the lanes: aim the line at a band clear of both barriers, looking ~0.6 s ahead.
+		const glm::vec3 side = flat(here.Right);
+		const float lateralSpeed = glm::dot(v, side);
+		const float room = std::max(0.5f, std::min(here.HalfWidth, ahead.HalfWidth) - Tuning.HalfExtents.x - 2.0f);
+		const float predicted = Location.Lateral + lateralSpeed * 0.6f;
+		float wantSpeed = 0.0f;
+
+		if (std::abs(predicted) > room)
+		{
+			wantSpeed = std::clamp((std::copysign(room, predicted) - predicted) * 1.6f, -12.0f, 12.0f);
+		}
+		else
+		{
+			wantSpeed = lateralSpeed * 0.6f; // Free to drift across the lanes, gently damped.
+		}
+
+		const float correct = std::clamp((wantSpeed - lateralSpeed) / std::max(speed, 10.0f) * 3.0f, -0.9f, 0.9f);
+		// The driver's steer tightens (into the drift) or opens (counter-steer) the line by a quarter.
+		return glm::mix(raw, roadTurn * (1.0f + 0.25f * into) + correct, share);
+	}
+
 	void RaceCar::Drive(Engine::PhysicsWorld& world, float dt, const DriveInput& input, const Track& track)
 	{
 		const glm::vec3 n = Grounded ? GroundNormal : glm::vec3(0, 1, 0);
@@ -361,7 +427,9 @@ namespace Game::Racing
 				if (!holding || ForwardSpeed < 12.0f || std::abs(SlipAngle) > 1.0f)
 				{
 					Drifting = false;
-					gripRecovery = 0.45f; // Grip comes back smoothly, not a snap or a long skate.
+					// Grip comes back smoothly, not a snap or a long skate (assisted: quicker, so the
+					// exit does not slide on into the outside wall).
+					gripRecovery = Setup.Player ? glm::mix(0.45f, 0.75f, DriftAssistStrength()) : 0.45f;
 				}
 			}
 
@@ -391,6 +459,18 @@ namespace Game::Racing
 				travelTurn = DriftDirection * std::min(Tuning.TurnRate * 1.3f * build, gripYaw * (1.45f + 0.5f * into) * build);
 				const float ease = std::clamp(DriftTime / 0.35f, 0.0f, 1.0f);
 				const float slipTarget = -DriftDirection * (0.38f + 0.18f * into) * (0.9f + 0.1f * build) * ease * ease * (3.0f - 2.0f * ease);
+
+				// Drift assist (the player; Low by default, up to Strong): through a corner the line
+				// leans toward the bend ahead and is held off the barriers, so a drift thrown into
+				// the corner comes out clean instead of shunting the wall. Straights get none. The
+				// driver still tightens or opens it with the steering, and sets the angle.
+				const float assist = Setup.Player ? DriftAssistStrength() : 0.0f;
+
+				if (assist > 0.0f && Location.Valid && ForwardSpeed > 12.0f)
+				{
+					travelTurn = AssistedDriftTurn(track, v, n, into, speed, travelTurn, assist);
+				}
+
 				yawTarget = travelTurn + 3.6f * (SlipAngle - slipTarget);
 			}
 			else
@@ -882,11 +962,28 @@ namespace Game::Racing
 			WreckTime += dt;
 			Boosting = false;
 			Drifting = false;
+
+			// Held down to the road: extra weight, and no climbing faster than a hop (ramps,
+			// kerbs and other cars kept launching wrecks over the buildings).
+			world->AddForce(Body, glm::vec3(0.0f, -9.0f * Tuning.Mass, 0.0f), Engine::ForceMode::Force);
+
+			if (Velocity.y > 4.0f)
+			{
+				world->SetLinearVelocity(Body, glm::vec3(Velocity.x, 4.0f, Velocity.z));
+			}
+
 			// Aftertouch: the driver nudges the tumbling wreck into rivals.
+			// (Through the crash breaker's fuse; the blast and a respawn end it.)
 			if (Setup.Player && std::abs(input.Steer) > 0.1f && WreckTime < 2.0f)
 			{
-				const glm::vec3 side = glm::normalize(glm::cross(glm::length(Velocity) > 1.0f ? glm::normalize(Velocity) : Forward(), glm::vec3(0, 1, 0)));
-				world->AddForce(Body, side * input.Steer * 9.0f * Tuning.Mass, Engine::ForceMode::Force);
+				glm::vec3 side = glm::normalize(glm::cross(glm::length(Velocity) > 1.0f ? glm::normalize(Velocity) : Forward(), glm::vec3(0, 1, 0)));
+
+				if (const glm::vec3 screen(input.WreckRight.x, 0.0f, input.WreckRight.z); glm::length(screen) > 0.1f)
+				{
+					side = glm::normalize(screen);
+				}
+
+				world->AddForce(Body, side * input.Steer * 13.0f * Tuning.Mass, Engine::ForceMode::Force);
 			}
 
 			EngineRpm = Approach(EngineRpm, 0.0f, dt * 2.0f);
@@ -1011,9 +1108,10 @@ namespace Game::Racing
 
 		if (auto* world = scene.GetPhysicsWorld(); world && Body)
 		{
-			// Throw it: up, along the push, spinning.
+			// Throw it: a hop, along the push, spinning. Kept low, so the wreck tumbles down the
+			// road among the traffic instead of sailing over it.
 			const float speed = Speed();
-			glm::vec3 impulse = push + glm::vec3(0, 4.0f + speed * 0.12f, 0);
+			glm::vec3 impulse = push + glm::vec3(0, std::min(1.5f + speed * 0.04f, 3.5f), 0);
 			world->AddForce(Body, impulse, Engine::ForceMode::VelocityChange);
 			const glm::vec3 spin = glm::vec3(0.5f - static_cast<float>((Index * 37 + Wrecks * 11) % 10) / 10.0f, 0.6f, 0.3f) * (3.0f + speed * 0.08f);
 			world->SetAngularVelocity(Body, AngularVelocity + Rotation * spin);
@@ -1170,7 +1268,73 @@ namespace Game::Racing
 			DamageChanged = true;
 		}
 
+		// A fresh car: the burnt shell goes with the old one.
+		if (Charred)
+		{
+			Charred = false;
+			DamageChanged = true;
+			auto& registry = scene.GetRegistry();
+
+			for (const entt::entity wheel : WheelEntities)
+			{
+				if (registry.valid(wheel) && registry.all_of<Engine::MeshRenderer>(wheel))
+				{
+					registry.patch<Engine::MeshRenderer>(wheel,
+						[&](Engine::MeshRenderer& renderer)
+						{
+							for (auto& part : renderer.Parts)
+							{
+								part.MaterialSet = paintMaterial;
+							}
+						});
+				}
+			}
+		}
+
 		SetVisual(scene, false, false);
+	}
+
+	void RaceCar::Char(Engine::Scene& scene)
+	{
+		if (Charred)
+		{
+			return;
+		}
+
+		Charred = true;
+		auto* render = scene.GetRenderServices();
+
+		if (render && render->HasRenderer() && charMaterial == 0)
+		{
+			charMaterial = GetCarMaterial(*render, "charred", glm::vec3(0.03f, 0.027f, 0.024f), glm::vec3(0.07f, 0.055f, 0.04f));
+		}
+
+		// Crushed down from above, on top of the crash's own crumple.
+		if (Damage3d.Max().x > Damage3d.Min().x)
+		{
+			std::vector<GlassBit> bits;
+			Damage3d.Wreck(glm::inverse(Rotation) * glm::vec3(0.0f, -20.0f, 0.0f), 1.0f, static_cast<std::uint32_t>(Index * 977 + Wrecks * 13), bits);
+		}
+
+		DamageChanged = true;
+		auto& registry = scene.GetRegistry();
+
+		for (const entt::entity wheel : WheelEntities)
+		{
+			if (charMaterial && registry.valid(wheel) && registry.all_of<Engine::MeshRenderer>(wheel))
+			{
+				registry.patch<Engine::MeshRenderer>(wheel,
+					[&](Engine::MeshRenderer& renderer)
+					{
+						for (auto& part : renderer.Parts)
+						{
+							part.MaterialSet = charMaterial;
+						}
+					});
+			}
+		}
+
+		SetVisual(scene, true, false);
 	}
 
 	void RaceCar::SetVisual(Engine::Scene& scene, bool wreck, bool brake)
@@ -1204,7 +1368,7 @@ namespace Game::Racing
 			[&](Engine::MeshRenderer& renderer)
 			{
 				renderer.Parts.clear();
-				renderer.Parts.push_back({ body, brake ? brakeMaterial : paintMaterial });
+				renderer.Parts.push_back({ body, Charred && charMaterial ? charMaterial : (brake ? brakeMaterial : paintMaterial) });
 			});
 		ShowingWreck = wreck;
 		ShowingBrake = brake;
@@ -1273,7 +1437,10 @@ namespace Game::Racing
 
 		if (!Wrecked || WreckTime < 0.05f)
 		{
-			WheelSpin += ForwardSpeed * dt / std::max(Tuning.WheelRadius, 0.2f);
+			// Shown, not simulated: at racing speed the true rate (30+ turns a second) strobes
+			// against the frame rate and the wheels look parked, so the picture tops out at a
+			// rate the eye reads as spinning hard (the motion blur does the rest).
+			WheelSpin = SpinWheel(WheelSpin, ForwardSpeed, Tuning.WheelRadius, dt);
 		}
 
 		const float steerAngle = -Steer * 0.45f;
@@ -1290,7 +1457,10 @@ namespace Game::Racing
 			glm::vec3 local = wheelLocal[static_cast<std::size_t>(i)];
 			// Compression beyond the static sag moves the wheel up from where the model has it.
 			const float sag = springK > 0.0f ? Tuning.Mass * Gravity * 0.25f / springK : 0.0f;
-			local.y += Wrecked ? -0.1f : std::clamp(Compression[static_cast<std::size_t>(i)] - sag, -travel, restLength);
+			// Kept to a short visual travel: the full droop hung the tyres half a metre under
+			// the car in the air, and hard landings pushed them up through the arches.
+			const float droop = Setup.Style == BodyStyle::Monster ? 0.35f : 0.1f;
+			local.y += Wrecked ? -0.06f : std::clamp(Compression[static_cast<std::size_t>(i)] - sag, -droop, 0.06f);
 			const bool left = local.x < 0.0f;
 			glm::quat wheelRotation = rotation;
 

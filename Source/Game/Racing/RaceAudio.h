@@ -35,7 +35,11 @@ namespace Game::Racing
 		// Keeps it going (next track when one ends).
 		void Update();
 
+		// Forward through the songs already played (after Previous), then on to a new one.
 		void Skip();
+
+		// Back to the song before (an accidental skip), as far back as this session goes.
+		void Previous();
 
 		void Stop(float fade = 0.8f);
 
@@ -59,10 +63,15 @@ namespace Game::Racing
 
 		void PlayNext();
 
+		// Starts tracks[index]; false if it would not play.
+		bool PlayTrack(std::size_t index);
+
 		Engine::AudioSystem* audio = nullptr;
 		std::filesystem::path folder;
 		std::vector<std::filesystem::path> tracks;
 		std::size_t next = 0;
+		std::vector<std::size_t> history; // Indices into tracks, in the order played.
+		std::size_t cursor = 0;			  // The playing entry of history.
 		Engine::VoiceHandle voice{};
 		std::string nowPlaying;
 		double changedAt = 0.0;

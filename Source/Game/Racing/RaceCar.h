@@ -37,6 +37,7 @@ namespace Game::Racing
 		float Steer = 0.0f;	   // -1 left .. 1 right.
 		bool Drift = false;	   // Held: throw the car sideways.
 		bool Boost = false;	   // Held: burn boost.
+		glm::vec3 WreckRight{ 0.0f }; // Wrecked: the screen's right, which steering pushes the wreck toward (zero: the car's own).
 	};
 
 	enum class WreckCause : std::uint8_t
@@ -76,6 +77,9 @@ namespace Game::Racing
 		void Present(Engine::Scene& scene, float alpha, float dt);
 
 		void Wreck(Engine::Scene& scene, WreckCause cause, const glm::vec3& push, float time);
+
+		// Blown up (the crash breaker): crushed flat and burnt black until it respawns.
+		void Char(Engine::Scene& scene);
 
 		// Back on the road at a main-loop distance (or where the wreck happened).
 		// Back on the road past the crash, in the clearest lane going our way. `avoid`: traffic positions.
@@ -138,6 +142,7 @@ namespace Game::Racing
 		float HandsOff = 0.0f;	   // Seconds the steering input has been centred.
 
 		bool Wrecked = false;
+		bool Charred = false; // Blown up by the crash breaker (crushed, burnt black).
 		float WreckTime = 0.0f;
 		WreckCause Cause = WreckCause::None;
 		int Wrecks = 0;
@@ -206,9 +211,16 @@ namespace Game::Racing
 		Engine::PhysicsMaterialHandle material{};
 		std::uint32_t paintMaterial = 0;
 		std::uint32_t brakeMaterial = 0;
+		std::uint32_t charMaterial = 0;
 		std::array<glm::vec3, 4> wheelLocal{};
 		std::array<float, 4> lastHit{};
 		float pace = 1.0f;
+		// Drift assist: the travel turn rate (rad/s, + right), blended from the plain drift's `raw`
+		// toward one that follows the bend ahead and keeps off the barriers, by `strength` (the level)
+		// times how much of a corner the road ahead is in the drift's direction (none on a straight).
+		// `into` is the steer into the drift (-1..1).
+		float AssistedDriftTurn(const Track& track, const glm::vec3& v, const glm::vec3& n, float into, float speed, float raw, float strength) const;
+
 		float restLength = 0.5f;
 		float travel = 0.4f;
 		float springK = 0.0f;

@@ -25,6 +25,7 @@ namespace Game::Racing
 		glm::vec2 Look{ 0.0f }; // -1..1: right stick or mouse, orbit around the car.
 		bool LookBack = false;
 		bool CycleView = false;
+		glm::vec2 Drag{ 0.0f }; // Pixels dragged with the right mouse button this frame.
 	};
 
 	class RaceCamera
@@ -63,6 +64,14 @@ namespace Game::Racing
 
 		glm::vec3 Position() const { return eye; }
 
+		// The screen's right, flat on the ground.
+		glm::vec3 ScreenRight() const
+		{
+			const glm::vec3 f = target - eye;
+			const glm::vec3 r(-f.z, 0.0f, f.x);
+			return glm::length(r) > 1e-3f ? glm::normalize(r) : glm::vec3(1.0f, 0.0f, 0.0f);
+		}
+
 		int View() const { return view; }
 
 		// 0 far chase, 1 near chase, 2 bumper.
@@ -92,6 +101,8 @@ namespace Game::Racing
 		float letterbox = 0.0f;
 		float kick = 0.0f; // Shake from hits.
 		float orbit = 0.0f;
+		float crashPitch = 0.34f; // Crash camera: radians above the wreck.
+		bool crashSteered = false; // The player has turned the crash camera (no more auto-circling).
 		bool cut = true;
 		float lastTakedownCam = -100.0f;
 		float clock = 0.0f;		 // Wall-clock seconds (bob and shake keep pace in slow motion).

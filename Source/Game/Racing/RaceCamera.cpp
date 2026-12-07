@@ -158,20 +158,35 @@ namespace Game::Racing
 				Cut(Shot::Crash, 2.6f, me);
 				flash = 0.35f;
 				kick = 1.0f;
+				crashPitch = 0.34f;
+				crashSteered = false;
 			}
+
+			break;
+		case RaceEventKind::CrashBreaker:
+			flash = 0.9f;
+			kick = 1.0f;
 
 			break;
 		case RaceEventKind::Impact:
 			if (event.Car == me || event.Other == me)
 			{
-				kick = std::min(1.0f, kick + 0.25f + event.Value * 0.9f);
+				kick = std::min(1.0f, kick + 0.3f + event.Value * 1.1f);
 			}
 
 			break;
 		case RaceEventKind::TrafficCheck:
 			if (event.Car == me)
 			{
-				kick = std::min(1.0f, kick + 0.35f);
+				// Harder the faster it was hit (the value is the closing speed, m/s).
+				kick = 1.0f; // Smashing traffic aside always rattles the camera hard.
+			}
+
+			break;
+		case RaceEventKind::Shunt:
+			if (event.Car == me || event.Other == me)
+			{
+				kick = std::min(1.0f, kick + 0.45f + std::clamp(event.Value / 50.0f, 0.0f, 0.4f));
 			}
 
 			break;
@@ -347,20 +362,34 @@ namespace Game::Racing
 		}
 		case Shot::Crash:
 		{
-			// Circle the wreck, slow at first.
+			// Circle the wreck. In a crash breaker the whole thing plays in slow motion and the
+			// player turns the camera (right mouse drag or the right stick); untouched, it circles.
 			const RaceCar& wreck = race.Cars()[static_cast<std::size_t>(subject)];
 			const glm::vec3 at = Shown(wreck, alpha);
-			orbit += realDt * 0.55f;
-			wantEye = at + glm::vec3(std::cos(orbit), 0.0f, std::sin(orbit)) * 9.0f + glm::vec3(0.0f, 3.2f, 0.0f);
+			const bool breaker = subject == race.PlayerIndex() && race.BreakerOn();
+			const glm::vec2 turn = input.Drag * 0.006f + input.Look * realDt * glm::vec2(2.4f, 1.6f);
+
+			if (glm::length(turn) > 1e-4f)
+			{
+				crashSteered = true;
+			}
+
+			orbit += turn.x + (crashSteered ? 0.0f : realDt * 0.55f);
+			crashPitch = std::clamp(crashPitch + turn.y, 0.06f, 1.25f);
+			const float range = breaker ? 10.5f : 9.0f;
+			wantEye = at + glm::vec3(std::cos(orbit) * std::cos(crashPitch), std::sin(crashPitch), std::sin(orbit) * std::cos(crashPitch)) * range +
+					  glm::vec3(0.0f, 0.4f, 0.0f);
 			wantTarget = at;
-			eye = cut ? wantEye : glm::mix(eye, wantEye, 1.0f - std::exp(-realDt * 6.0f));
+			// Dragged by hand it follows tightly; circling on its own it eases.
+			eye = cut ? wantEye : glm::mix(eye, wantEye, 1.0f - std::exp(-realDt * (crashSteered ? 14.0f : 6.0f)));
 			target = glm::mix(target, wantTarget, 1.0f - std::exp(-realDt * 12.0f));
-			wantFov = 50.0f;
-			wantSlow = shotTime < 0.8f ? 1.0f : 0.0f;
+			wantFov = breaker ? 56.0f : 50.0f;
+			wantSlow = breaker || shotTime < 0.8f ? 1.0f : 0.0f;
 			wantLetterbox = 1.0f;
 
-			// The car is back on the road about 3 s (real time) after the crash.
-			if ((shotTime > shotLength && !wreck.Wrecked) || shotTime > 3.2f)
+			// The car is back on the road about 3 s (real time) after the crash; a crash breaker
+			// waits for the blast, the fuse or a respawn.
+			if ((shotTime > shotLength && !wreck.Wrecked) || (!breaker && shotTime > 3.2f))
 			{
 				Cut(Shot::Chase, 0.0f, race.PlayerIndex());
 			}
@@ -398,14 +427,16 @@ namespace Game::Racing
 		SetTimeScale(scene, glm::mix(1.0f, 0.28f, slow));
 
 		// Shake.
-		kick = std::max(0.0f, kick - realDt * 2.2f);
-		const float trauma = std::min(1.0f, kick * kick + shake);
+		// Trauma 1.5 power and a ~0.6 s fade: a traffic hit is felt, not a blink (squared, a
+		// half-strength knock barely moved the view).
+		kick = std::max(0.0f, kick - realDt * 1.6f);
+		const float trauma = std::min(1.0f, kick * std::sqrt(kick) + shake);
 		const float t = clock;
 		// Shake turns the view (the whole picture moves together, so it reads as the camera
 		// shaking); moving the camera instead shifted the near car more than the far scenery
 		// and made the car itself look like it was shaking. A crash adds a little push too.
-		glm::vec3 jitter = glm::vec3(std::sin(t * 61.0f) + std::sin(t * 23.0f), std::sin(t * 53.0f + 1.0f), std::sin(t * 47.0f + 2.0f)) * 0.08f * trauma;
-		glm::vec2 turn = glm::vec2(std::sin(t * 31.0f) + 0.6f * std::sin(t * 13.0f + 0.4f), std::sin(t * 27.0f + 1.1f) + 0.6f * std::sin(t * 17.0f)) * 0.022f * trauma;
+		glm::vec3 jitter = glm::vec3(std::sin(t * 61.0f) + std::sin(t * 23.0f), std::sin(t * 53.0f + 1.0f), std::sin(t * 47.0f + 2.0f)) * 0.14f * trauma;
+		glm::vec2 turn = glm::vec2(std::sin(t * 31.0f) + 0.6f * std::sin(t * 13.0f + 0.4f), std::sin(t * 27.0f + 1.1f) + 0.6f * std::sin(t * 17.0f)) * 0.042f * trauma;
 
 		// Speed: the smoothed feel that drives FOV, distance, vibration and blur.
 		{
@@ -503,12 +534,15 @@ namespace Game::Racing
 			// frame (where the car is) stays crisp and the edges streak toward it.
 			auto& blur = render->Settings->MotionBlur;
 			blur.Enabled = shot == Shot::Chase || shot == Shot::Takedown || shot == Shot::Crash;
-			blur.Mode = Swim::Render::MotionBlurMode::Object;
+			// World-space blur: anything moving fast relative to the world (traffic flashing past,
+			// rivals, flying wrecks and debris) streaks by its own motion; the chase camera's own
+			// motion only adds a light share, so the road and the player's car stay readable.
+			blur.Mode = Swim::Render::MotionBlurMode::Objects;
 			blur.Exposure = 0.5f;
-			// Light in the chase cam (it smeared the road's texture); stronger in the crash cams.
-			blur.Strength = shot == Shot::Chase ? 0.14f + 0.2f * speedFeel + 0.12f * boostFeel : 0.35f;
-			blur.MaxBlur = 24.0f;
-			blur.Samples = 10;
+			blur.CameraShare = shot == Shot::Chase ? 0.08f + 0.12f * speedFeel + 0.1f * boostFeel : 0.6f;
+			blur.Strength = shot == Shot::Chase ? 0.9f : 0.8f;
+			blur.MaxBlur = 40.0f;
+			blur.Samples = 8;
 			// The shader keeps the middle third of the screen sharp (the road ahead and the car), so
 			// the corners can streak hard at speed.
 			const float edgeSpeed = std::clamp((speedFeel - 0.12f) / 0.88f, 0.0f, 1.0f);

@@ -8,10 +8,13 @@ namespace Swim::Render
 	// What moves the blur: the velocity buffer (camera and object motion, skinned meshes
 	// included), or the camera alone (every pixel reprojected as if the world stood still;
 	// the first-person overlay stays sharp).
+	// Objects: what moves in the world (cars, debris) streaks by its own motion, while the
+	// camera's motion only adds CameraShare of its streak (a chase camera keeps the road sharp).
 	enum class MotionBlurMode : std::uint8_t
 	{
 		Object,
 		Camera,
+		Objects,
 	};
 
 	// Per-pixel motion blur after TAA, in linear HDR (docs/PostProcess.md, "Motion blur").
@@ -26,6 +29,7 @@ namespace Swim::Render
 		float Strength = 1.0f;		// Multiplies the streaks, 0..4.
 		float MaxBlur = 64.0f;		// Longest streak in pixels at 1080p (scaled with the frame height), 2..256.
 		std::uint32_t Samples = 12; // Taps per pixel, even, 4..32.
+		float CameraShare = 0.25f;	// Objects mode: how much of the camera's own motion streaks, 0..1.
 
 		bool Active() const { return Enabled && Exposure > 0.0f && Strength > 0.0f; }
 	};

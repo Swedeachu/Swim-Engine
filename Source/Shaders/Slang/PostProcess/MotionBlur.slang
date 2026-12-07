@@ -24,10 +24,10 @@ struct MotionBlurConstants
 	float MaxRadius; // Longest half-velocity, pixels (= TileSize at most).
 	uint TileSize;
 	uint Samples; // Even.
-	uint Mode;	  // 0: velocity buffer, 1: camera only.
+	uint Mode;	  // 0: velocity buffer, 1: camera only, 2: objects (velocity less the camera's, plus CameraShare of it).
 	uint Frame;	  // Noise seed (0 without TAA).
 	float DepthScale;
-	uint Reserved;
+	float CameraShare; // Mode 2.
 };
 
 #if !defined(MOTION_BLUR_ACCUMULATE)
@@ -118,6 +118,13 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		if (before.w > 1.0e-6)
 		{
 			motion = (ndc - before.xy / before.w) * float2(0.5, -0.5);
+		}
+		if (Constants.Mode == 2u)
+		{
+			// Objects: the velocity buffer less the camera's reprojection is the object's own
+			// motion; the camera keeps only a share of its streak.
+			const float2 own = depth > 0.0 ? Velocity.Load(int3(id.xy, 0)) - motion : float2(0.0, 0.0);
+			motion = own + motion * Constants.CameraShare;
 		}
 	}
 

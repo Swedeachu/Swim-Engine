@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -49,6 +50,8 @@ namespace Game::Racing
 		glm::vec3 Velocity{ 0.0f };
 		Engine::BodyHandle Body{};
 		entt::entity Entity = entt::null;
+		std::array<entt::entity, 4> Wheels{ entt::null, entt::null, entt::null, entt::null }; // Hidden while a wreck (baked in).
+		float WheelSpin = 0.0f;
 		int Paint = 0;
 		bool ShowingWreck = false;
 

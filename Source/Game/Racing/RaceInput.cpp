@@ -67,12 +67,20 @@ namespace Game::Racing
 		const float curved = std::copysign(std::pow(std::abs(padSteer), 1.5f), padSteer);
 		drive.Steer = std::abs(keySteer) > 0.0f ? keySteer : curved;
 		drive.Drift = key(KeyCode::LeftShift) || key(KeyCode::RightShift) || button(GamepadButton::West);
-		drive.Boost = key(KeyCode::Space) || button(GamepadButton::RightShoulder) || (padA && rt >= 0.1f);
+		// The bumpers change songs (LB back, RB forward), so boost is A (with RT down) and Space.
+		drive.Boost = key(KeyCode::Space) || (padA && rt >= 0.1f);
 
 		// --- Camera. ----------------------------------------------------------------------------
 		// The mouse only clicks the menus; in the race the keyboard (or a pad) does everything.
 		camera.Look = glm::vec2(rx, ry);
-		camera.LookBack = key(KeyCode::Q) || button(GamepadButton::LeftShoulder) || button(GamepadButton::RightStick);
+		camera.LookBack = key(KeyCode::Q) || button(GamepadButton::RightStick);
+
+		// Right mouse button held: drag to turn the crash camera (pixels this frame).
+		if (input->IsMouseButtonDown(Swim::Platform::MouseButton::Right))
+		{
+			const auto delta = input->GetMousePositionDelta();
+			camera.Drag = glm::vec2(delta.X, delta.Y);
+		}
 
 		// --- Buttons with edges. ---------------------------------------------------------------
 		std::array<bool, static_cast<std::size_t>(Pad::Count)> now{};
@@ -83,11 +91,12 @@ namespace Game::Racing
 		set(Pad::Right, key(KeyCode::Right) || key(KeyCode::D) || button(GamepadButton::DpadRight) || lx > 0.5f);
 		set(Pad::Confirm, key(KeyCode::Enter) || key(KeyCode::Space) || padA);
 		set(Pad::Back, key(KeyCode::Backspace) || padB);
-		set(Pad::PagePrev, key(KeyCode::Q) || button(GamepadButton::LeftShoulder));
-		set(Pad::PageNext, key(KeyCode::E) || button(GamepadButton::RightShoulder));
-		set(Pad::Skip, key(KeyCode::Tab) || button(GamepadButton::North) || lt > 0.5f);
+		set(Pad::SongPrev, key(KeyCode::PageUp) || button(GamepadButton::LeftShoulder));
+		set(Pad::Skip, key(KeyCode::Tab) || key(KeyCode::PageDown) || button(GamepadButton::RightShoulder) || button(GamepadButton::North) || lt > 0.5f);
 		set(Pad::Pause, button(GamepadButton::Start));
 		set(Pad::View, key(KeyCode::C) || button(GamepadButton::Back));
+		set(Pad::Detonate, key(KeyCode::B) || padB);
+		set(Pad::Respawn, key(KeyCode::Y) || key(KeyCode::R) || button(GamepadButton::North));
 
 		for (std::size_t i = 0; i < now.size(); ++i)
 		{

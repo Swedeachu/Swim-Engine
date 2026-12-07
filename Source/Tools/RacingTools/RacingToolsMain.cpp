@@ -488,6 +488,98 @@ namespace
 			const glm::vec3 exit = main.Samples[static_cast<std::size_t>(path.ExitIndex) % main.Samples.size()].Position;
 			b["entryGap"] = std::round(glm::distance(path.Samples.front().Position, entry) * 10.0f) / 10.0f;
 			b["exitGap"] = std::round(glm::distance(path.Samples.back().Position, exit) * 10.0f) / 10.0f;
+
+			// The junctions, each end's last 80 m: how sharply it turns and changes grade, how
+			// far it banks, how far it stands off the main road's surface where they overlap,
+			// and how close a jump lip on the main road is.
+			const auto junction = [&](bool atExit)
+			{
+				Json j = Json::MakeObject();
+				const auto& s = path.Samples;
+				const int m = static_cast<int>(s.size());
+				const int reach = std::min(m - 1, static_cast<int>(80.0f / path.Spacing));
+				const int step = std::max(1, static_cast<int>(10.0f / path.Spacing));
+				float turn = 0.0f;
+				float gradeChange = 0.0f;
+				float bank = 0.0f;
+				float step2 = 0.0f;
+				float worstAt = 0.0f;
+
+				for (int r = 0; r + step < reach; ++r)
+				{
+					const int k = atExit ? m - 1 - r : r;
+					const int k2 = atExit ? k - step : k + step;
+					const glm::vec3 f0 = s[static_cast<std::size_t>(k)].Forward;
+					const glm::vec3 f1 = s[static_cast<std::size_t>(k2)].Forward;
+					const float a0 = std::atan2(f0.x, -f0.z);
+					const float a1 = std::atan2(f1.x, -f1.z);
+					float d = std::abs(a1 - a0);
+					d = std::min(d, 6.2831853f - d);
+					turn = std::max(turn, glm::degrees(d));
+					const float g0 = f0.y / std::max(glm::length(glm::vec2(f0.x, f0.z)), 1e-3f);
+					const float g1 = f1.y / std::max(glm::length(glm::vec2(f1.x, f1.z)), 1e-3f);
+					gradeChange = std::max(gradeChange, std::abs(g1 - g0) * 100.0f);
+					bank = std::max(bank, glm::degrees(std::acos(std::clamp(s[static_cast<std::size_t>(k)].Up.y, -1.0f, 1.0f))));
+					// Height against the main road's surface across the branch's width.
+					const glm::vec3 c = s[static_cast<std::size_t>(k)].Position;
+
+					for (const float across : { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f })
+					{
+						const glm::vec3 p = c + s[static_cast<std::size_t>(k)].Right * (across * s[static_cast<std::size_t>(k)].HalfWidth);
+						float best = 1e9f;
+						std::size_t nearest = 0;
+
+						for (std::size_t i = 0; i < main.Samples.size(); ++i)
+						{
+							const float dd = glm::length(glm::vec2(main.Samples[i].Position.x - p.x, main.Samples[i].Position.z - p.z));
+
+							if (dd < best)
+							{
+								best = dd;
+								nearest = i;
+							}
+						}
+
+						const TrackSample& q = main.Samples[nearest];
+						const glm::vec3 off = p - q.Position;
+						const float lateral = glm::dot(glm::vec3(off.x, 0.0f, off.z), glm::normalize(glm::vec3(q.Right.x, 0.0f, q.Right.z)));
+
+						if (std::abs(lateral) < q.HalfWidth && std::abs(glm::dot(off, q.Forward)) < path.Spacing)
+						{
+							const float surface = q.Position.y - (q.Up.x * off.x + q.Up.z * off.z) / std::max(q.Up.y, 0.2f);
+
+							if (std::abs(p.y - surface) > step2)
+							{
+								step2 = std::abs(p.y - surface);
+								worstAt = static_cast<float>(r) * path.Spacing;
+							}
+						}
+					}
+				}
+
+				const int index = atExit ? path.ExitIndex : path.EntryIndex;
+				float lip = 1e9f;
+
+				for (std::size_t i = 0; i < main.Samples.size(); ++i)
+				{
+					if (main.Samples[i].Flags & TrackJump)
+					{
+						const int d = std::abs(static_cast<int>(i) - index);
+						lip = std::min(lip, static_cast<float>(std::min<int>(d, static_cast<int>(main.Samples.size()) - d)) * main.Spacing);
+					}
+				}
+
+				j["turnPer10m"] = std::round(turn * 10.0f) / 10.0f;
+				j["gradeChangePer10m"] = std::round(gradeChange * 10.0f) / 10.0f;
+				j["bankDeg"] = std::round(bank * 10.0f) / 10.0f;
+				j["surfaceStep"] = std::round(step2 * 100.0f) / 100.0f;
+				j["surfaceStepAt"] = std::round(worstAt);
+				j["jumpLipMetres"] = lip > 1e8f ? -1.0f : std::round(lip);
+				j["mainIndex"] = index;
+				return j;
+			};
+			b["entry"] = junction(false);
+			b["exit"] = junction(true);
 			branches.Push(b);
 		}
 
@@ -889,6 +981,36 @@ namespace
 					row["idealLapSeconds"] = stats["idealLapSeconds"];
 					row["shortcuts"] = static_cast<int>(stats["shortcuts"].Size());
 					row["generateSeconds"] = stats["generateSeconds"];
+					{
+						// Junction gaps that opened onto nothing get their barrier back; any open
+						// edge left without one is a hole cars can leave the course through.
+						const Track& built = CachedTrack(i, nullptr);
+						int open = 0;
+
+						for (int p = 0; p < built.GetPathCount(); ++p)
+						{
+							const auto& samples = built.GetPath(p).Samples;
+
+							for (std::size_t k = 0; k < samples.size(); ++k)
+							{
+								for (const float side : { -1.0f, 1.0f })
+								{
+									if ((samples[k].Flags & (side > 0.0f ? TrackNoWallRight : TrackNoWallLeft)) && built.OpenEdge(p, static_cast<int>(k), side))
+									{
+										++open;
+									}
+								}
+							}
+						}
+
+						row["restoredWalls"] = built.GetRestoredWalls();
+						row["openEdges"] = open;
+
+						if (open > 0)
+						{
+							warnings.Push(std::to_string(open) + " open edge(s) with no barrier");
+						}
+					}
 					row["warnings"] = warnings;
 					out.Push(row);
 				}
@@ -1001,7 +1123,7 @@ namespace
 			"after launch (the race intro takes ~5 s and the countdown 3 s), quits, and returns the frames as PNGs. Use it to check the "
 			"look, the lighting and the UI at any moment.",
 			Schema({ { "track", Prop("integer", "Track 0-9 (default 0)") }, { "mode", Prop("string", "race | roadrage | eliminator (default race)") },
-				{ "scene", Prop("string", "race (default), menu or podium: menu/podium load that scene instead of an event") },
+				{ "scene", Prop("string", "race (default), menu, loading or podium: those load that scene instead of an event") },
 				{ "times", Prop("array", "Seconds after launch to capture at (default [6, 12, 20])") },
 				{ "autopilot", Prop("boolean", "The player's car drives itself (default true)") },
 				{ "opponents", Prop("integer", "CPU cars 1-7 (default 5)") }, { "width", Prop("integer", "Window width (default 1280)") },
@@ -1063,6 +1185,10 @@ namespace
 				if (scene == "menu")
 				{
 					arguments.push_back("load RacingMenu");
+				}
+				else if (scene == "loading")
+				{
+					arguments.push_back("load RacingLoading");
 				}
 				else if (scene == "podium")
 				{

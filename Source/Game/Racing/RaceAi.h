@@ -71,6 +71,7 @@ namespace Game::Racing
 		float dodge = 0.0f;		// Lateral shift to get round what is ahead (smoothed).
 		float attackUntil = -1.0f;
 		int attackCar = -1;
+		bool attackRam = false; // Coming from behind (floored and boosting) rather than side-swiping.
 		float reverseUntil = -1.0f;
 		float reverseSteer = 0.0f;
 		float wobble = 0.0f;

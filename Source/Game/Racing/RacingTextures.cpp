@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 
 namespace Game::Racing
 {
@@ -76,7 +78,150 @@ namespace Game::Racing
 			return glm::smoothstep(a - soft, a + soft, x) * (1.0f - glm::smoothstep(b - soft, b + soft, x));
 		}
 
+		// The detail images (LoadTextureDetail); empty ones are not loaded.
+		struct DetailSet
+		{
+			std::filesystem::path Folder;
+			TextureImage Asphalt;
+			TextureImage Concrete;
+			TextureImage Grime;
+			TextureImage Grit;
+			int Found = 0;
+		};
+
+		DetailSet& Details()
+		{
+			static DetailSet set;
+			return set;
+		}
+
+		// A detail image's multiplier (rgb, 128 = x1) and mask (a) at (u, v) in tiles, averaged
+		// over one output pixel's footprint (du, dv tiles) so a dense detail does not alias.
+		glm::vec4 DetailAt(const TextureImage& d, float u, float v, float du, float dv)
+		{
+			if (d.Width == 0)
+			{
+				return glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+			}
+
+			const int taps = du * static_cast<float>(d.Width) > 1.5f || dv * static_cast<float>(d.Height) > 1.5f ? 3 : 1;
+			glm::vec4 sum(0.0f);
+
+			for (int j = 0; j < taps; ++j)
+			{
+				for (int i = 0; i < taps; ++i)
+				{
+					const float su = u + du * ((static_cast<float>(i) + 0.5f) / static_cast<float>(taps) - 0.5f);
+					const float sv = v + dv * ((static_cast<float>(j) + 0.5f) / static_cast<float>(taps) - 0.5f);
+					const float x = su * static_cast<float>(d.Width) - 0.5f;
+					const float y = sv * static_cast<float>(d.Height) - 0.5f;
+					const int x0 = static_cast<int>(std::floor(x));
+					const int y0 = static_cast<int>(std::floor(y));
+					const float fx = x - static_cast<float>(x0);
+					const float fy = y - static_cast<float>(y0);
+					const auto at = [&d](int px, int py)
+					{
+						px = ((px % d.Width) + d.Width) % d.Width;
+						py = ((py % d.Height) + d.Height) % d.Height;
+						const auto* p = &d.Pixels[static_cast<std::size_t>((py * d.Width + px) * 4)];
+						return glm::vec4(p[0], p[1], p[2], p[3]);
+					};
+					sum += glm::mix(glm::mix(at(x0, y0), at(x0 + 1, y0), fx), glm::mix(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
+				}
+			}
+
+			sum /= static_cast<float>(taps * taps);
+			return glm::vec4(glm::vec3(sum) / 127.5f, sum.a / 255.0f);
+		}
+
 	} // namespace
+
+	bool ReadTga(const std::filesystem::path& path, TextureImage& out)
+	{
+		std::ifstream file(path, std::ios::binary);
+
+		if (!file)
+		{
+			return false;
+		}
+
+		const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+
+		if (bytes.size() < 18)
+		{
+			return false;
+		}
+
+		const int idLength = bytes[0];
+		const int width = bytes[12] | (bytes[13] << 8);
+		const int height = bytes[14] | (bytes[15] << 8);
+		const int bits = bytes[16];
+		const int descriptor = bytes[17];
+
+		// Uncompressed true colour only, rows left to right.
+		if (bytes[1] != 0 || bytes[2] != 2 || (bits != 24 && bits != 32) || width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
+			(descriptor & 0x10) != 0)
+		{
+			return false;
+		}
+
+		const std::size_t stride = static_cast<std::size_t>(bits / 8);
+		const std::size_t offset = 18u + static_cast<std::size_t>(idLength);
+
+		if (bytes.size() < offset + stride * static_cast<std::size_t>(width) * static_cast<std::size_t>(height))
+		{
+			return false;
+		}
+
+		const bool topDown = (descriptor & 0x20) != 0;
+		out = TextureImage(width, height);
+
+		for (int y = 0; y < height; ++y)
+		{
+			const int row = topDown ? y : height - 1 - y;
+			const std::uint8_t* src = &bytes[offset + stride * static_cast<std::size_t>(row) * static_cast<std::size_t>(width)];
+			std::uint8_t* dst = &out.Pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4u];
+
+			for (int x = 0; x < width; ++x, src += stride, dst += 4)
+			{
+				dst[0] = src[2];
+				dst[1] = src[1];
+				dst[2] = src[0];
+				dst[3] = stride == 4 ? src[3] : 255;
+			}
+		}
+
+		return true;
+	}
+
+	int LoadTextureDetail(const std::filesystem::path& folder)
+	{
+		DetailSet& set = Details();
+
+		if (set.Folder == folder && !folder.empty())
+		{
+			return set.Found;
+		}
+
+		set = DetailSet{};
+		set.Folder = folder;
+		const std::pair<const char*, TextureImage*> files[] = { { "asphalt.tga", &set.Asphalt }, { "concrete.tga", &set.Concrete },
+			{ "grime.tga", &set.Grime }, { "grit.tga", &set.Grit } };
+
+		for (const auto& [name, image] : files)
+		{
+			if (ReadTga(folder / name, *image))
+			{
+				++set.Found;
+			}
+			else
+			{
+				*image = TextureImage{};
+			}
+		}
+
+		return set.Found;
+	}
 
 	void TextureImage::Set(int x, int y, const glm::vec3& c, float a)
 	{
@@ -94,11 +239,17 @@ namespace Game::Racing
 		return glm::vec3(p[0], p[1], p[2]) / 255.0f;
 	}
 
-	TextureImage MakeRoadTexture(const std::vector<RoadLine>& lines, const glm::vec3& asphalt, float wear, std::uint32_t seed)
+	TextureImage MakeRoadTexture(const std::vector<RoadLine>& lines, const glm::vec3& asphalt, float wear, std::uint32_t seed, float widthMetres,
+		float lengthMetres)
 	{
 		const int w = 512;
 		const int h = 1024;
 		TextureImage image(w, h);
+		// The detail asphalt tile covers 6 m: it brings the aggregate, cracks, sealant and seams.
+		const TextureImage& detail = Details().Asphalt;
+		const bool detailed = detail.Width > 0;
+		const float tileU = std::max(widthMetres, 1.0f) / 6.0f;
+		const float tileV = std::max(lengthMetres, 1.0f) / 6.0f;
 
 		for (int y = 0; y < h; ++y)
 		{
@@ -111,9 +262,17 @@ namespace Game::Racing
 				const float grain = Hash2(x, y, seed) - 0.5f;
 				const float patches = Fbm(x, y, w, 4, 4, seed + 7u) - 0.5f;
 				glm::vec3 c = asphalt * (1.0f + 0.22f * grain + 0.35f * patches);
+
+				if (detailed)
+				{
+					// The wider-scale wear stays procedural, so neighbouring tracks still differ.
+					const glm::vec4 d = DetailAt(detail, u * tileU, v * tileV, tileU / static_cast<float>(w), tileV / static_cast<float>(h));
+					c = asphalt * glm::vec3(d) * (1.0f + 0.25f * patches);
+				}
+
 				const float cracks = Fbm(x, y, w, 16, 2, seed + 21u);
 
-				if (std::abs(cracks - 0.5f) < 0.006f * wear)
+				if (!detailed && std::abs(cracks - 0.5f) < 0.006f * wear)
 				{
 					c *= 0.6f;
 				}
@@ -229,7 +388,7 @@ namespace Game::Racing
 		{
 			const glm::vec2 centre(0.1f + 0.8f * Hash2(k, 7, seed + 61u), Hash2(k, 8, seed + 61u));
 			const float radius = 0.012f + 0.03f * Hash2(k, 9, seed + 61u);
-			const bool patch = k % 3 == 0;
+			const bool patch = k % 3 == 0 && !detailed; // The detail tile has its own repairs.
 			const int r = std::max(2, static_cast<int>(radius * static_cast<float>(w) * (patch ? 3.0f : 1.0f)));
 			const int cx = static_cast<int>(centre.x * static_cast<float>(w));
 			const int cy = static_cast<int>(centre.y * static_cast<float>(h));
@@ -371,6 +530,14 @@ namespace Game::Racing
 					break;
 				}
 
+				if (Details().Grit.Width > 0)
+				{
+					// Grit and clods: soft ground (snow, sand) takes little, hard ground all of it.
+					const float amount = kind == GroundKind::Snow || kind == GroundKind::Sand ? 0.3f : (kind == GroundKind::Grass ? 0.6f : 1.0f);
+					const float step = 1.0f / static_cast<float>(s);
+					c *= glm::mix(glm::vec3(1.0f), glm::vec3(DetailAt(Details().Grit, static_cast<float>(x) * step, static_cast<float>(y) * step, step, step)), amount);
+				}
+
 				image.Set(x, y, c * tint);
 			}
 		}
@@ -390,9 +557,21 @@ namespace Game::Racing
 				const float large = Fbm(x, y, s, 4, 4, seed);
 				const float fine = Hash2(x, y, seed + 1u);
 				glm::vec3 c = glm::vec3(0.62f, 0.61f, 0.58f) * (0.82f + 0.25f * large + 0.1f * fine);
-				// Streaks running down from the top.
-				const float streak = Fbm(x, y / 8, s, 32, 2, seed + 11u);
-				c *= 1.0f - 0.18f * glm::smoothstep(0.55f, 0.8f, streak) * (1.0f - static_cast<float>(y) / s);
+				const TextureImage& detail = Details().Concrete;
+
+				if (detail.Width > 0)
+				{
+					// Pits, pour lines, rain runs and cracks from the detail tile (one per texture).
+					const float step = 1.0f / static_cast<float>(s);
+					c = glm::vec3(0.62f, 0.61f, 0.58f) * glm::vec3(DetailAt(detail, static_cast<float>(x) * step, static_cast<float>(y) * step, step, step)) *
+						(0.9f + 0.2f * large);
+				}
+				else
+				{
+					// Streaks running down from the top.
+					const float streak = Fbm(x, y / 8, s, 32, 2, seed + 11u);
+					c *= 1.0f - 0.18f * glm::smoothstep(0.55f, 0.8f, streak) * (1.0f - static_cast<float>(y) / s);
+				}
 				// Panel joints every half texture.
 				if (x % 128 < 2)
 				{
@@ -591,6 +770,16 @@ namespace Game::Racing
 						c *= 1.0f - 0.35f * under - 0.25f * runs * (window ? 0.3f : 1.0f);
 						c *= 1.0f - 0.25f * glm::smoothstep(0.55f, 0.85f, large);
 						c = glm::mix(c, glm::vec3(0.12f, 0.1f, 0.08f), 0.2f * glm::smoothstep(0.92f, 1.0f, ly));
+						const TextureImage& grime = Details().Grime;
+
+						if (grime.Width > 0 && !emissive)
+						{
+							// Soot runs and water stains over the whole wall, offset per style; glass
+							// takes half (it gets cleaned now and then).
+							const float step = 1.0f / static_cast<float>(size);
+							const glm::vec3 g(DetailAt(grime, static_cast<float>(x + style * 131) * step, static_cast<float>(y + style * 77) * step, step, step));
+							c *= glm::mix(glm::vec3(1.0f), g * 0.82f, window ? 0.5f : 1.0f); // Nothing in town is clean.
+						}
 					}
 
 					if (emissive)
@@ -708,11 +897,12 @@ namespace Game::Racing
 				// Orange-peel shading, dust settled in patches, chips down to primer.
 				c *= 0.9f + 0.14f * mottle + 0.04f * fine;
 				const float dusty = glm::smoothstep(0.5f, 0.78f, blotch) * dirt;
-				c = glm::mix(c, dust * glm::length(c) * 1.2f + dust * 0.3f, dusty * 0.55f);
+				c = glm::mix(c, dust * glm::length(c) * 1.2f + dust * 0.3f, dusty * 0.3f);
 				rough = glm::mix(rough, 0.75f, dusty);
-				const float chip = FreeNoise(u * 40.0f, v * 40.0f, seed + 9u);
+				// Fine and rare: one swatch spans a whole car body, so coarse chips read as cheese holes.
+				const float chip = FreeNoise(u * 110.0f, v * 110.0f, seed + 9u);
 
-				if (chip > 0.93f - 0.05f * dirt)
+				if (chip > 0.985f - 0.01f * dirt)
 				{
 					c = glm::mix(glm::vec3(0.32f, 0.31f, 0.3f), glm::vec3(0.5f, 0.28f, 0.16f), fine);
 					rough = 0.8f;

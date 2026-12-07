@@ -60,9 +60,12 @@ namespace Game
 		Racing::RaceHud hud;
 		Racing::RaceAudio audio;
 		Racing::RaceFx fx;
+		float sparkSide = 1.0f; // Shunt showers fly off alternate sides.
 		Racing::RaceDrivers drivers;
 		Racing::RaceInput input;
 		float resultsFor = 0.0f;
+		bool breakerTested = false;	  // racing_breaker_test has wrecked the player this race.
+		glm::vec3 wreckRight{ 0.0f }; // Crash breaker: the camera's right, for steering the wreck.
 		// Test-run numbers.
 		struct RunStats
 		{

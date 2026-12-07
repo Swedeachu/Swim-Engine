@@ -5,6 +5,7 @@
 #include "Engine/Systems/UI/UiDocument.h"
 #include "Game/Racing/RaceInput.h"
 #include "Game/Racing/ShowCar.h"
+#include "Game/Racing/Showreel.h"
 
 #include <functional>
 #include <memory>
@@ -62,8 +63,9 @@ namespace Game
 
 		void Go(Page next);
 
-		// Puts the hazard or grunge texture on a node (now, or once it is resident).
-		void Art(Swim::UI::UiNodeId node, bool hazard);
+		// Puts the hazard or grunge texture on a node (now, or once it is resident). `repeat`:
+		// how many times the hazard stripes repeat across it (they keep their 4:1 shape).
+		void Art(Swim::UI::UiNodeId node, bool hazard, float repeat = 1.0f);
 
 		void Back();
 
@@ -73,6 +75,12 @@ namespace Game
 
 		void StartRace();
 
+		// The garage set (lamps, the turntable camera, its own picture) on the car page; the
+		// reel everywhere else.
+		void ShowGarage(bool on);
+
+		void SetAttract(bool on);
+
 		void BeginFolderEdit();
 
 		void EndFolderEdit(bool apply);
@@ -80,6 +88,12 @@ namespace Game
 		Engine::SceneLook look;
 		Racing::RaceInput input;
 		Racing::ShowCar car;
+		Racing::Showreel reel;
+		Swim::UI::UiNodeId attractNode{};
+		Swim::UI::UiNodeId pressStart{};
+		Swim::UI::UiNodeId hintNode{};
+		bool garage = false;
+		bool attract = false; // The title screen: "press start" over the reel.
 		std::shared_ptr<Swim::UI::UiDocument> document;
 		std::shared_ptr<Swim::UI::UiDocument> fieldDocument;
 		Swim::UI::UiNodeId root{};
@@ -99,7 +113,14 @@ namespace Game
 		float spin = 0.0f;
 		bool editingFolder = false;
 		bool leaving = false;
-		std::vector<std::pair<Swim::UI::UiNodeId, bool>> pendingArt;
+		struct PendingArt
+		{
+			Swim::UI::UiNodeId Node;
+			bool Hazard = false;
+			float Repeat = 1.0f;
+		};
+
+		std::vector<PendingArt> pendingArt;
 		std::uint32_t hazardIndex = 0;
 		std::uint32_t grungeIndex = 0;
 		std::uint32_t artSampler = 0;

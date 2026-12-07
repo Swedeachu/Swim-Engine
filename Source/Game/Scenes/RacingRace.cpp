@@ -1,6 +1,7 @@
 #include "Game/Scenes/RacingRace.h"
 
 #include "Game/DemoMenu.h"
+#include "Game/Racing/PreparedTrack.h"
 #include "Game/Racing/RaceCommands.h"
 #include "Game/Racing/RaceSounds.h"
 
@@ -26,8 +27,14 @@ namespace Game
 		session.Standings.clear();
 		session.Track = std::clamp(session.Track, 0, TrackCount - 1);
 
-		track = std::make_unique<Track>();
-		track->Generate(GetTrackTheme(session.Track));
+		// The loading screen usually built it already, on another thread.
+		track = TakePreparedTrack(session.Track);
+
+		if (!track)
+		{
+			track = std::make_unique<Track>();
+			track->Generate(GetTrackTheme(session.Track));
+		}
 		scenery.Build(*this, *track, session.Track);
 		raceLook.Apply(*this, track->GetTheme(), scenery);
 		race.Start(*this, session, *track);
@@ -39,8 +46,8 @@ namespace Game
 		hud.Build(*this, race);
 		BuildPauseMenu(pause, *this, std::string(ModeName(session.Mode)) + " - " + track->GetTheme().Name,
 			{ "Accelerate: W / RT     Brake & reverse: S / B     Steer: A D / left stick",
-				"Boost: Space / RB     Drift: Shift / X     Look: mouse / right stick     Look back: Q / LB",
-				"Camera: C / Back     Next song: Tab / LT / Y" },
+				"Boost: Space / A+RT     Drift: Shift / X     Look: mouse / right stick     Look back: Q / R3",
+				"Camera: C / Back     Song: LB previous, RB / Tab / Y next" },
 			"RacingMenu", "Racing menu");
 		started = true;
 		return 0;
@@ -108,6 +115,9 @@ namespace Game
 		case RaceEventKind::Totalled:
 			what = "totalled";
 			break;
+		case RaceEventKind::CrashBreaker:
+			what = "crash breaker";
+			break;
 		case RaceEventKind::TargetReached:
 			what = "target reached";
 			break;
@@ -143,6 +153,20 @@ namespace Game
 			race.RaceTime(), me.Place, race.Cars().size(), race.LapOf(me), me.Progress, me.Speed() * 3.6f, me.Boost, me.Takedowns, me.Wrecks,
 			static_cast<int>(race.GetTraffic().Cars().size()), run.Frames / std::max(run.FrameSeconds, 1e-3), run.WorstFrame * 1000.0f);
 		std::cout << line << '\n';
+
+		// Where the rivals are: gap to the player (m) and the rubber band's pace.
+		std::cout << "[Racing]          gaps";
+
+		for (const RaceCar& car : race.Cars())
+		{
+			if (&car != &me)
+			{
+				std::snprintf(line, sizeof(line), "  %s %+.0f x%.2f", car.Setup.Name.c_str(), car.Progress - me.Progress, car.GetPace());
+				std::cout << line;
+			}
+		}
+
+		std::cout << '\n';
 		run.Frames = 0;
 		run.FrameSeconds = 0.0;
 		run.WorstFrame = 0.0f;
@@ -183,15 +207,26 @@ namespace Game
 		switch (event.Kind)
 		{
 		case RaceEventKind::Impact:
-			fx.Sparks(event.Position, glm::vec3(0.0f, 1.0f, 0.0f), 0.3f + event.Value);
+			fx.Sparks(event.Position, glm::vec3(0.0f, 1.0f, 0.0f), 0.3f + event.Value, car ? car->Velocity : glm::vec3(0.0f));
+
+			// A hard knock the player is in: a big shower of streaks over the contact.
+			if (car && (event.Car == race.PlayerIndex() || event.Other == race.PlayerIndex()) && event.Value >= 0.45f)
+			{
+				fx.Burst(event.Position, car->Velocity, event.Value);
+			}
+
 			break;
 		case RaceEventKind::Shunt:
 		case RaceEventKind::Takedown:
 		case RaceEventKind::TrafficCheck:
 			if (car)
 			{
-				// Metal on metal: a shower off the contact, thrown along with the car.
-				fx.Sparks(event.Position, glm::normalize(car->Velocity * 0.03f + glm::vec3(0.0f, 1.0f, 0.0f)), event.Kind == RaceEventKind::Takedown ? 1.5f : 0.9f);
+				// Metal on metal: a shower off the contact, thrown along with the car (it used to
+				// be left hanging in the air behind a car doing 200 km/h).
+				const glm::vec3 up(0.0f, 1.0f, 0.0f);
+				fx.Sparks(event.Position, glm::normalize(car->Right() * (sparkSide = -sparkSide) + up * 1.2f), event.Kind == RaceEventKind::Takedown ? 1.6f : 1.1f,
+					car->Velocity);
+				fx.Burst(event.Position, car->Velocity, event.Kind == RaceEventKind::Takedown ? 1.4f : (event.Kind == RaceEventKind::Shunt ? 1.0f : 0.8f));
 			}
 
 			break;
@@ -227,6 +262,19 @@ namespace Game
 			if (car)
 			{
 				fx.Crash(car->Position, car->Velocity, 1.0f, true);
+			}
+
+			break;
+		case RaceEventKind::CrashBreaker:
+			// The blast: a fireball and a ring of debris thrown out to the reach of it.
+			fx.Crash(event.Position, glm::vec3(0.0f), 1.0f, true);
+			fx.Burst(event.Position, glm::vec3(0.0f), 1.6f);
+
+			for (int k = 0; k < 6; ++k)
+			{
+				const float a = static_cast<float>(k) * 1.0472f;
+				const glm::vec3 out(std::cos(a), 0.0f, std::sin(a));
+				fx.Crash(event.Position + out * 3.5f + glm::vec3(0.0f, 0.6f, 0.0f), out * 18.0f, 0.7f, k % 2 == 0);
 			}
 
 			break;
@@ -315,6 +363,17 @@ namespace Game
 
 		if (paused)
 		{
+			// The songs still change from the pause menu.
+			if (input.Pressed(Pad::Skip))
+			{
+				Music().Skip();
+			}
+
+			if (input.Pressed(Pad::SongPrev))
+			{
+				Music().Previous();
+			}
+
 			return;
 		}
 
@@ -324,12 +383,50 @@ namespace Game
 			return;
 		}
 
-		if (input.Pressed(Pad::Skip))
+		// Test runs (racing_breaker_test): wreck the autopilot car once, with a rival close by
+		// when possible, and set it off shortly after.
+		if (const float at = Racing::BreakerTestTime(); at > 0.0f && race.GetSession().Autopilot && race.Phase() == Racing::RacePhase::Racing)
+		{
+			if (!breakerTested && race.RaceTime() > at)
+			{
+				breakerTested = true;
+				race.WreckPlayer(*this);
+			}
+
+			if (race.BreakerReady() && race.Player().WreckTime > 0.6f)
+			{
+				race.Detonate();
+			}
+		}
+
+		// Crash breaker: B sets the wreck off, Y (also the next-song button) respawns.
+		const bool breaker = race.BreakerOn();
+
+		if (breaker)
+		{
+			if (input.Pressed(Pad::Detonate) && race.BreakerReady())
+			{
+				race.Detonate();
+			}
+
+			if (input.Pressed(Pad::Respawn))
+			{
+				race.RequestRespawn();
+			}
+		}
+
+		if (input.Pressed(Pad::Skip) && !(breaker && input.Pressed(Pad::Respawn)))
 		{
 			Music().Skip();
 		}
 
+		if (input.Pressed(Pad::SongPrev))
+		{
+			Music().Previous();
+		}
+
 		camera.Update(*this, race, realDt, input.Camera(), fx.Shake());
+		wreckRight = breaker ? camera.ScreenRight() : glm::vec3(0.0f);
 
 		for (const RaceEvent& event : race.TakeEvents())
 		{
@@ -384,7 +481,9 @@ namespace Game
 			return;
 		}
 
-		race.FixedStep(*this, static_cast<float>(GetTime().FixedDelta), input.Drive());
+		Racing::DriveInput drive = input.Drive();
+		drive.WreckRight = wreckRight;
+		race.FixedStep(*this, static_cast<float>(GetTime().FixedDelta), drive);
 	}
 
 	int RacingRace::Exit()

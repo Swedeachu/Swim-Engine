@@ -3,6 +3,7 @@
 #include "Engine/Components/Light.h"
 #include "Engine/Components/MeshRenderer.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Platform/FileSystem.h"
 #include "Engine/Systems/Physics/PhysicsWorld.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
@@ -658,6 +659,9 @@ namespace Game::Racing
 
 		if (visuals)
 		{
+			// The gritty detail tiles (Tools/RacingTextures); without them the procedural grain stays.
+			LoadTextureDetail(scene.GetFileSystem().ResolveAssetPath("Textures/Racing"));
+
 			const auto lanes = t.GetLanesPerSide();
 			const float laneWidth = t.GetLaneWidth();
 			const float hw = t.Main().Samples.front().HalfWidth;
@@ -681,10 +685,10 @@ namespace Game::Racing
 				lines.push_back({ 0.5f, centreDouble ? 0.32f / width : 0.15f / width, centreDouble ? yellow : white, !centreDouble, centreDouble });
 				return lines;
 			};
-			const glm::vec3 asphalt = theme.Night ? glm::vec3(0.16f, 0.16f, 0.17f) : glm::vec3(0.21f, 0.21f, 0.22f);
+			const glm::vec3 asphalt = theme.Night ? glm::vec3(0.17f, 0.17f, 0.18f) : glm::vec3(0.25f, 0.25f, 0.255f);
 			const TextureImage roadSurface = MakeRoadSurface(wet, seed + 3u);
 			{
-				const TextureImage road = MakeRoadTexture(lineSet(hw, lanes, true), asphalt * (1.0f - 0.25f * wet), 0.6f, seed);
+				const TextureImage road = MakeRoadTexture(lineSet(hw, lanes, true), asphalt * (1.0f - 0.25f * wet), 0.6f, seed, 2.0f * hw, RoadRepeat);
 				MaterialSpec spec;
 				spec.Name = prefix + "road";
 				spec.Color = &road;
@@ -694,7 +698,7 @@ namespace Game::Racing
 			}
 			{
 				const float bhw = t.GetPathCount() > 1 ? t.GetPath(1).Samples.front().HalfWidth : hw;
-				const TextureImage road = MakeRoadTexture(lineSet(bhw, 1, false), asphalt * 1.08f * (1.0f - 0.25f * wet), 0.9f, seed + 1u);
+				const TextureImage road = MakeRoadTexture(lineSet(bhw, 1, false), asphalt * 1.08f * (1.0f - 0.25f * wet), 0.9f, seed + 1u, 2.0f * bhw, RoadRepeat);
 				MaterialSpec spec;
 				spec.Name = prefix + "branch";
 				spec.Color = &road;

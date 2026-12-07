@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/Features/PyroVolumes.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
+#include "Engine/Systems/Renderer/Runtime/RenderSettings.h"
 #include "Engine/Systems/Renderer/Vfx/VfxDirector.h"
 #include "Engine/Systems/Scene/Scene.h"
 
@@ -42,6 +43,8 @@ namespace Game::Racing
 		}
 
 		render->Renderer->AddFeature(pyro);
+		settings = render->Settings;
+		bursts.clear();
 		Engine::VfxDirector::Targets targets;
 		targets.Particles = &render->Renderer->GetParticles();
 		targets.Lights = &render->Renderer->GetLights();
@@ -52,6 +55,14 @@ namespace Game::Racing
 	void RaceFx::Stop(Engine::Scene& scene)
 	{
 		director.reset();
+
+		if (settings)
+		{
+			settings->Fx.Sparks.clear();
+		}
+
+		settings = nullptr;
+		bursts.clear();
 
 		if (auto* render = scene.GetRenderServices(); render && render->Renderer && pyro)
 		{
@@ -65,6 +76,62 @@ namespace Game::Racing
 		{
 			director->Update(dt, F3(camera));
 		}
+
+		// Screen-space showers: age them, carry them along with the cars, and hand them to the
+		// screen effects pass (it projects each from its world point every frame).
+		if (settings)
+		{
+			auto& list = settings->Fx.Sparks;
+			list.clear();
+
+			for (auto& burst : bursts)
+			{
+				burst.Age += dt;
+				burst.Position += burst.Carry * dt;
+			}
+
+			bursts.erase(std::remove_if(bursts.begin(), bursts.end(), [](const ScreenBurst& b) { return b.Age >= b.Lifetime; }), bursts.end());
+
+			for (const auto& burst : bursts)
+			{
+				Engine::RenderSettings::ScreenSparkBurst spark;
+				spark.World = std::array<float, 3>{ burst.Position.x, burst.Position.y, burst.Position.z };
+				spark.Age = burst.Age;
+				spark.Lifetime = burst.Lifetime;
+				spark.Count = static_cast<std::uint32_t>(std::clamp(14.0f + 26.0f * burst.Amount, 12.0f, 48.0f));
+				spark.Speed = 0.55f + 0.35f * std::min(burst.Amount, 1.5f);
+				spark.Gravity = 1.6f;
+				spark.Direction = 90.0f;
+				spark.Spread = 200.0f;
+				spark.Width = 2.2f + 1.2f * std::min(burst.Amount, 1.5f);
+				spark.Strength = 1.6f;
+				spark.ColorStart = { 1.0f, 0.92f, 0.65f };
+				spark.ColorEnd = { 1.0f, 0.35f, 0.05f };
+				spark.Seed = burst.Seed;
+				list.push_back(spark);
+			}
+		}
+	}
+
+	void RaceFx::Burst(const glm::vec3& position, const glm::vec3& carry, float amount)
+	{
+		if (!settings || amount <= 0.01f)
+		{
+			return;
+		}
+
+		if (bursts.size() >= 3) // Every screen pixel tests every streak: keep the list short.
+		{
+			bursts.erase(bursts.begin()); // The oldest gives way.
+		}
+
+		ScreenBurst burst;
+		burst.Position = position;
+		burst.Carry = carry * 0.9f;
+		burst.Amount = amount;
+		burst.Lifetime = 0.35f + 0.25f * std::min(amount, 1.5f);
+		burst.Seed = seed++;
+		bursts.push_back(burst);
 	}
 
 	float RaceFx::Shake() const
@@ -72,7 +139,7 @@ namespace Game::Racing
 		return director ? director->GetCameraShake() : 0.0f;
 	}
 
-	void RaceFx::Sparks(const glm::vec3& position, const glm::vec3& direction, float amount)
+	void RaceFx::Sparks(const glm::vec3& position, const glm::vec3& direction, float amount, const glm::vec3& carry)
 	{
 		if (!director || amount <= 0.01f)
 		{
@@ -84,7 +151,7 @@ namespace Game::Racing
 		spark.Color = { 1.0f, 0.62f, 0.22f, 1.0f };
 		// Big, hot, showy showers (arcade sparks read from the chase cam, not as a fizz).
 		spark.Size = 0.09f;
-		const glm::vec3 v = direction * 12.0f + glm::vec3(0.0f, 4.0f, 0.0f);
+		const glm::vec3 v = direction * 12.0f + glm::vec3(0.0f, 4.0f, 0.0f) + carry * 0.85f;
 		spark.Velocity = { v.x, v.y, v.z };
 		spark.Spread = 1.1f;
 		spark.SpeedVariance = 0.7f;

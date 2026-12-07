@@ -78,6 +78,38 @@ namespace Game::Racing
 		fog.MaxDistance = 1400.0f;
 		settings.ScreenSpace.Reflections.Enabled = true;
 
+		// Frame budget (240 fps at 1080p on a laptop RTX 4070 means ~4 ms of GPU): the
+		// screen-space passes ran at full resolution and took most of the frame. Reflections
+		// and AO trace a quarter/half of the pixels and resolve, with shorter marches; the
+		// back-face depth pass (one more opaque draw) goes.
+		auto& ssr = settings.ScreenSpace.Reflections;
+		ssr.HalfResolution = true;
+		ssr.MaxSteps = 32;
+		ssr.Stride = 3.0f;
+		ssr.RefineSteps = 3;
+		ssr.MaxDistance = 40.0f;
+		ssr.BackFaces = false;
+		ssr.MaxRoughness = 0.45f;
+		auto& ao = settings.ScreenSpace.AmbientOcclusion;
+		ao.HalfResolution = true;
+		ao.SliceCount = 1;
+		ao.StepCount = 3;
+
+		// Car reflections: each race car carries a small object probe (64 px faces, like the
+		// era's env maps), refreshed a few faces a frame, so the paint shows the street, the
+		// buildings and the sky sliding past instead of a flat sky sheen.
+		auto& probes = settings.ReflectionProbes;
+		probes.Enabled = true;
+		probes.Resolution = 64;
+		probes.MaxProbes = 2; // The player car's own (RaceCar), and a spare.
+		probes.FacesPerFrame = 4;
+		probes.FiltersPerFrame = 2;
+		probes.PrefilterSamples = 16;
+		probes.CullDistance = 160.0f;
+		probes.MoveThreshold = 0.5f;
+		probes.MoverRange = 12.0f;
+		probes.IdleRefreshFrames = 0;
+
 		// The grade.
 		auto& post = settings.Post;
 		post.ToneMap.Operator = Swim::Render::ToneMapper::Aces; // A punchier, filmic shoulder than neutral.

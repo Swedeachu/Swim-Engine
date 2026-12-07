@@ -14,18 +14,24 @@ namespace Game::Racing
 
 	void ShowCar::Spawn(Engine::Scene& scene, BodyStyle value, const glm::vec3& paint, const std::string& paintKey)
 	{
-		Destroy(scene);
-		style = value;
 		auto* render = scene.GetRenderServices();
 
 		if (!render || !render->HasRenderer())
 		{
+			Destroy(scene);
 			return;
 		}
 
+		// The old car goes only after the new one exists and stands where it stood (destroyed
+		// first, the new entities could reuse its ids and draw the old model for a frame).
+		const entt::entity oldBody = body;
+		const std::array<entt::entity, 4> oldWheels = wheels;
+		const bool wasPlaced = placed && body != entt::null;
+		style = value;
 		const CarMeshes& meshes = GetCarMeshes(*render, style);
 		const std::uint32_t material = GetCarMaterial(*render, paintKey, paint, StripeFor(paint));
-		const auto flags = Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
+		const auto flags = wasPlaced ? Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows : Swim::Render::RenderObjectFlags::None;
+		hidden = !wasPlaced;
 		body = scene.CreateEntity("Show car");
 		scene.AddComponent<Engine::Transform>(body, Engine::Transform());
 		Engine::MeshRenderer renderer;
@@ -42,6 +48,26 @@ namespace Game::Racing
 			wheelRenderer.Flags = flags;
 			scene.AddComponent<Engine::MeshRenderer>(wheel, std::move(wheelRenderer));
 			wheels[static_cast<std::size_t>(i)] = wheel;
+		}
+
+		if (wasPlaced)
+		{
+			Place(scene, lastPosition, lastRotation, lastSpin);
+		}
+
+		auto& registry = scene.GetRegistry();
+
+		if (registry.valid(oldBody))
+		{
+			scene.DestroyEntity(oldBody);
+		}
+
+		for (const entt::entity wheel : oldWheels)
+		{
+			if (registry.valid(wheel))
+			{
+				scene.DestroyEntity(wheel);
+			}
 		}
 	}
 
@@ -65,15 +91,35 @@ namespace Game::Racing
 		}
 
 		body = entt::null;
+		placed = false;
 	}
 
-	void ShowCar::Place(Engine::Scene& scene, const glm::vec3& position, const glm::quat& rotation)
+	void ShowCar::Place(Engine::Scene& scene, const glm::vec3& position, const glm::quat& rotation, float wheelSpin)
 	{
 		auto& registry = scene.GetRegistry();
 
 		if (!registry.valid(body))
 		{
 			return;
+		}
+
+		placed = true;
+		lastPosition = position;
+		lastRotation = rotation;
+		lastSpin = wheelSpin;
+
+		if (hidden)
+		{
+			hidden = false;
+			const auto flags = Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
+
+			for (const entt::entity entity : { body, wheels[0], wheels[1], wheels[2], wheels[3] })
+			{
+				if (registry.valid(entity) && registry.all_of<Engine::MeshRenderer>(entity))
+				{
+					registry.patch<Engine::MeshRenderer>(entity, [&](Engine::MeshRenderer& renderer) { renderer.Flags = flags; });
+				}
+			}
 		}
 
 		const glm::vec3 half = BodyHalfExtents(style);
@@ -95,10 +141,14 @@ namespace Game::Racing
 
 			glm::quat wheelRotation = rotation;
 
-			if (local[i].x < 0.0f)
+			const bool left = local[i].x < 0.0f;
+
+			if (left)
 			{
 				wheelRotation = wheelRotation * glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0));
 			}
+
+			wheelRotation = wheelRotation * glm::angleAxis(left ? wheelSpin : -wheelSpin, glm::vec3(1, 0, 0));
 
 			registry.patch<Engine::Transform>(wheels[i],
 				[&](Engine::Transform& transform)

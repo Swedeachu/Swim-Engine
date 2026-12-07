@@ -8,6 +8,7 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,7 +37,7 @@ namespace Game::Racing
 	{
 		Countdown, // Value: 3, 2, 1.
 		Go,
-		Takedown,	  // Car took Other down. Value: 0 slam, 1 traffic takedown, 2 wall/psych-out.
+		Takedown,	  // Car took Other down. Value: 0 slam, 1 traffic takedown, 2 wall/psych-out, 3 crash breaker.
 		Revenge,	  // Car took down the rival who last took it down.
 		Wrecked,	  // Car wrecked (Cause).
 		TrafficCheck, // Car punted traffic.
@@ -55,6 +56,7 @@ namespace Game::Racing
 		BoostFull,
 		Totalled, // Road Rage: the player's car is beyond repair.
 		TargetReached,
+		CrashBreaker, // The player's wreck went off. Value: racers caught, Other: traffic caught.
 	};
 
 	struct RaceEvent
@@ -141,6 +143,30 @@ namespace Game::Racing
 
 		std::string Headline() const { return headline; }
 
+		// --- Crash breaker ------------------------------------------------------------------------
+		// The player's crash opens in slow motion with the wreck still steerable. Until the fuse
+		// runs out the player can set it off, wrecking every rival and traffic car near it (each
+		// rival a takedown, everything caught paying out boost for the respawn), or respawn at once.
+		static constexpr float BreakerFuse = 1.6f;	  // Game seconds to detonate (slow motion: ~5.5 s on screen).
+		static constexpr float BreakerRadius = 17.0f; // Metres the blast reaches.
+
+		// The player's wreck is in the crash breaker sequence (before or after the blast).
+		bool BreakerOn() const { return breakerArmed && Player().Wrecked; }
+
+		// The blast can still be set off.
+		bool BreakerReady() const { return BreakerOn() && !breakerFired; }
+
+		// 0..1 of the fuse left.
+		float BreakerFuseLeft() const { return BreakerReady() ? std::clamp(1.0f - Player().WreckTime / BreakerFuse, 0.0f, 1.0f) : 0.0f; }
+
+		// Asked from the frame loop; acted on at the next fixed step.
+		void Detonate() { detonateRequested = true; }
+
+		void RequestRespawn() { respawnRequested = true; }
+
+		// Test runs: wreck the player where it is (a crash breaker opens).
+		void WreckPlayer(Engine::Scene& scene);
+
 	  private:
 
 		void SpawnGrid(Engine::Scene& scene);
@@ -149,7 +175,13 @@ namespace Game::Racing
 
 		void UpdatePlaces();
 
-		void UpdatePace();
+		void UpdatePace(float dt);
+
+		// The player after a contact: no spin from the knock (only the yaw the driver asked for).
+		void Steady(Engine::Scene& scene, RaceCar& car);
+
+		// Back to `keep` of the speed before the last step, plus a shove (m/s).
+		void KeepPace(Engine::Scene& scene, RaceCar& car, float keep, const glm::vec3& shove);
 
 		void JudgeContacts(Engine::Scene& scene);
 
@@ -188,6 +220,9 @@ namespace Game::Racing
 		void OnWrecked(Engine::Scene& scene, int car);
 
 		void Respawns(Engine::Scene& scene);
+
+		// Sets the player's wreck off when asked (and still in time).
+		void CrashBreaker(Engine::Scene& scene);
 
 		void CheckModeRules(Engine::Scene& scene);
 
@@ -237,6 +272,11 @@ namespace Game::Racing
 		std::vector<int> nearMissCooldown; // Per traffic car: steps until it can count again.
 		std::uint32_t rng = 1;
 		std::string headline;
+		bool breakerArmed = false;		// The player's current wreck is a crash breaker.
+		bool breakerFired = false;
+		float breakerFiredAt = 0.0f;	// The wreck's WreckTime when it went off.
+		bool detonateRequested = false;
+		bool respawnRequested = false;
 	};
 
 } // namespace Game::Racing

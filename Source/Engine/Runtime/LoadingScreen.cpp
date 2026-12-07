@@ -109,6 +109,12 @@ namespace Engine
 		overlay = ui.AddOverlay(document, Order);
 	}
 
+	bool LoadingScreen::IsPlainScene(const std::string& scene)
+	{
+		const auto& names = PlainScenes();
+		return std::find(names.begin(), names.end(), scene) != names.end();
+	}
+
 	LoadingScreen::~LoadingScreen()
 	{
 		ui.RemoveOverlay(overlay);
@@ -130,6 +136,7 @@ namespace Engine
 		}
 
 		state = value;
+		plain = std::exchange(plainNext, false);
 		loading = settling = progress = 0.0f;
 		steady = 0;
 		SetText(titleLabel, title, TitleSize, true);
@@ -153,6 +160,12 @@ namespace Engine
 		}
 
 		target = std::move(scene);
+
+		// To or from a scene that asked for it.
+		if (IsPlainScene(target) || IsPlainScene(scenes.GetActiveSceneName()))
+		{
+			plainNext = true;
+		}
 
 		if (title.empty())
 		{
@@ -183,6 +196,11 @@ namespace Engine
 			}
 			else
 			{
+				if (IsPlainScene(scenes.GetActiveSceneName()))
+				{
+					plainNext = true;
+				}
+
 				Begin(State::Loading, scenes.GetActiveSceneName());
 				shown = 1.0f;
 			}
@@ -270,7 +288,7 @@ namespace Engine
 		const float arrival = leaving ? 1.0f : Ease((time - 0.1f) / 0.5f);
 		auto contentStyle = document->GetStyle(content);
 		contentStyle.Offset = { 0.0f, (1.0f - arrival) * 26.0f - (leaving ? (1.0f - cover) * 26.0f : 0.0f) };
-		contentStyle.Opacity = arrival;
+		contentStyle.Opacity = plain ? 0.0f : arrival;
 		document->SetStyle(content, contentStyle);
 
 		// The ring unfolds as it turns, and opens out in the end.

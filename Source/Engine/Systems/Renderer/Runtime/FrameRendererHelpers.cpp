@@ -395,7 +395,7 @@ namespace Engine
 			}
 
 			const bool streaks = streak >= 0.5f || fx.ZoomBlur > 0.0f;
-			constants.Taps = streaks ? 16u : 1u;
+			constants.Taps = streaks ? 10u : 1u; // Jittered per pixel: ten taps read as a smooth streak.
 
 			// The grade, and the hit effects placed in pixels through this frame's camera.
 			GpuScreenGrade grade = BuildScreenGrade(settings.Grade);

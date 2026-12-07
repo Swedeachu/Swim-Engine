@@ -193,6 +193,13 @@ namespace Game::Racing
 		// Number of attempts the generator needed (diagnostics).
 		int GetAttempts() const { return attempts; }
 
+		// True when the ground just past this sample's edge on `side` (+1 right, -1 left) is on
+		// no road: a car leaving there would go off the course, so it needs a barrier.
+		bool OpenEdge(int path, int index, float side) const;
+
+		// Barriers put back by the generator where a junction gap opened onto nothing (diagnostics).
+		int GetRestoredWalls() const { return restoredWalls; }
+
 		std::uint32_t GetSeed() const { return seed; }
 
 		// Why attempts were rejected (diagnostics).
@@ -219,6 +226,7 @@ namespace Game::Racing
 		int lanesPerSide = 2;
 		float laneWidth = 4.0f;
 		int attempts = 0;
+		int restoredWalls = 0;
 		bool requireShortcuts = true;
 		Failures failures;
 		std::uint32_t seed = 0;

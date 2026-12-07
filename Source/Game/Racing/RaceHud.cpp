@@ -334,7 +334,7 @@ namespace Game::Racing
 		const Node songStack = CreateStyledNode(*document, songPanel, stack);
 		Label(songStack, "NOW PLAYING", 15.0f, Gold);
 		songLabel = Big(songStack, "", 34.0f, White);
-		Label(songStack, "LT / TAB  NEXT TRACK", 13.0f, Grey, false);
+		Label(songStack, "LB / RB  PREV / NEXT TRACK", 13.0f, Grey, false);
 
 		// --- Controls. ---
 		UiStyle controlsStyle = Absolute(0.5f, 1.0f, 0.5f, 1.0f, 0.0f, -150.0f);
@@ -345,11 +345,34 @@ namespace Game::Racing
 		controls = CreateStyledNode(*document, root, controlsStyle);
 
 		for (const char* line : { "ACCELERATE  W / RT        BRAKE & REVERSE  S / B        STEER  A D / LEFT STICK",
-				 "BOOST  SPACE / A        DRIFT  SHIFT / X        LOOK  RIGHT STICK        LOOK BACK  Q / LB",
-				 "CAMERA  C / BACK        NEXT TRACK  TAB / LT        PAUSE  ESC / START" })
+				 "BOOST  SPACE / A        DRIFT  SHIFT / X        LOOK  RIGHT STICK        LOOK BACK  Q / R3",
+				 "CAMERA  C / BACK        TRACKS  PGUP PGDN / LB RB        PAUSE  ESC / START" })
 		{
 			Label(controls, line, 17.0f, White, false);
 		}
+
+		// --- Crash breaker: the title, a burning fuse, and what the buttons do. ---
+		UiStyle breakerStyle = Absolute(0.5f, 1.0f, 0.5f, 1.0f, 0.0f, -70.0f);
+		breakerStyle.AlignItems = UiAlign::Center;
+		breakerStyle.Padding = { 40, 8, 40, 12 };
+		breakerStyle.Background = UiSrgbHex(0x16130f, 0.8f);
+		breakerStyle.Gap = 6.0f;
+		breakerStyle.Visible = false;
+		breakerPanel = CreateStyledNode(*document, root, breakerStyle);
+		Big(breakerPanel, "CRASH BREAKER", 52.0f, Orange);
+		UiStyle fuseTrack;
+		fuseTrack.Width = UiLength::Pixels(420.0f);
+		fuseTrack.Height = UiLength::Pixels(12.0f);
+		fuseTrack.Background = UiSrgbHex(0x000000, 0.6f);
+		const Node fuseNode = CreateStyledNode(*document, breakerPanel, fuseTrack);
+		UiStyle fuseFill = Absolute(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+		fuseFill.Width = UiLength::Percent(1.0f);
+		fuseFill.Height = UiLength::Percent(1.0f);
+		fuseFill.Background = UiSrgbHex(0xb01800);
+		fuseFill.BackgroundEnd = UiSrgbHex(0xffb000);
+		fuseFill.Gradient = UiGradient::Horizontal;
+		breakerFuse = CreateStyledNode(*document, fuseNode, fuseFill);
+		breakerKeys = Label(breakerPanel, "", 18.0f, White, false);
 
 		BuildMinimap(race);
 
@@ -604,8 +627,8 @@ namespace Game::Racing
 		case RaceEventKind::Takedown:
 			if (mine)
 			{
-				const char* titles[] = { "TAKEDOWN!", "TRAFFIC TAKEDOWN!", "WALL TAKEDOWN!" };
-				const int kind = std::clamp(static_cast<int>(event.Value), 0, 2);
+				const char* titles[] = { "TAKEDOWN!", "TRAFFIC TAKEDOWN!", "WALL TAKEDOWN!", "BREAKER TAKEDOWN!" };
+				const int kind = std::clamp(static_cast<int>(event.Value), 0, 3);
 				Callout(titles[kind], name(event.Other) + "  +BOOST", Yellow, 76.0f);
 			}
 			else if (event.Other == me)
@@ -614,6 +637,13 @@ namespace Game::Racing
 			}
 
 			break;
+		case RaceEventKind::CrashBreaker:
+		{
+			const int racers = static_cast<int>(event.Value);
+			const std::string caught = racers > 0 ? std::to_string(racers) + (racers == 1 ? " RIVAL" : " RIVALS") : std::string("NO RIVALS");
+			Callout("CRASH BREAKER!", caught + "  +" + std::to_string(event.Other) + " TRAFFIC  +BOOST", Orange, 84.0f);
+			break;
+		}
 		case RaceEventKind::Revenge:
 			if (mine)
 			{
@@ -958,6 +988,37 @@ namespace Game::Racing
 			style.Offset = { x, style.Offset.Y };
 			document->SetStyle(songPanel, style);
 			(void)sinceSong;
+		}
+
+		// Crash breaker prompt: up for the whole sequence, the fuse burning down until the blast.
+		{
+			auto style = document->GetStyle(breakerPanel);
+			const bool show = race.BreakerOn();
+
+			if (style.Visible != show)
+			{
+				style.Visible = show;
+				document->SetStyle(breakerPanel, style);
+				breakerFiredShown = !show; // Forces the key line to be set below.
+			}
+
+			if (show)
+			{
+				const bool fired = !race.BreakerReady();
+
+				if (fired != breakerFiredShown)
+				{
+					breakerFiredShown = fired;
+					SetArcadeText(*document, breakerKeys,
+						fired ? "Y / R  RESPAWN"
+							  : "B  DETONATE        Y / R  RESPAWN        STEER  A D / LEFT STICK        CAMERA  RIGHT MOUSE DRAG / RIGHT STICK",
+						fonts, 18.0f, false);
+				}
+
+				auto fill = document->GetStyle(breakerFuse);
+				fill.Width = UiLength::Percent(race.BreakerFuseLeft());
+				document->SetStyle(breakerFuse, fill);
+			}
 		}
 
 		// Controls.

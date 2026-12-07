@@ -742,6 +742,8 @@ namespace Game::Racing
 		// main road's hills and banking, so a shortcut stood up to 1.6 m off the lanes it shared
 		// (a wall across them on Sunset Boulevard) or dipped under the main road's edge where it
 		// rejoined (a kerb on Red Rock Canyon).
+		std::vector<std::vector<std::pair<float, int>>> surfaceWeights(paths.size());
+
 		for (std::size_t b = 1; b < paths.size(); ++b)
 		{
 			auto& branch = paths[b];
@@ -778,14 +780,71 @@ namespace Game::Racing
 				const float across = glm::dot(offset, flatRight);
 				offset -= flatRight * (across - std::clamp(across, -q.HalfWidth, q.HalfWidth));
 				const float surface = q.Position.y - (q.Up.x * offset.x + q.Up.z * offset.z) / std::max(q.Up.y, 0.2f) - 0.04f;
-				const float w = SmoothStep(overlap + 30.0f, overlap, best);
+				// Only near its own junction (a hairpin's shortcut passes close to the road on the
+				// far side of the bend too), and eased over a longer stretch than the 30 m that
+				// kinked the hilly tracks' shortcuts 17% in grade.
+				const float fromEnd = static_cast<float>(std::min(k, m - 1 - k)) * Spacing;
+				const float w = SmoothStep(overlap + 40.0f, overlap, best) * SmoothStep(58.0f, 30.0f, fromEnd);
 				sample.Position.y = glm::mix(sample.Position.y, surface, w);
+				surfaceWeights[b].push_back({ w, nearest });
 			}
 		}
 
 		for (std::size_t b = 1; b < paths.size(); ++b)
 		{
+			// Smooth the climb away from the main road's surface: the junction stays locked to
+			// it (by its weight), the rest relaxes, so the grade bends instead of kinking.
+			auto& heights = paths[b].Samples;
+			const int count = static_cast<int>(heights.size());
+
+			for (int pass = 0; pass < 40 && count > 4; ++pass)
+			{
+				std::vector<float> next(static_cast<std::size_t>(count));
+
+				for (int k = 0; k < count; ++k)
+				{
+					const float y = heights[static_cast<std::size_t>(k)].Position.y;
+
+					if (k == 0 || k == count - 1)
+					{
+						next[static_cast<std::size_t>(k)] = y;
+						continue;
+					}
+
+					const float smoothed = (heights[static_cast<std::size_t>(k - 1)].Position.y + 2.0f * y + heights[static_cast<std::size_t>(k + 1)].Position.y) * 0.25f;
+					const float lock = k < static_cast<int>(surfaceWeights[b].size()) ? surfaceWeights[b][static_cast<std::size_t>(k)].first : 0.0f;
+					next[static_cast<std::size_t>(k)] = glm::mix(smoothed, y, lock);
+				}
+
+				for (int k = 0; k < count; ++k)
+				{
+					heights[static_cast<std::size_t>(k)].Position.y = next[static_cast<std::size_t>(k)];
+				}
+			}
+
 			FinishPath(paths[b], branchHalfWidth);
+
+			// Where it still overlaps the main road it takes on that road's cross-slope (its own
+			// banking stood its edges up to a metre off the shared lanes).
+			auto& branch = paths[b];
+
+			for (std::size_t k = 0; k < branch.Samples.size() && k < surfaceWeights[b].size(); ++k)
+			{
+				const auto [w, nearest] = surfaceWeights[b][k];
+
+				if (w <= 0.0f)
+				{
+					continue;
+				}
+
+				auto& sample = branch.Samples[k];
+				const glm::vec3 mainUp = paths[0].Samples[static_cast<std::size_t>(nearest)].Up;
+				glm::vec3 flatRight = glm::normalize(glm::cross(sample.Forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+				glm::vec3 onMain = flatRight - mainUp * glm::dot(flatRight, mainUp);
+				onMain = glm::length(onMain) > 1e-4f ? glm::normalize(onMain) : sample.Right;
+				sample.Right = glm::normalize(glm::mix(sample.Right, onMain, w));
+				sample.Up = glm::normalize(glm::cross(sample.Right, sample.Forward));
+			}
 		}
 
 		BuildGrid();
@@ -861,6 +920,30 @@ namespace Game::Racing
 			};
 			window(branch.EntryIndex);
 			window(branch.ExitIndex);
+		}
+
+		// The gaps above reach up to ~6 m past the other road's edge, so between two roads that
+		// split or rejoin there were open edges with no barrier and no road: cars drove off into
+		// the void. A gap stays only where the ground just past the edge is another road.
+		restoredWalls = 0;
+
+		for (std::size_t p = 0; p < paths.size(); ++p)
+		{
+			auto& path = paths[p];
+
+			for (std::size_t i = 0; i < path.Samples.size(); ++i)
+			{
+				for (const float side : { -1.0f, 1.0f })
+				{
+					const std::uint8_t flag = side > 0.0f ? TrackNoWallRight : TrackNoWallLeft;
+
+					if ((path.Samples[i].Flags & flag) && OpenEdge(static_cast<int>(p), static_cast<int>(i), side))
+					{
+						path.Samples[i].Flags &= static_cast<std::uint8_t>(~flag);
+						++restoredWalls;
+					}
+				}
+			}
 		}
 
 		for (auto& path : paths)
@@ -1124,8 +1207,11 @@ namespace Game::Racing
 			forward = glm::normalize(forward);
 			const glm::vec3 flatRight = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
 			const glm::vec3 flatUp = glm::cross(flatRight, forward);
-			// Turning right leans the road into the bend (its right edge lower).
-			const float b = !closed && (i < 8 || i > n - 9) ? 0.0f : bank[static_cast<std::size_t>(i)];
+			// Turning right leans the road into the bend (its right edge lower). An open path's
+			// ends (a shortcut's junctions) are eased in over 40 m: switching the bank on in one
+			// step put a 1 m twist across a shortcut's width (Red Rock Canyon's exit ramp).
+			const float fromEnd = static_cast<float>(std::min(i, n - 1 - i)) * Spacing;
+			const float b = closed ? bank[static_cast<std::size_t>(i)] : bank[static_cast<std::size_t>(i)] * SmoothStep(10.0f, 50.0f, fromEnd);
 			sample.Forward = forward;
 			sample.Right = glm::normalize(flatRight * std::cos(b) - flatUp * std::sin(b));
 			sample.Up = glm::normalize(glm::cross(sample.Right, forward));
@@ -1558,6 +1644,47 @@ namespace Game::Racing
 		}
 
 		return 0;
+	}
+
+	bool Track::OpenEdge(int path, int index, float side) const
+	{
+		const TrackSample& sample = paths[static_cast<std::size_t>(path)].Samples[static_cast<std::size_t>(index)];
+		glm::vec3 right(sample.Right.x, 0.0f, sample.Right.z);
+
+		if (glm::length(right) < 1e-4f)
+		{
+			return false;
+		}
+
+		right = glm::normalize(right) * side;
+
+		// Both 1 m and 2.5 m out (a barrier's collider reaches about 2 m): open when neither is
+		// on any other road's surface at about this height.
+		for (const float out : { 1.0f, 2.5f })
+		{
+			const glm::vec3 point = sample.Position + right * (sample.HalfWidth + out);
+
+			for (int q = 0; q < static_cast<int>(paths.size()); ++q)
+			{
+				if (q == path)
+				{
+					continue;
+				}
+
+				const TrackPath& other = paths[static_cast<std::size_t>(q)];
+				const auto on = LocateOnPath(q, point, 0, static_cast<int>(other.Samples.size()));
+
+				if (on.Valid && std::abs(on.Height) < 3.0f && std::abs(on.Lateral) < other.Samples[static_cast<std::size_t>(on.Index)].HalfWidth + 0.3f)
+				{
+					if (other.Closed || (on.Along > 0.5f && on.Along < other.Length - 0.5f))
+					{
+						return false;
+					}
+				}
+			}
+		}
+
+		return true;
 	}
 
 } // namespace Game::Racing

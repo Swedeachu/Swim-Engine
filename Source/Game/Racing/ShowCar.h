@@ -28,7 +28,8 @@ namespace Game::Racing
 		void Destroy(Engine::Scene& scene);
 
 		// `position`: the ground under the car's centre.
-		void Place(Engine::Scene& scene, const glm::vec3& position, const glm::quat& rotation);
+		// `wheelSpin`: the wheels' roll angle (radians; see SpinWheel).
+		void Place(Engine::Scene& scene, const glm::vec3& position, const glm::quat& rotation, float wheelSpin = 0.0f);
 
 		bool Valid() const { return body != entt::null; }
 
@@ -39,6 +40,13 @@ namespace Game::Racing
 		BodyStyle style = BodyStyle::Coupe;
 		entt::entity body = entt::null;
 		std::array<entt::entity, 4> wheels{ entt::null, entt::null, entt::null, entt::null };
+		// The last pose it was placed at: a respawned car (new model or paint) takes it over in the
+		// same frame, so the swap never shows the new car at the origin or a stale one.
+		bool placed = false;
+		bool hidden = false; // Spawned but not placed yet: drawn from the first Place on.
+		glm::vec3 lastPosition{ 0.0f };
+		glm::quat lastRotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+		float lastSpin = 0.0f;
 	};
 
 } // namespace Game::Racing

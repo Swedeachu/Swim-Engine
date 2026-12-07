@@ -183,6 +183,9 @@ namespace Game::Racing
 		TrafficMeshes meshes;
 		meshes.Body = RegisterMesh(render, base, body);
 		meshes.Wreck = RegisterMesh(render, base + "/wreck", CrumpleBody(body, style, 11u));
+		meshes.Bare = RegisterMesh(render, base + "/bare", BuildCarBody(style, false));
+		meshes.WheelFront = RegisterMesh(render, base + "/wheelF", BuildWheel(style, false));
+		meshes.WheelRear = RegisterMesh(render, base + "/wheelR", BuildWheel(style, true));
 		return cache[style] = meshes;
 	}
 

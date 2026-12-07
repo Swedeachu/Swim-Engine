@@ -97,6 +97,8 @@ namespace Game::Racing
 	{
 		tracks.clear();
 		next = 0;
+		history.clear();
+		cursor = 0;
 		std::error_code error;
 
 		if (folder.empty() || !std::filesystem::is_directory(folder, error))
@@ -146,28 +148,91 @@ namespace Game::Racing
 			voice = {};
 		}
 
+		// Forward through what was already played (after going back), else a new song.
+		if (!history.empty() && cursor + 1 < history.size())
+		{
+			++cursor;
+
+			if (PlayTrack(history[cursor]))
+			{
+				return;
+			}
+		}
+
 		for (std::size_t attempt = 0; attempt < tracks.size(); ++attempt)
 		{
-			const auto& path = tracks[next % tracks.size()];
+			const std::size_t index = next % tracks.size();
 			next = (next + 1) % tracks.size();
-			Engine::PlayParams params;
-			params.Bus = Engine::AudioBus::Music;
-			params.Volume = volume;
-			params.Load = Engine::SoundLoad::Stream;
-			params.FadeInSeconds = 0.3f;
-			params.Priority = 100;
-			const std::u8string text = path.u8string();
-			voice = audio->Play(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), params);
 
-			if (voice)
+			if (PlayTrack(index))
 			{
-				nowPlaying = TitleOf(path);
-				changedAt = Now();
+				history.push_back(index);
+
+				if (history.size() > 64)
+				{
+					history.erase(history.begin());
+				}
+
+				cursor = history.size() - 1;
 				return;
 			}
 		}
 
 		nowPlaying.clear();
+	}
+
+	bool MusicPlayer::PlayTrack(std::size_t index)
+	{
+		if (!audio || index >= tracks.size())
+		{
+			return false;
+		}
+
+		if (voice)
+		{
+			audio->Stop(voice, 0.25f);
+			voice = {};
+		}
+
+		const auto& path = tracks[index];
+		Engine::PlayParams params;
+		params.Bus = Engine::AudioBus::Music;
+		params.Volume = volume;
+		params.Load = Engine::SoundLoad::Stream;
+		params.FadeInSeconds = 0.3f;
+		params.Priority = 100;
+		const std::u8string text = path.u8string();
+		voice = audio->Play(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), params);
+
+		if (!voice)
+		{
+			return false;
+		}
+
+		nowPlaying = TitleOf(path);
+		changedAt = Now();
+		return true;
+	}
+
+	void MusicPlayer::Previous()
+	{
+		if (!audio || history.empty())
+		{
+			return;
+		}
+
+		stopped = false;
+
+		// Already at the first song: start it again.
+		if (cursor > 0)
+		{
+			--cursor;
+		}
+
+		if (!PlayTrack(history[cursor]))
+		{
+			PlayNext();
+		}
 	}
 
 	void MusicPlayer::Update()
@@ -428,7 +493,7 @@ namespace Game::Racing
 		const float timeBend = 1.0f - 0.4f * slowSmooth;
 		airShot += dt;
 		// In a tunnel the car's own roar fills the tube.
-		const float tube = 1.0f + 0.5f * tunnelSmooth;
+		const float tube = 1.0f + 0.425f * tunnelSmooth;
 
 		// Engine: two layers crossfaded by revs. Revs and load are eased so shifts, knocks and
 		// bumps glide instead of stepping the pitch.
@@ -553,10 +618,11 @@ namespace Game::Racing
 			chain[1].Effect = "reverb";
 			chain[1].Enabled = tunnelSmooth > 0.01f;
 			// A concrete tube: big, bright and obvious (it was too subtle to notice).
-			chain[1].Values = { 0.6f + 0.25f * tunnelSmooth, 0.3f, 1.0f, 0.42f * tunnelSmooth };
+			// Toned down 15% (it was overpowering).
+			chain[1].Values = { 0.6f + 0.2125f * tunnelSmooth, 0.3f, 1.0f, 0.357f * tunnelSmooth };
 			chain[2].Effect = "delay";
 			chain[2].Enabled = tunnelSmooth > 0.01f;
-			chain[2].Values = { 115.0f, 0.38f, 0.24f * tunnelSmooth, 1.0f, 5000.0f };
+			chain[2].Values = { 115.0f, 0.323f, 0.204f * tunnelSmooth, 1.0f, 5000.0f };
 			space->Set(chain);
 		}
 	}
@@ -604,6 +670,12 @@ namespace Game::Racing
 				Shot(RaceSound::Revenge, 0.9f);
 			}
 
+			break;
+		case RaceEventKind::CrashBreaker:
+			// A deep boom: two crashes pitched down under the takedown sting.
+			Shot(crashes[pick], 1.0f, 0.62f);
+			Shot(crashes[(pick + 1) % std::size(crashes)], 0.9f, 0.8f);
+			Shot(RaceSound::Takedown, 0.8f);
 			break;
 		case RaceEventKind::Wrecked:
 			if (mine)

@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 // Procedural textures in the style of PS2-era racers: small, tiling, hand-painted looking
@@ -36,8 +37,19 @@ namespace Game::Racing
 		bool Double = false;
 	};
 
-	// Asphalt; the texture's u runs across the whole road, v along it (one repeat).
-	TextureImage MakeRoadTexture(const std::vector<RoadLine>& lines, const glm::vec3& asphalt, float wear, std::uint32_t seed);
+	// Detail images made by Tools/RacingTextures/make_racing_textures.py (asphalt, concrete,
+	// grime, grit .tga in `folder`): tiling colour multipliers (128 = x1) the generators below
+	// lay their tints, lines and layout over. Loaded once; missing files leave the procedural
+	// grain in place. Returns how many images were found.
+	int LoadTextureDetail(const std::filesystem::path& folder);
+
+	// Reads an uncompressed 24/32-bit TGA (either origin) into RGBA8; false if it is not one.
+	bool ReadTga(const std::filesystem::path& path, TextureImage& out);
+
+	// Asphalt; the texture's u runs across the whole road (`widthMetres`), v along it (one
+	// repeat of `lengthMetres`).
+	TextureImage MakeRoadTexture(const std::vector<RoadLine>& lines, const glm::vec3& asphalt, float wear, std::uint32_t seed, float widthMetres = 20.0f,
+		float lengthMetres = 24.0f);
 
 	// The road's surface map (metal-rough: g roughness, b metal); wet roads are glossy.
 	TextureImage MakeRoadSurface(float wetness, std::uint32_t seed);

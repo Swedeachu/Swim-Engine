@@ -24,6 +24,8 @@ namespace Engine
 //   Camera       C             Back / View
 //   Next song    Tab           Y
 //   Pause        Escape        Start
+// Crash breaker (while wrecked): steer the wreck A D / left stick, orbit the camera by dragging
+// with the right mouse button or the right stick, B detonates, Y (or R) respawns.
 // Menus: arrows / WASD / d-pad / left stick to move, Enter / Space / A to pick,
 // Escape / Backspace / B to go back, Q E / LB RB to change pages, Tab / Y next song.
 namespace Game::Racing
@@ -37,11 +39,12 @@ namespace Game::Racing
 		Right,
 		Confirm,
 		Back,
-		PagePrev,
-		PageNext,
-		Skip,
+		SongPrev, // LB, Page Up: the song before.
+		Skip,	  // RB, LT, Tab, Page Down, Y: the next song (forward through the history first).
 		Pause,
 		View,
+		Detonate, // B (key or pad): set off the crash breaker.
+		Respawn,  // Y (key or pad), R: back on the road from a crash.
 		Count
 	};
 
