@@ -30,6 +30,18 @@ namespace Engine
 
 		FlushPendingDestroy();
 
+		constraints.ForEach(
+			[&](ConstraintHandle handle, ConstraintRecord& record)
+			{
+				(void)handle;
+
+				if (record.Joint)
+				{
+					record.Joint->release();
+					record.Joint = nullptr;
+				}
+			});
+
 		bodies.ForEach(
 			[&](BodyHandle handle, BodyRecord& record)
 			{
@@ -426,6 +438,7 @@ namespace Engine
 
 	void PhysXWorldBackend::DestroyBody(BodyHandle body)
 	{
+		DestroyConstraintsOf(body); // A joint must not outlive either of its actors.
 		BodyRecord record{};
 
 		if (!bodies.Remove(body, record) || !record.Actor)
@@ -950,7 +963,20 @@ namespace Engine
 
 	void PhysXWorldBackend::FlushPendingDestroy()
 	{
-		if (simulating || pendingDestroy.empty())
+		if (simulating)
+		{
+			return;
+		}
+
+		// Joints first: they hold on to the actors about to go.
+		for (physx::PxJoint* joint : pendingJointRelease)
+		{
+			joint->release();
+		}
+
+		pendingJointRelease.clear();
+
+		if (pendingDestroy.empty())
 		{
 			return;
 		}

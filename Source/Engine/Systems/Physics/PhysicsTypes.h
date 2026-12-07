@@ -114,6 +114,33 @@ namespace Engine
 		std::uint64_t UserData = 0;
 	};
 
+	enum class ConstraintType : std::uint8_t
+	{
+		Fixed = 0,	// Welds the two bodies where they are.
+		Hinge,		// Turns about TwistAxis only, between TwistMin and TwistMax.
+		SwingTwist	// A ball joint: swings inside a cone round TwistAxis, twists between TwistMin and TwistMax.
+	};
+
+	// A joint between two dynamic bodies (or one body and the world, BodyB invalid), set up
+	// from where the bodies are when it is made. Anchor and axes are in world space.
+	// Whether the two jointed bodies collide differs by backend (PhysX: no, Jolt: yes), so
+	// keep them apart with collision layers: ragdolls put their parts on a layer that skips
+	// itself, which also costs the limbs no contacts among themselves.
+	struct ConstraintDesc
+	{
+		ConstraintType Type = ConstraintType::SwingTwist;
+		BodyHandle BodyA{};
+		BodyHandle BodyB{};
+		glm::vec3 Anchor{ 0.0f };
+		glm::vec3 TwistAxis{ 0.0f, 1.0f, 0.0f };
+		glm::vec3 PlaneAxis{ 1.0f, 0.0f, 0.0f }; // Perpendicular to TwistAxis (the second swing axis).
+		float SwingLimit = 0.6f;				 // Radians: swing toward PlaneAxis (the cone's half-angle that way).
+		float PlaneSwingLimit = 0.6f;			 // Radians: swing toward TwistAxis x PlaneAxis (an elliptic cone).
+		float TwistMin = -0.3f;					 // Radians.
+		float TwistMax = 0.3f;					 // Radians.
+		float Friction = 0.0f;					 // Joint friction torque (N m): a ragdoll stops flopping.
+	};
+
 	struct PhysicsWorldDesc
 	{
 		glm::vec3 Gravity{ 0.0f, -9.81f, 0.0f };

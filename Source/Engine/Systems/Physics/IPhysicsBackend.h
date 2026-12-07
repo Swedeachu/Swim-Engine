@@ -56,6 +56,14 @@ namespace Engine
 		// Mass in kg of a dynamic body (false for static and kinematic bodies).
 		virtual bool GetMass(BodyHandle body, float& mass) const = 0;
 
+		// Joints. Destroying a body also destroys the joints on it. False / invalid while
+		// the simulation is in flight.
+		virtual ConstraintHandle CreateConstraint(const ConstraintDesc& desc) = 0;
+
+		virtual void DestroyConstraint(ConstraintHandle constraint) = 0;
+
+		virtual bool IsConstraintValid(ConstraintHandle constraint) const = 0;
+
 		virtual void BeginSimulation(float dt) = 0;
 
 		virtual bool FetchResults(bool block = true) = 0;

@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -131,6 +132,11 @@ namespace Engine
 		Swim::Input::ActionMap* GetActions() { return actionMap.get(); }
 
 		Swim::Commands::CommandRegistry* GetCommandRegistry() { return commandRegistry.get(); }
+
+		// Before Start: registers the game's own commands and variables once the registry
+		// exists, before the user config and the startup commands (--exec) run, so saved
+		// game variables load and startup commands can use them.
+		void SetGameCommands(std::function<void(Swim::Commands::CommandRegistry&)> setup) { gameCommands = std::move(setup); }
 
 		RuntimeConsole* GetConsole() { return console.get(); }
 
@@ -295,6 +301,8 @@ namespace Engine
 		std::uint32_t captureSequenceDone = 0;
 		// after <frames> <command...>: console lines run at a later frame (totalFrames), in order.
 		std::vector<std::pair<std::uint64_t, std::string>> deferredCommands;
+		// `after.seconds`: lines due at a steady-clock time (seconds since the epoch of steady_clock).
+		std::vector<std::pair<double, std::string>> timedCommands;
 
 		std::unique_ptr<Swim::Platform::PlatformSystem> platformSystem;
 		std::unique_ptr<Swim::Platform::Window> engineWindow;
@@ -308,6 +316,7 @@ namespace Engine
 		std::unique_ptr<Swim::Input::InputSystem> inputSystem;
 		std::unique_ptr<Swim::Input::ActionMap> actionMap;
 		std::unique_ptr<Swim::Commands::CommandRegistry> commandRegistry;
+		std::function<void(Swim::Commands::CommandRegistry&)> gameCommands;
 		std::unique_ptr<WindowSettings> windowSettings;
 		std::unique_ptr<FramePacing> framePacing;
 		std::unique_ptr<AudioSystem> audioSystem;

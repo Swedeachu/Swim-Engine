@@ -46,10 +46,11 @@ struct ScreenGradeParams
 	float4 Misc;	// Shoulder, LUT blend, LUT size, grain.
 	float4 LutMin;
 	float4 LutMax;
-	float4 Misc2;	// Sharpen, grain seed.
-	uint4 Counts;	// Flags (1 colour, 2 LUT), shockwaves, sparks.
+	float4 Misc2;	// Sharpen, grain seed, retro pixel size, scanlines.
+	uint4 Counts;	// Flags (1 colour, 2 LUT), shockwaves, sparks, colour levels.
 	float4 Shockwaves[16];
 	float4 Flare[2]; // (centre px, core radius px, brightness), (rgb, streak).
+	float4 Misc3;	 // Downscale (1 = off), composite bleed.
 };
 
 struct SparkSegment
@@ -217,6 +218,28 @@ float3 LensFlare(float2 pixel, ScreenGradeParams g)
 	return light;
 }
 
+// The frame as a low-resolution console picture on a TV: rebuilt from a grid `scale` pixels
+// apart, each grid point a bilinear (2x2) average at its centre, blended bilinearly between
+// the four nearest points. Soft, never blocky. scale <= 1 is the frame itself.
+float3 Fetch(float2 uv, float scale)
+{
+	if (scale <= 1.0)
+	{
+		return SplitTap(uv);
+	}
+
+	const float2 grid = uv / (Constants.InvSize * scale) - 0.5;
+	const float2 cell = floor(grid);
+	const float2 f = grid - cell;
+	const float2 step = Constants.InvSize * scale;
+	const float2 c00 = (cell + 0.5) * step;
+	const float3 a = SplitTap(c00);
+	const float3 b = SplitTap(c00 + float2(step.x, 0.0));
+	const float3 c = SplitTap(c00 + float2(0.0, step.y));
+	const float3 d = SplitTap(c00 + step);
+	return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
@@ -230,6 +253,14 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const float4 frame = Source.Load(int3(id.xy, 0));
 	const float2 pixel = float2(id.xy) + 0.5;
 	float2 uv = pixel * Constants.InvSize;
+	// Retro output: every lookup snaps to the centre of its block, so the frame reads at a
+	// console's resolution (the overlays and grain below stay full resolution, like a CRT's).
+	const float block = max(g.Misc2.z, 1.0);
+
+	if (block > 1.0)
+	{
+		uv = (floor(pixel / block) + 0.5) * block * Constants.InvSize;
+	}
 	const float2 bars = Constants.Bars;
 
 	if (uv.y < bars.x || uv.y > 1.0 - bars.x || uv.x < bars.y || uv.x > 1.0 - bars.y)
@@ -256,24 +287,39 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	}
 
 	float3 color;
+	const float downscale = g.Misc3.x;
 
 	if (Constants.Taps > 1u)
 	{
 		const float jitter = Jitter(id.xy);
-		const float2 toCenter = (Constants.ZoomCenter - uv) * Constants.ZoomBlur;
+		// Speed streaks only toward the frame's edges: the middle (the road ahead and the
+		// car) keeps full detail.
+		const float aspect = Constants.InvSize.y / max(Constants.InvSize.x, 1e-6);
+		const float2 fromCenter = (uv - Constants.ZoomCenter) * float2(aspect, 1.0);
+		const float edge = smoothstep(0.3, 0.85, length(fromCenter));
+		const float2 toCenter = (Constants.ZoomCenter - uv) * Constants.ZoomBlur * edge;
 		color = 0.0;
 
 		for (uint i = 0; i < Constants.Taps; ++i)
 		{
 			const float t = (float(i) + jitter) / float(Constants.Taps);
-			color += SplitTap(uv + Constants.Motion * (t - 0.5) + toCenter * t);
+			color += Fetch(uv + Constants.Motion * (t - 0.5) + toCenter * t, downscale);
 		}
 
 		color /= float(Constants.Taps);
+
+		// The sharpen pass below is skipped while blurring; keep it in the sharp middle.
+		if (g.Misc2.x > 0.0)
+		{
+			const float2 px = Constants.InvSize;
+			const float3 around = Tap(uv + float2(px.x, 0.0)) + Tap(uv - float2(px.x, 0.0)) + Tap(uv + float2(0.0, px.y)) +
+				Tap(uv - float2(0.0, px.y));
+			color = max(color + (color - around * 0.25) * g.Misc2.x * (1.0 - edge), 0.0);
+		}
 	}
 	else
 	{
-		color = SplitTap(uv);
+		color = Fetch(uv, downscale);
 
 		if (g.Misc2.x > 0.0)
 		{
@@ -282,6 +328,18 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 				Tap(uv - float2(0.0, px.y));
 			color = max(color + (color - around * 0.25) * g.Misc2.x, 0.0);
 		}
+	}
+
+	// Composite video: the colour smears sideways (luma keeps most of its detail) and the
+	// whole picture softens a touch.
+	if (g.Misc3.y > 0.0)
+	{
+		const float2 across = float2(Constants.InvSize.x * max(downscale, 1.0) * 1.6, 0.0);
+		const float3 side = (Fetch(uv - across, downscale) + Fetch(uv + across, downscale)) * 0.5;
+		const float3 wide = (side * 2.0 + color) / 3.0;
+		const float luma = Luma(color);
+		color = max(luma + lerp(color - luma, wide - Luma(wide), g.Misc3.y), 0.0);
+		color = lerp(color, wide, g.Misc3.y * 0.2);
 	}
 
 	color *= Constants.Gain;
@@ -334,7 +392,26 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		color = saturate(color + grain * (0.25 + sqrt(Luma(color))));
 	}
 
+	// CRT scanlines: a dark gap between the block rows.
+	if (g.Misc2.w > 0.0)
+	{
+		const float row = frac(pixel.y / max(block, 2.0));
+		color *= 1.0 - g.Misc2.w * 0.55 * smoothstep(0.55, 1.0, abs(row * 2.0 - 1.0));
+	}
+
 	color = 1.0 - (1.0 - color) * (1.0 - saturate(Constants.FlashColor) * Constants.Flash);
 	color = lerp(color, Constants.FadeColor, Constants.Fade);
-	Output[id.xy] = float4(LinearToSrgb(color), frame.a);
+	float3 encoded = LinearToSrgb(color);
+
+	// Reduced colour depth with an ordered (Bayer 4x4) dither, per block.
+	if (g.Counts.w > 1u)
+	{
+		const uint2 cell = uint2(floor(pixel / block)) & 3u;
+		const uint bayer[16] = { 0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u };
+		const float threshold = (float(bayer[cell.y * 4u + cell.x]) + 0.5) / 16.0;
+		const float levels = float(g.Counts.w - 1u);
+		encoded = floor(encoded * levels + threshold) / levels;
+	}
+
+	Output[id.xy] = float4(saturate(encoded), frame.a);
 }

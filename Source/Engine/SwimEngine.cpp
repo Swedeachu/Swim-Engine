@@ -667,6 +667,11 @@ namespace Engine
 			commandRegistry->OverrideForSession("window_mode", modes[static_cast<std::uint32_t>(config.Window.Mode) % 3]);
 		}
 
+		if (gameCommands)
+		{
+			gameCommands(*commandRegistry);
+		}
+
 		if (const auto path = GetUserConfigPath(); !path.empty() && commandRegistry->ExecuteFile(path))
 		{
 			std::cout << "[Config] Loaded " << path.string() << '\n';
@@ -1144,6 +1149,30 @@ namespace Engine
 
 	void SwimEngine::RunDeferredCommands()
 	{
+		// Timed lines (`after.seconds`): wall clock, so slow motion and load times do not stretch them.
+		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+
+		for (std::size_t i = 0; i < timedCommands.size();)
+		{
+			if (timedCommands[i].first > now)
+			{
+				++i;
+				continue;
+			}
+
+			const std::string line = timedCommands[i].second;
+			timedCommands.erase(timedCommands.begin() + static_cast<std::ptrdiff_t>(i));
+
+			try
+			{
+				commandRegistry->ParseAndDispatch(line);
+			}
+			catch (const std::exception& error)
+			{
+				std::cerr << "[Console] after.seconds: " << error.what() << '\n';
+			}
+		}
+
 		// Deferred console lines (the `after` command) whose frame has come, in order.
 		for (std::size_t i = 0; i < deferredCommands.size();)
 		{

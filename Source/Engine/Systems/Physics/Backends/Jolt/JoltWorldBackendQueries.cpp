@@ -420,6 +420,14 @@ namespace Engine
 
 	void JoltWorldBackend::FlushPendingDestroy()
 	{
+		// Joints first: they hold on to the bodies about to go.
+		for (const JPH::Ref<JPH::Constraint>& constraint : pendingConstraintRemove)
+		{
+			physicsSystem.RemoveConstraint(constraint);
+		}
+
+		pendingConstraintRemove.clear();
+
 		for (const JPH::BodyID bodyId : pendingDestroy)
 		{
 			ReleaseBody(bodyId);

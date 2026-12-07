@@ -115,6 +115,24 @@ namespace Engine
 		return backend && backend->GetMass(body, mass);
 	}
 
+	ConstraintHandle PhysicsWorld::CreateConstraint(const ConstraintDesc& desc)
+	{
+		return backend ? backend->CreateConstraint(desc) : ConstraintHandle{};
+	}
+
+	void PhysicsWorld::DestroyConstraint(ConstraintHandle constraint)
+	{
+		if (backend)
+		{
+			backend->DestroyConstraint(constraint);
+		}
+	}
+
+	bool PhysicsWorld::IsConstraintValid(ConstraintHandle constraint) const
+	{
+		return backend && backend->IsConstraintValid(constraint);
+	}
+
 	bool PhysicsWorld::Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& hit, CollisionLayer filter) const
 	{
 		return backend && backend->Raycast(origin, direction, maxDistance, hit, filter);

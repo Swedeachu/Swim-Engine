@@ -17,6 +17,7 @@
 
 #include "Engine/Systems/Physics/IPhysicsBackend.h"
 #include "Engine/Systems/Physics/PhysicsWorld.h"
+#include "Engine/Systems/Physics/Ragdoll.h"
 #include "Tests/Framework/Test.h"
 
 #include <algorithm>
@@ -832,4 +833,134 @@ namespace Engine::Tests
 		return heights;
 	}
 
+
+	// Joints: a box hung from the world on a ball joint swings but stays on its tether; a
+	// box welded to another moves with it; destroying a jointed body takes its joint along.
+	inline void RunPhysicsConstraintContract(IPhysicsBackend& backend)
+	{
+		PhysicsContractWorld fixture(backend);
+		PhysicsWorld& world = fixture.Get();
+
+		ShapeDesc boxShape{};
+		boxShape.Type = ShapeType::Box;
+		boxShape.Box.HalfExtents = glm::vec3(0.2f);
+		const ShapeHandle shape = world.CreateShape(boxShape, fixture.Material());
+		SWIM_REQUIRE(static_cast<bool>(shape));
+
+		const auto makeBox = [&](const glm::vec3& at)
+		{
+			BodyDesc desc{};
+			desc.Shape = shape;
+			desc.Pose.Position = at;
+			desc.Collision.Layer = 8u;
+			desc.Collision.Mask = 1u; // The floor only.
+			desc.Mass = 1.0f;
+			return world.CreateBody(desc);
+		};
+
+		// A pendulum: anchored 1.5 m above its box, pushed sideways.
+		const glm::vec3 pivot(3.0f, 6.0f, 3.0f);
+		const BodyHandle bob = makeBox(pivot - glm::vec3(0.0f, 1.5f, 0.0f));
+		SWIM_REQUIRE(static_cast<bool>(bob));
+		ConstraintDesc ball{};
+		ball.Type = ConstraintType::SwingTwist;
+		ball.BodyA = bob;
+		ball.Anchor = pivot;
+		ball.TwistAxis = glm::vec3(0.0f, -1.0f, 0.0f);
+		ball.PlaneAxis = glm::vec3(1.0f, 0.0f, 0.0f);
+		ball.SwingLimit = 1.2f;
+		ball.PlaneSwingLimit = 1.2f;
+		const ConstraintHandle tether = world.CreateConstraint(ball);
+		SWIM_REQUIRE(static_cast<bool>(tether));
+		SWIM_CHECK(world.IsConstraintValid(tether));
+		SWIM_REQUIRE(world.SetLinearVelocity(bob, glm::vec3(3.0f, 0.0f, 0.0f)));
+
+		// A welded pair, thrown.
+		const BodyHandle first = makeBox(glm::vec3(-3.0f, 3.0f, 3.0f));
+		const BodyHandle second = makeBox(glm::vec3(-3.0f, 3.0f, 3.6f));
+		ConstraintDesc weld{};
+		weld.Type = ConstraintType::Fixed;
+		weld.BodyA = first;
+		weld.BodyB = second;
+		weld.Anchor = glm::vec3(-3.0f, 3.0f, 3.3f);
+		const ConstraintHandle welded = world.CreateConstraint(weld);
+		SWIM_REQUIRE(static_cast<bool>(welded));
+		SWIM_REQUIRE(world.SetLinearVelocity(first, glm::vec3(0.0f, 2.0f, 2.0f)));
+
+		float maxSwing = 0.0f;
+
+		for (int i = 0; i < 90; ++i)
+		{
+			StepPhysics(world, 1.0f / 60.0f);
+			PhysicsPose pose{};
+			SWIM_REQUIRE(world.GetBodyPose(bob, pose));
+			const float tetherLength = glm::length(pose.Position - pivot);
+			SWIM_CHECK(tetherLength > 1.3f && tetherLength < 1.7f);
+			maxSwing = std::max(maxSwing, std::abs(pose.Position.x - pivot.x));
+
+			PhysicsPose a{};
+			PhysicsPose b{};
+			SWIM_REQUIRE(world.GetBodyPose(first, a));
+			SWIM_REQUIRE(world.GetBodyPose(second, b));
+			SWIM_CHECK(NearlyEqual(glm::length(a.Position - b.Position), 0.6f, 0.08f));
+		}
+
+		SWIM_CHECK(maxSwing > 0.3f); // It swung (the joint is not a weld).
+
+		world.DestroyBody(first);
+		SWIM_CHECK(!world.IsConstraintValid(welded));
+		world.DestroyConstraint(tether);
+		SWIM_CHECK(!world.IsConstraintValid(tether));
+		StepPhysics(world, 1.0f / 60.0f);
+	}
+
+	// A ragdoll dropped on the floor holds together, lands on it and settles.
+	inline void RunPhysicsRagdollContract(IPhysicsBackend& backend)
+	{
+		PhysicsContractWorld fixture(backend);
+		PhysicsWorld& world = fixture.Get();
+
+		RagdollDesc desc{};
+		desc.Pose.Position = glm::vec3(2.0f, 2.0f, -2.0f);
+		desc.Pose.Rotation = glm::angleAxis(0.7f, glm::vec3(0.0f, 0.0f, 1.0f)); // Falls tipped over.
+		desc.Material = fixture.Material();
+		desc.Collision = { 1u << 20, 1u };	// The floor only.
+		desc.Velocity = glm::vec3(1.5f, 0.0f, 0.0f);
+		Ragdoll ragdoll;
+		SWIM_REQUIRE(ragdoll.Create(world, desc));
+		SWIM_CHECK(ragdoll.IsValid());
+
+		for (int i = 0; i < 360; ++i)
+		{
+			StepPhysics(world, 1.0f / 60.0f);
+		}
+
+		PhysicsPose pelvis{};
+		PhysicsPose torso{};
+		PhysicsPose head{};
+		PhysicsPose shin{};
+		SWIM_REQUIRE(ragdoll.GetPartPose(world, RagdollPart::Pelvis, pelvis));
+		SWIM_REQUIRE(ragdoll.GetPartPose(world, RagdollPart::Torso, torso));
+		SWIM_REQUIRE(ragdoll.GetPartPose(world, RagdollPart::Head, head));
+		SWIM_REQUIRE(ragdoll.GetPartPose(world, RagdollPart::LowerLegLeft, shin));
+
+		// On the floor, not through it, and still in one piece.
+		for (std::size_t p = 0; p < Ragdoll::PartCount; ++p)
+		{
+			PhysicsPose pose{};
+			SWIM_REQUIRE(ragdoll.GetPartPose(world, static_cast<RagdollPart>(p), pose));
+			SWIM_CHECK(pose.Position.y > -0.05f);
+			SWIM_CHECK(pose.Position.y < 0.8f);
+		}
+
+		SWIM_CHECK(glm::length(torso.Position - pelvis.Position) < 0.5f);
+		SWIM_CHECK(glm::length(head.Position - torso.Position) < 0.6f);
+		SWIM_CHECK(glm::length(shin.Position - pelvis.Position) < 1.1f);
+		SWIM_CHECK(ragdoll.Speed(world) < 0.5f); // Settled.
+
+		ragdoll.Destroy(world);
+		SWIM_CHECK(!ragdoll.IsValid());
+		SWIM_CHECK(!world.IsBodyValid(ragdoll.GetPartBody(RagdollPart::Pelvis)));
+		StepPhysics(world, 1.0f / 60.0f);
+	}
 } // namespace Engine::Tests

@@ -65,6 +65,15 @@ namespace Engine
 
 		bool IsOpen() const { return open; }
 
+		// Opens it as Escape would (a gamepad's Start button).
+		void Open(Scene& scene)
+		{
+			if (!open && document)
+			{
+				SetOpen(scene, true);
+			}
+		}
+
 		entt::entity GetCanvas() const { return canvas; }
 
 	  private:

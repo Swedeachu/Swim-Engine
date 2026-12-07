@@ -85,6 +85,20 @@ SWIM_TEST("Physics.PhysXBackend", "FloaterContract")
 	Engine::Tests::RunPhysicsFloaterContract(*backend);
 }
 
+SWIM_TEST("Physics.PhysXBackend", "ConstraintContract")
+{
+	Engine::IPhysicsBackend* backend = SharedPhysXBackend();
+	SWIM_REQUIRE(backend != nullptr);
+	Engine::Tests::RunPhysicsConstraintContract(*backend);
+}
+
+SWIM_TEST("Physics.PhysXBackend", "RagdollContract")
+{
+	Engine::IPhysicsBackend* backend = SharedPhysXBackend();
+	SWIM_REQUIRE(backend != nullptr);
+	Engine::Tests::RunPhysicsRagdollContract(*backend);
+}
+
 SWIM_TEST("Physics.PhysXBackend", "BuoyancyContract")
 {
 	Engine::IPhysicsBackend* backend = SharedPhysXBackend();

@@ -1,0 +1,242 @@
+#pragma once
+
+#include "Game/Racing/RaceAi.h"
+#include "Game/Racing/RaceCar.h"
+#include "Game/Racing/RaceTypes.h"
+#include "Game/Racing/Track.h"
+#include "Game/Racing/Traffic.h"
+
+#include <glm/glm.hpp>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Engine
+{
+	class Scene;
+} // namespace Engine
+
+// The rules of a race: the grid, laps and places, the three modes, collisions between cars
+// and with traffic (takedowns, revenge, traffic checks, shunts, wall crashes), boost earned
+// by driving dangerously, respawns and the rubber band. Everything it notices it reports as
+// events, which the HUD, the cameras and the sound turn into a show.
+namespace Game::Racing
+{
+
+	enum class RacePhase : std::uint8_t
+	{
+		Intro,	   // Camera fly-by over the grid.
+		Countdown, // 3, 2, 1.
+		Racing,
+		Finished, // The player is done (finished, eliminated, totalled, or the target reached).
+	};
+
+	enum class RaceEventKind : std::uint8_t
+	{
+		Countdown, // Value: 3, 2, 1.
+		Go,
+		Takedown,	  // Car took Other down. Value: 0 slam, 1 traffic takedown, 2 wall/psych-out.
+		Revenge,	  // Car took down the rival who last took it down.
+		Wrecked,	  // Car wrecked (Cause).
+		TrafficCheck, // Car punted traffic.
+		NearMiss,
+		Oncoming, // Value: seconds of oncoming driving so far.
+		Drift,	  // Value: seconds of the drift (at its end).
+		Air,	  // Value: seconds in the air.
+		Shunt,	  // Car bumped Other.
+		Impact,	  // Sparks and a bang: Position, Value = strength 0..1.
+		Scrape,	  // Car grinding a wall at Position.
+		Lap,	  // Car started lap Value (1-based).
+		FinalLap,
+		Eliminated,
+		Finished, // Value: place.
+		Respawn,
+		BoostFull,
+		Totalled, // Road Rage: the player's car is beyond repair.
+		TargetReached,
+	};
+
+	struct RaceEvent
+	{
+		RaceEventKind Kind = RaceEventKind::Go;
+		int Car = -1;
+		int Other = -1;
+		float Value = 0.0f;
+		WreckCause Cause = WreckCause::None;
+		glm::vec3 Position{ 0.0f };
+		float Time = 0.0f;
+	};
+
+	class RaceDirector
+	{
+
+	  public:
+
+		void Start(Engine::Scene& scene, const Session& session, const Track& track);
+
+		void Stop(Engine::Scene& scene);
+
+		// One fixed step: drivers think, cars drive, then the last physics step's contacts are judged.
+		void FixedStep(Engine::Scene& scene, float dt, const DriveInput& playerInput);
+
+		void Present(Engine::Scene& scene, float alpha, float dt);
+
+		// Events since the last call (oldest first).
+		std::vector<RaceEvent> TakeEvents();
+
+		// Hand the countdown on (the intro is over).
+		void BeginCountdown();
+
+		// The player's car drives itself (autopilot runs, or a cinematic camera is up).
+		void SetPlayerAutopilot(bool value) { playerAutopilot = value; }
+
+		bool IsPlayerAutopilot() const { return playerAutopilot || session.Autopilot; }
+
+		// --- State -----------------------------------------------------------------------------
+		RacePhase Phase() const { return phase; }
+
+		float RaceTime() const { return raceTime; }
+
+		float CountdownLeft() const { return countdown; }
+
+		float Time() const { return time; }
+
+		std::vector<RaceCar>& Cars() { return cars; }
+
+		const std::vector<RaceCar>& Cars() const { return cars; }
+
+		RaceCar& Player() { return cars[static_cast<std::size_t>(player)]; }
+
+		const RaceCar& Player() const { return cars[static_cast<std::size_t>(player)]; }
+
+		int PlayerIndex() const { return player; }
+
+		const std::vector<int>& Order() const { return order; } // Car indices by place.
+
+		int Laps() const { return laps; }
+
+		// The lap the car is on (1-based), clamped to the race length.
+		int LapOf(const RaceCar& car) const;
+
+		const Session& GetSession() const { return session; }
+
+		const Track& GetTrack() const { return *track; }
+
+		Traffic& GetTraffic() { return traffic; }
+
+		const Traffic& GetTraffic() const { return traffic; }
+
+		const CpuDriver& Driver(int car) const { return drivers[static_cast<std::size_t>(car)]; }
+
+		// The car that last took the player down (Revenge target), or -1.
+		int PlayerRival() const { return rivalOf.empty() ? -1 : rivalOf[static_cast<std::size_t>(player)]; }
+
+		float OncomingTime() const { return oncomingTime; }
+
+		float DriftTime() const { return driftTime; }
+
+		// Finished results (placed order, takedowns, times), for the podium.
+		bool ResultsReady() const { return phase == RacePhase::Finished; }
+
+		std::string Headline() const { return headline; }
+
+	  private:
+
+		void SpawnGrid(Engine::Scene& scene);
+
+		void UpdateProgress(RaceCar& car, float dt);
+
+		void UpdatePlaces();
+
+		void UpdatePace();
+
+		void JudgeContacts(Engine::Scene& scene);
+
+		void JudgeDanger(Engine::Scene& scene, RaceCar& car, float dt);
+
+		// Near-miss assist: eases a car sideways when traffic or a wreck would only clip it.
+		void AvoidAssist(Engine::Scene& scene, RaceCar& car, float dt);
+
+		void CarHitCar(Engine::Scene& scene, int a, int b, const glm::vec3& position);
+
+		// Every step: a racer leaning on traffic is freed (small cars blasted away, buses and
+		// trucks slid off sideways) instead of being held or shoved backwards by it.
+		void Unpin(Engine::Scene& scene);
+
+		// Rivals left far behind, out of sight, are brought back up behind the player.
+		void CatchUp(Engine::Scene& scene);
+		// Whether the race camera can see `position` (closer than `range` metres, on screen with a margin).
+		bool OnScreen(Engine::Scene& scene, const glm::vec3& position, float range) const;
+		// Puts a rival on the main road at race progress `target`, rolling at `speed`. `step` is where
+		// the lane hunt looks next when the spot is blocked (negative: further back, never forward).
+		void PlaceRival(Engine::Scene& scene, RaceCar& car, float target, float speed, float step, std::vector<glm::vec3>& avoid);
+		// Progress of the first stretch from `from` metres behind the player (going back) the camera can't see.
+		float HiddenBehind(Engine::Scene& scene, float from) const;
+		// 1 for most of a race, easing to 0 over the last part of the final lap: no help at the death.
+		float LateTaper() const;
+		// A rival back from a crash where the player would see it pop up: placed out of view instead.
+		bool HideRespawn(Engine::Scene& scene, RaceCar& car, std::vector<glm::vec3>& avoid);
+
+		// While the takedown camera drives the player: no crashes, speed held, kept on the road.
+		void GodMode(Engine::Scene& scene, RaceCar& car, float dt);
+
+		void CarHitTraffic(Engine::Scene& scene, int car, int trafficIndex, const glm::vec3& position);
+
+		void Takedown(Engine::Scene& scene, int attacker, int victim, int kind, const glm::vec3& push);
+
+		void OnWrecked(Engine::Scene& scene, int car);
+
+		void Respawns(Engine::Scene& scene);
+
+		void CheckModeRules(Engine::Scene& scene);
+
+		void FinishPlayer(const std::string& line);
+
+		void Emit(RaceEventKind kind, int car, int other = -1, float value = 0.0f, const glm::vec3& position = glm::vec3(0.0f));
+
+		int CarOf(Engine::BodyHandle body) const;
+
+		float Random();
+
+		Session session;
+		const Track* track = nullptr;
+		float length = 1.0f;
+		std::vector<RaceCar> cars;
+		std::vector<CpuDriver> drivers;
+		std::vector<std::uint64_t> carKeys;
+		std::vector<int> rivalOf;		  // Per car: who last took it down.
+		std::vector<float> lastMain;	  // Per car: main distance last step.
+		std::vector<float> contactUntil;  // Per car: touched a car or traffic this step (no wall check).
+		std::vector<float> pairCooldown;  // cars x cars.
+		std::vector<bool> wasWrecked;
+		std::vector<int> eliminatedOrder; // First out first.
+		std::vector<int> order;
+		Traffic traffic;
+		std::vector<RoadObstacle> obstacles;
+		std::vector<RaceEvent> events;
+		RacePhase phase = RacePhase::Intro;
+		float time = 0.0f;
+		float raceTime = 0.0f;
+		float countdown = 0.0f;
+		int lastCount = 4;
+		int player = 0;
+		int laps = 3;
+		int leaderLap = 0;
+		bool playerAutopilot = false;
+		float godSpeed = 0.0f;   // Speed the player is held at while the camera drives.
+		float godLinger = 0.0f;  // Seconds of no-crash left after the camera hands back.
+		std::vector<float> catchUpAt; // Per car: no catch-up warp before this time.
+		float flockAt = 0.0f;		  // Road Rage: no new flock before this time.
+		std::vector<float> unpinCooldown; // Per traffic car: no re-knock before this time.
+		std::vector<float> trafficImpactAt; // Per racer: last traffic impact event (no stinging repeats).
+		float oncomingTime = 0.0f;
+		float oncomingReported = 0.0f;
+		float driftTime = 0.0f;
+		bool boostWasFull = false;
+		std::vector<int> nearMissCooldown; // Per traffic car: steps until it can count again.
+		std::uint32_t rng = 1;
+		std::string headline;
+	};
+
+} // namespace Game::Racing

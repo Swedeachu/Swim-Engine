@@ -50,13 +50,14 @@ namespace Engine
 		float Misc[4];	 // Shoulder, LUT blend, LUT size, grain.
 		float LutMin[4]; // Domain.
 		float LutMax[4];
-		float Misc2[4];			 // Sharpen, grain seed, 0, 0.
+		float Misc2[4];			 // Sharpen, grain seed, retro pixel size, scanlines.
 		std::uint32_t Counts[4]; // Flags, shockwaves, sparks, 0.
 		float Shockwaves[16][4]; // Per wave: (centre px x, y, radius px, thickness px), (strength, 0, 0, 0).
 		float Flare[2][4];		 // (centre px x, y, core radius px, brightness), (linear rgb, streak); off at 0 brightness.
+		float Misc3[4];			 // Downscale (1 = off), composite bleed, 0, 0.
 	};
 
-	static_assert(sizeof(GpuScreenGrade) == 528);
+	static_assert(sizeof(GpuScreenGrade) == 544);
 
 	constexpr std::uint32_t ScreenGradeColorFlag = 1u; // The colour operations run.
 	constexpr std::uint32_t ScreenGradeLutFlag = 2u;

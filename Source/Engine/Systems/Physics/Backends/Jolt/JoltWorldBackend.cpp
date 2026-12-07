@@ -63,6 +63,17 @@ namespace Engine
 
 		FlushPendingDestroy();
 
+		constraints.ForEach(
+			[&](ConstraintHandle handle, ConstraintRecord& record)
+			{
+				(void)handle;
+
+				if (record.NativeConstraint)
+				{
+					physicsSystem.RemoveConstraint(record.NativeConstraint);
+				}
+			});
+
 		JPH::BodyInterface& bodyInterface = physicsSystem.GetBodyInterface();
 		bodies.ForEach(
 			[&](BodyHandle handle, BodyRecord& record)
@@ -302,6 +313,7 @@ namespace Engine
 
 	void JoltWorldBackend::DestroyBody(BodyHandle body)
 	{
+		DestroyConstraintsOf(body); // Jolt must not keep a joint to a removed body.
 		BodyRecord record{};
 
 		if (!bodies.Remove(body, record) || record.NativeBody.IsInvalid())

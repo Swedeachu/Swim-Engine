@@ -32,7 +32,8 @@ namespace Engine
 		return all(Lift, 0.0f) && LiftMaster == 0.0f && all(Gamma, 1.0f) && GammaMaster == 1.0f && all(Gain, 1.0f) && GainMaster == 1.0f &&
 			Temperature == 0.0f && Tint == 0.0f && Saturation == 1.0f && Vibrance == 0.0f && Contrast == 1.0f && all(ShadowTint, 0.0f) &&
 			all(MidTint, 0.0f) && all(HighlightTint, 0.0f) && Shoulder == 0.0f && (LutBlend == 0.0f || !Lut) && Grain == 0.0f &&
-			Sharpen == 0.0f;
+			Sharpen == 0.0f && RetroPixel <= 1.0f && Scanlines == 0.0f && ColorLevels == 0 && Downscale <= 1.0f &&
+			Composite == 0.0f;
 	}
 
 	void RenderSettings::Sanitize()
@@ -125,6 +126,11 @@ namespace Engine
 		clampFinite(g.LutBlend, 0.0f, 1.0f, 0.0f);
 		clampFinite(g.Grain, 0.0f, 1.0f, 0.0f);
 		clampFinite(g.Sharpen, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.RetroPixel, 1.0f, 8.0f, 1.0f);
+		clampFinite(g.Scanlines, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.Downscale, 1.0f, 8.0f, 1.0f);
+		clampFinite(g.Composite, 0.0f, 1.0f, 0.0f);
+		g.ColorLevels = g.ColorLevels == 1u ? 0u : std::min(g.ColorLevels, 256u);
 
 		MsaaSamples = MsaaSamples >= 16 ? 16u : MsaaSamples >= 8 ? 8u : MsaaSamples >= 4 ? 4u : MsaaSamples >= 2 ? 2u : 1u;
 		clampFinite(Sky.GroundFalloff, 1.0f, 256.0f, 2.0f);

@@ -231,6 +231,19 @@ namespace Engine
 			float Grain = 0.0f;			 // Film grain 0..1 (subtle at 0.1 .. 0.3).
 			std::uint32_t GrainSeed = 0; // The grain pattern (change per frame for moving grain).
 			float Sharpen = 0.0f;		 // Unsharp mask 0..1.
+			// Retro console output (PS2-era): the frame is shown in blocks of this many pixels
+			// (1 = off; ~2.2 at 1080p is a PS2's 512x448), CRT scanlines 0..1 darkening between
+			// the block rows, and a reduced colour depth (levels per channel, 0 = off) with an
+			// ordered 4x4 dither for the banding of the era.
+			float RetroPixel = 1.0f;
+			float Scanlines = 0.0f;
+			std::uint32_t ColorLevels = 0;
+			// A soft low-resolution picture, never blocky: the frame is rebuilt from a grid this
+			// many pixels apart (box filtered, then bilinear upscaled), like a console image on a
+			// TV. 1 = off; ~2.8 keeps an eighth of the pixels. Composite 0..1 smears colour
+			// sideways and softens a little, like composite video.
+			float Downscale = 1.0f;
+			float Composite = 0.0f;
 
 			bool IsNeutral() const;
 		};

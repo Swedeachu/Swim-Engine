@@ -188,7 +188,7 @@ namespace Engine
 				const UI::UiPoint size{ component.Size.X > 0.0f ? component.Size.X : viewportWidth - component.Offset.X,
 					component.Size.Y > 0.0f ? component.Size.Y : viewportHeight - component.Offset.Y };
 				state.LayoutSize = { std::max(size.X, 1.0f), std::max(size.Y, 1.0f) };
-				state.DpiScale = view.DpiScale;
+				state.DpiScale = component.ReferenceHeight > 0.0f ? std::max(state.LayoutSize.Y / component.ReferenceHeight, 0.25f) : view.DpiScale;
 				state.Offset = component.Offset;
 				router.SetScreenPlacement(state.Handle, component.Offset, component.Size.X > 0.0f ? state.LayoutSize : UI::UiPoint{});
 			}

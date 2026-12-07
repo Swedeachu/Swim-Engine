@@ -40,13 +40,28 @@ namespace Game
 		}
 	}
 
-	void BuildPauseMenu(Engine::PauseMenu& menu, Engine::Scene& scene, std::string title, std::vector<std::string> controls)
+	void SetDemoVolume(Engine::Scene& scene, float volume)
+	{
+		if (auto* variable = FindVolume(scene))
+		{
+			variable->SetFloat(volume);
+		}
+
+		if (auto* audio = scene.GetAudio())
+		{
+			audio->SetBusVolume(Engine::AudioBus::Master, volume);
+		}
+	}
+
+	void BuildPauseMenu(Engine::PauseMenu& menu, Engine::Scene& scene, std::string title, std::vector<std::string> controls, std::string menuScene,
+		std::string menuTitle)
 	{
 		ApplyVolume(scene);
 		Engine::PauseMenu::Desc desc;
 		desc.Title = std::move(title);
 		desc.Lines = std::move(controls);
-		desc.MenuScene = "MainMenu";
+		desc.MenuScene = std::move(menuScene);
+		desc.MenuTitle = std::move(menuTitle);
 		desc.Volume = FindVolume(scene);
 		menu.Build(scene, std::move(desc));
 	}

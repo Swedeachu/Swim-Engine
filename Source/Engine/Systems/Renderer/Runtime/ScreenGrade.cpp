@@ -260,6 +260,11 @@ namespace Engine
 
 		p.Misc2[0] = g.Sharpen;
 		p.Misc2[1] = float(g.GrainSeed % 65536u);
+		p.Misc2[2] = std::max(g.RetroPixel, 1.0f);
+		p.Misc2[3] = g.Scanlines;
+		p.Counts[3] = g.ColorLevels;
+		p.Misc3[0] = std::max(g.Downscale, 1.0f);
+		p.Misc3[1] = g.Composite;
 		p.Counts[0] = (g.IsNeutral() ? 0u : ScreenGradeColorFlag) | (lut ? ScreenGradeLutFlag : 0u);
 		return p;
 	}

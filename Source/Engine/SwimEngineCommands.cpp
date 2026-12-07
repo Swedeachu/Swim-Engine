@@ -29,6 +29,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <optional>
 #include <cmath>
@@ -228,6 +229,26 @@ namespace Engine
 				}
 
 				deferredCommands.push_back({ totalFrames + static_cast<std::uint64_t>(std::max(0, std::stoi(arguments[0]))), line });
+			});
+		// after.seconds <seconds> <command...>: runs the line once that many wall-clock seconds
+		// have passed ("after.seconds 20 capture shots/race.ppm" grabs a frame 20 s in).
+		commands.Register("after.seconds",
+			[this](const std::vector<std::string>& arguments)
+			{
+				if (arguments.size() < 2)
+				{
+					throw std::invalid_argument("usage: after.seconds <seconds> <command...>");
+				}
+
+				std::string line;
+
+				for (std::size_t i = 1; i < arguments.size(); ++i)
+				{
+					line += (i > 1 ? " " : "") + arguments[i];
+				}
+
+				const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+				timedCommands.push_back({ now + std::max(0.0, std::stod(arguments[0])), line });
 			});
 		// camera.cut: drop temporal history on the next frame (as a teleport would).
 		commands.Register("camera.cut",

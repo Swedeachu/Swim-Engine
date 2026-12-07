@@ -1783,6 +1783,30 @@ if(SWIM_BUILD_SANDBOX)
 		)
 	endif()
 	swim_configure_engine_executable(SwimEngine)
+
+	# Takedown Rush's content inspector: an MCP server over stdio (tracks, cars, meshes).
+	# Built on request: cmake --build --preset <preset> --target TakedownRushTools
+	add_executable(TakedownRushTools EXCLUDE_FROM_ALL
+		Source/Tools/RacingTools/RacingToolsMain.cpp
+		Source/Game/Racing/CarModel.cpp
+		Source/Game/Racing/FlatMesh.cpp
+		Source/Game/Racing/RaceTypes.cpp
+		Source/Game/Racing/RacingTextures.cpp
+		Source/Game/Racing/Track.cpp
+		Source/Game/Racing/TrackMap.cpp
+		Source/Game/Racing/TrackThemes.cpp
+		Source/Game/Racing/TrackScenery.cpp
+		Source/Game/Racing/SceneryProps.cpp
+		Source/Game/Racing/RacingContent.cpp
+	)
+	target_link_libraries(TakedownRushTools PRIVATE Swim::Engine)
+	target_compile_definitions(TakedownRushTools PRIVATE
+		_CRT_SECURE_NO_WARNINGS
+		$<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
+		$<$<PLATFORM_ID:Windows>:NOMINMAX>
+	)
+	swim_apply_engine_compile_options(TakedownRushTools)
+	swim_set_solution_folder(TakedownRushTools "Tools")
 endif()
 
 # The full configure has the widest dependency surface (EnTT, GLM, the physics

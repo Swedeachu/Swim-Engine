@@ -49,6 +49,7 @@ int main(int argc, char** argv)
 
 		Engine::SwimEngine engine(std::move(parsedConfig.Config));
 		Game::Register(*engine.GetSceneSystem());
+		engine.SetGameCommands([](Swim::Commands::CommandRegistry& commands) { Game::RegisterCommands(commands); });
 
 		if (engine.Start() == 0)
 		{

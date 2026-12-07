@@ -9,6 +9,7 @@
 #include <Jolt/Physics/Body/BodyID.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <Jolt/Physics/Constraints/Constraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
 #include <cstdint>
@@ -71,6 +72,12 @@ namespace Engine
 
 		bool GetMass(BodyHandle body, float& mass) const override;
 
+		ConstraintHandle CreateConstraint(const ConstraintDesc& desc) override;
+
+		void DestroyConstraint(ConstraintHandle constraint) override;
+
+		bool IsConstraintValid(ConstraintHandle constraint) const override;
+
 		void BeginSimulation(float dt) override;
 
 		bool FetchResults(bool block = true) override;
@@ -114,6 +121,13 @@ namespace Engine
 			std::uint64_t UserData = 0;
 			PhysicsPose PendingKinematicTarget{};
 			bool HasPendingKinematicTarget = false;
+		};
+
+		struct ConstraintRecord
+		{
+			JPH::Ref<JPH::Constraint> NativeConstraint;
+			BodyHandle BodyA{};
+			BodyHandle BodyB{};
 		};
 
 		struct ContactKey
@@ -164,6 +178,8 @@ namespace Engine
 		GenerationalHandleTable<PhysicsMaterialHandle, PhysicsMaterialDesc> materials;
 		GenerationalHandleTable<ShapeHandle, ShapeRecord> shapes;
 		GenerationalHandleTable<BodyHandle, BodyRecord> bodies;
+		GenerationalHandleTable<ConstraintHandle, ConstraintRecord> constraints;
+		std::vector<JPH::Ref<JPH::Constraint>> pendingConstraintRemove; // Removed once the step in flight ends.
 		std::vector<JPH::BodyID> pendingDestroy;
 		std::vector<CollisionEvent> collisionEvents;
 		std::vector<TriggerEvent> triggerEvents;
@@ -221,6 +237,9 @@ namespace Engine
 		void ApplyPendingKinematicTargets(float dt);
 
 		void FlushPendingDestroy();
+
+		// Drops every joint on a body (before the body goes).
+		void DestroyConstraintsOf(BodyHandle body);
 
 		void ReleaseBody(JPH::BodyID bodyId);
 

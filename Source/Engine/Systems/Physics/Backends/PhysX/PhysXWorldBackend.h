@@ -73,6 +73,12 @@ namespace Engine
 
 		bool GetMass(BodyHandle body, float& mass) const override;
 
+		ConstraintHandle CreateConstraint(const ConstraintDesc& desc) override;
+
+		void DestroyConstraint(ConstraintHandle constraint) override;
+
+		bool IsConstraintValid(ConstraintHandle constraint) const override;
+
 		void BeginSimulation(float dt) override;
 
 		bool FetchResults(bool block = true) override;
@@ -122,6 +128,13 @@ namespace Engine
 			std::uint64_t UserData = 0;
 		};
 
+		struct ConstraintRecord
+		{
+			physx::PxJoint* Joint = nullptr;
+			BodyHandle BodyA{};
+			BodyHandle BodyB{};
+		};
+
 		physx::PxPhysics& physics;
 		physx::PxCpuDispatcher& dispatcher;
 		PhysicsWorldDesc worldDesc{};
@@ -131,6 +144,8 @@ namespace Engine
 		GenerationalHandleTable<PhysicsMaterialHandle, physx::PxMaterial*> materials;
 		GenerationalHandleTable<ShapeHandle, ShapeRecord> shapes;
 		GenerationalHandleTable<BodyHandle, BodyRecord> bodies;
+		GenerationalHandleTable<ConstraintHandle, ConstraintRecord> constraints;
+		std::vector<physx::PxJoint*> pendingJointRelease; // Released once the step in flight ends.
 		std::unordered_map<const physx::PxRigidActor*, BodyHandle> actorHandles;
 		std::unordered_map<const physx::PxShape*, ShapeHandle> shapeHandles;
 		std::vector<physx::PxRigidActor*> pendingDestroy;
@@ -162,6 +177,9 @@ namespace Engine
 		std::uint64_t ResolveUserData(BodyHandle body) const;
 
 		void FlushPendingDestroy();
+
+		// Releases every joint on a body (before the body goes).
+		void DestroyConstraintsOf(BodyHandle body);
 
 		void ReleaseActor(physx::PxRigidActor* actor);
 

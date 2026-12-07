@@ -69,6 +69,13 @@ namespace Engine
 
 		bool GetMass(BodyHandle body, float& mass) const;
 
+		// Joints (see ConstraintDesc). Destroying a body destroys its joints too.
+		ConstraintHandle CreateConstraint(const ConstraintDesc& desc);
+
+		void DestroyConstraint(ConstraintHandle constraint);
+
+		bool IsConstraintValid(ConstraintHandle constraint) const;
+
 		bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& hit, CollisionLayer filter = {}) const;
 
 		bool Sweep(const ShapeDesc& shape, const PhysicsPose& pose, const glm::vec3& direction, float maxDistance, SweepHit& hit, CollisionLayer filter = {}) const;

@@ -1,5 +1,7 @@
 #include "Game/Scenes/MainMenu.h"
 
+#include "Game/Racing/RaceAudio.h"
+
 #include "Engine/Components/Light.h"
 #include "Engine/Components/ParticleEmitter.h"
 #include "Engine/Components/Transform.h"
@@ -30,6 +32,7 @@ namespace Game
 	int MainMenu::Init()
 	{
 		ApplyVolume(*this);
+		Racing::Music().Stop(); // Back from the racer.
 		sounds.Start(GetAudio(), "Menu", Groups);
 		sounds.AddLoop("ambience_loop", Engine::AudioBus::Music, 0.5f);
 		sounds.AddLoop("air_loop", Engine::AudioBus::Ambient, 0.35f);
@@ -162,6 +165,7 @@ namespace Game
 		entry("Ocean & Explosions", "Waves, floating objects and click-to-spawn effects", "load WaterPlayground Ocean & Explosions");
 		entry("Portal Lab", "A first-person chamber with linked rifts", "load PortalLab Portal Lab");
 		entry("Endless Chambers", "Physics chambers without end: flings, gels, vents, streams, sentries and leaps over water", "load PortalEndless Endless Chambers");
+		entry("Takedown Rush", "Arcade crash racing: takedowns, traffic, boost and ten tracks", "load RacingMenu Takedown Rush");
 		entry("Quit", "", "quit");
 
 		Engine::UiCanvas canvas;

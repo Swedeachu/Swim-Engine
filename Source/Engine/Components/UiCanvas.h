@@ -22,6 +22,9 @@ namespace Engine
 		// World: the canvas size in canvas pixels.
 		Swim::UI::UiPoint Size{ 0.0f, 0.0f };
 		Swim::UI::UiPoint Offset{ 0.0f, 0.0f };
+		// Screen: when > 0, the canvas is laid out as if it were this many logical pixels tall
+		// and scaled to fit (UI authored for 1080 shrinks in a 720 window). 0 uses the display's DPI scale.
+		float ReferenceHeight = 0.0f;
 		// World panels and billboards (the translation/rotation come from the Transform).
 		float UnitsPerPixel = 0.0025f;
 		Swim::UI::UiPoint Pivot{ 0.5f, 0.5f };
