@@ -1,6 +1,7 @@
 // Outlines of highlighted objects (Engine::Outline), two programs from one source:
 //  - OutlineMask (default): over the objects' screen rectangle, each pixel's view ray is
-//    intersected with every object's triangles, boxes and spheres (in the object's local space). The
+//    intersected with the triangles, boxes and spheres of every object whose own screen
+//    rectangle covers it (in the object's local space). The
 //    nearest hit writes the object (index + 1), whether it is in front of the scene's depth,
 //    and its world normal (octahedral) to a rectangle-sized mask.
 //  - OutlineComposite (OUTLINE_COMPOSITE=1): over the whole frame (display-referred), draws
@@ -21,6 +22,7 @@ struct OutlineFrame
 	float4 ViewProjection[4]; // Rows, unjittered.
 	uint4 Rect;	   // xy: first pixel; zw: size (the mask's).
 	uint4 Size;	   // xy: frame size; z: search radius (pixels); w: object count.
+	uint4 Mask;	   // x: the mask's scale (1 full, 2 half resolution); yz: its size.
 };
 
 struct OutlineObject
@@ -30,7 +32,8 @@ struct OutlineObject
 	float4 Rim;		   // rgb, a: strength.
 	float4 Params;	   // x: width (pixels); y: rim power; z: hidden opacity; w: cosine of the crease angle (< -1: no creases).
 	uint4 Range;	   // x: first triangle; y: triangle count; z: first box; w: box count.
-	uint4 SphereRange; // x: first sphere; y: sphere count.
+	uint4 SphereRange; // x: first sphere; y: sphere count; z: first capsule; w: capsule count.
+	float4 Bounds;	   // The object's screen rectangle in pixels: xy min, zw max (a pixel outside skips it).
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<OutlineFrame> Frame;
@@ -63,24 +66,69 @@ float3 OutlineOctDecode(float2 e)
 [[vk::binding(4, 0)]] StructuredBuffer<float4> Spheres; // xyz: centre; w: radius.
 [[vk::binding(5, 0)]] Texture2D<float> Depth;
 [[vk::binding(6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Mask;
+[[vk::binding(7, 0)]] StructuredBuffer<float4> Capsules; // Two per capsule: a.xyz + radius, b.xyz.
+
+// The nearest hit of a unit ray on a capsule (Quilez), or -1.
+float OutlineCapsule(float3 ro, float3 rd, float3 pa, float3 pb, float r)
+{
+	const float3 ba = pb - pa;
+	const float3 oa = ro - pa;
+	const float baba = dot(ba, ba);
+	const float bard = dot(ba, rd);
+	const float baoa = dot(ba, oa);
+	const float rdoa = dot(rd, oa);
+	const float oaoa = dot(oa, oa);
+	const float a = baba - bard * bard;
+	float b = baba * rdoa - baoa * bard;
+	float c = baba * oaoa - baoa * baoa - r * r * baba;
+	float h = b * b - a * c;
+	if (h >= 0.0)
+	{
+		const float t = (-b - sqrt(h)) / max(a, 1.0e-12);
+		const float y = baoa + t * bard;
+		if (y > 0.0 && y < baba && a > 1.0e-12)
+		{
+			return t;
+		}
+		// The round ends.
+		const float3 oc = y <= 0.0 ? oa : ro - pb;
+		b = dot(rd, oc);
+		c = dot(oc, oc) - r * r;
+		h = b * b - c;
+		if (h > 0.0)
+		{
+			return -b - sqrt(h);
+		}
+	}
+	return -1.0;
+}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
 {
 	const OutlineFrame frame = Frame[0];
-	if (id.x >= frame.Rect.z || id.y >= frame.Rect.w)
+	if (id.x >= frame.Mask.y || id.y >= frame.Mask.z)
 	{
 		return;
 	}
-	const uint2 pixel = frame.Rect.xy + id.xy;
-	const float2 uv = (float2(pixel) + 0.5) / float2(frame.Size.xy);
+	// A mask texel stands for a scale x scale block of pixels; its ray goes through the middle.
+	const uint scale = frame.Mask.x;
+	const uint2 pixel = min(frame.Rect.xy + id.xy * scale + scale / 2u, frame.Size.xy - 1u);
+	const float2 uv = (float2(frame.Rect.xy + id.xy * scale) + 0.5 * float(scale)) / float2(frame.Size.xy);
 	const float3 ray = FeatureViewRay(uv, frame.Forward, frame.Right, frame.Up);
 	float nearest = 1.0e30;
 	uint hit = 0;
 	float3 normal = float3(0.0, 1.0, 0.0);
 	for (uint o = 0; o < frame.Size.w; ++o)
 	{
+		// Most objects of a crowd cover a small part of the rectangle: skip them elsewhere,
+		// reading only their bounds (the whole record per pixel per object is a lot of memory).
+		const float4 bounds = Objects[o].Bounds;
+		if (any(float2(pixel) + 0.5 < bounds.xy) || any(float2(pixel) + 0.5 > bounds.zw))
+		{
+			continue;
+		}
 		const OutlineObject object = Objects[o];
 		// The ray in local space: affine, so the ray parameter (world distance) is unchanged.
 		const float3 origin = float3(dot(object.ToLocal[0], float4(frame.Camera.xyz, 1.0)), dot(object.ToLocal[1], float4(frame.Camera.xyz, 1.0)),
@@ -154,6 +202,25 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 				}
 			}
 		}
+		if (object.SphereRange.w > 0u)
+		{
+			const float scale = length(direction);
+			const float3 unit = direction / max(scale, 1.0e-12);
+			for (uint k = 0; k < object.SphereRange.w; ++k)
+			{
+				const float4 a = Capsules[(object.SphereRange.z + k) * 2u];
+				const float3 b = Capsules[(object.SphereRange.z + k) * 2u + 1u].xyz;
+				const float hit = OutlineCapsule(origin, unit, a.xyz, b, a.w);
+				const float d = hit / max(scale, 1.0e-12);
+				if (hit > 0.0 && d < best)
+				{
+					best = d;
+					const float3 p = origin + unit * hit - a.xyz;
+					const float3 ba = b - a.xyz;
+					local = p - ba * saturate(dot(p, ba) / max(dot(ba, ba), 1.0e-12));
+				}
+			}
+		}
 		if (best < nearest)
 		{
 			nearest = best;
@@ -185,14 +252,25 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 [[vk::binding(3, 0)]] Texture2D<float4> Mask;
 [[vk::binding(4, 0)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> Output;
 
-float4 OutlineMaskAt(OutlineFrame frame, int2 pixel)
+// The mask texel covering a pixel.
+int2 OutlineTexel(OutlineFrame frame, int2 pixel)
 {
 	const int2 local = pixel - int2(frame.Rect.xy);
-	if (any(local < 0) || any(local >= int2(frame.Rect.zw)))
+	return int2(floor(float2(local) / float(frame.Mask.x)));
+}
+
+float4 OutlineTexelAt(OutlineFrame frame, int2 texel)
+{
+	if (any(texel < 0) || any(texel >= int2(frame.Mask.yz)))
 	{
 		return float4(0.0, 0.0, 0.0, 0.0);
 	}
-	return Mask.Load(int3(local, 0));
+	return Mask.Load(int3(texel, 0));
+}
+
+float4 OutlineMaskAt(OutlineFrame frame, int2 pixel)
+{
+	return OutlineTexelAt(frame, OutlineTexel(frame, pixel));
 }
 
 [shader("compute")]
@@ -218,19 +296,21 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	float3 line = float3(0.0, 0.0, 0.0);
 	if (ownObject != 0u)
 	{
-		const OutlineObject object = Objects[ownObject - 1u];
+		const float4 rim = Objects[ownObject - 1u].Rim;
+		const float4 params = Objects[ownObject - 1u].Params;
 		const float3 normal = OutlineOctDecode(own.zw);
-		if (own.y > 0.5 && object.Rim.a > 0.0)
+		if (own.y > 0.5 && rim.a > 0.0)
 		{
 			const float2 uv = (float2(pixel) + 0.5) / float2(frame.Size.xy);
 			const float3 ray = FeatureViewRay(uv, frame.Forward, frame.Right, frame.Up);
-			const float fresnel = pow(1.0 - saturate(abs(dot(normal, ray))), max(object.Params.y, 0.1));
-			color.rgb += object.Rim.rgb * object.Rim.a * fresnel;
+			const float fresnel = pow(1.0 - saturate(abs(dot(normal, ray))), max(params.y, 0.1));
+			color.rgb += rim.rgb * rim.a * fresnel;
 		}
-		if (object.Params.w >= -1.0)
+		if (params.w >= -1.0)
 		{
 			// Creases: a neighbour of the same object facing another way, both sides of the
 			// fold together making a line of about the outline width.
+			const OutlineObject object = Objects[ownObject - 1u];
 			const int reach = max(1, int(object.Params.x * 0.5 + 0.5));
 			for (int axis = 0; axis < 4; ++axis)
 			{
@@ -248,24 +328,39 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 			}
 		}
 	}
-	// The outer outline: the nearest pixel of another object's silhouette within its width.
-	for (int y = -radius; y <= radius; ++y)
+	// The outer outline: the nearest texel of another object's silhouette within its width
+	// (distances measured in pixels to the texel's middle, so a half-resolution mask still
+	// gives a smooth edge).
+	const int scale = int(frame.Mask.x);
+	const int texelRadius = (radius + scale - 1) / scale;
+	const int2 home = OutlineTexel(frame, pixel);
+	const float2 at = float2(pixel) + 0.5;
+	for (int y = -texelRadius; y <= texelRadius; ++y)
 	{
-		for (int x = -radius; x <= radius; ++x)
+		for (int x = -texelRadius; x <= texelRadius; ++x)
 		{
-			const float4 other = OutlineMaskAt(frame, pixel + int2(x, y));
+			const int2 texel = home + int2(x, y);
+			const float4 other = OutlineTexelAt(frame, texel);
 			const uint index = uint(other.x + 0.5);
 			if (index == 0u || index == ownObject)
 			{
 				continue;
 			}
-			const OutlineObject object = Objects[index - 1u];
-			const float coverage = saturate(object.Params.x + 1.0 - length(float2(x, y)));
-			const float a = coverage * object.Color.a * (other.y > 0.5 ? 1.0 : object.Params.z);
+			const float2 centre = float2(int2(frame.Rect.xy) + texel * scale) + 0.5 * float(scale);
+			// Only the fields needed (the whole record per tap is a lot of memory).
+			const float4 params = Objects[index - 1u].Params;
+			const float distance = max(length(centre - at) - 0.5 * float(scale - 1), 0.0);
+			const float coverage = saturate(params.x + 1.0 - distance);
+			if (coverage <= 0.0)
+			{
+				continue;
+			}
+			const float4 colour = Objects[index - 1u].Color;
+			const float a = coverage * colour.a * (other.y > 0.5 ? 1.0 : params.z);
 			if (a > alpha)
 			{
 				alpha = a;
-				line = object.Color.rgb;
+				line = colour.rgb;
 			}
 		}
 	}

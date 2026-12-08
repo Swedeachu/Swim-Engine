@@ -123,21 +123,24 @@ namespace Engine
 
 		frame.ScaledDelta = frame.RealDelta * timeScale;
 		accumulator += frame.ScaledDelta;
-		std::uint32_t steps = static_cast<std::uint32_t>(std::floor(accumulator / fixedDelta));
+		// Scaled steps: the step shrinks with slow motion (never below a millisecond).
+		const double step = scaledSteps && timeScale < 1.0 ? std::max(fixedDelta * timeScale, 0.001) : fixedDelta;
+		frame.FixedDelta = step;
+		std::uint32_t steps = static_cast<std::uint32_t>(std::floor(accumulator / step));
 
 		if (steps > maxFixedSteps)
 		{
 			// Keep the simulation responsive: drop what the frame cannot catch up on.
-			const double excess = accumulator - double(maxFixedSteps) * fixedDelta;
+			const double excess = accumulator - double(maxFixedSteps) * step;
 			dropped += excess;
 			accumulator -= excess;
 			steps = maxFixedSteps;
 		}
 
-		accumulator -= double(steps) * fixedDelta;
+		accumulator -= double(steps) * step;
 		accumulator = std::max(accumulator, 0.0);
 		frame.FixedSteps = steps;
-		frame.Alpha = std::clamp(accumulator / fixedDelta, 0.0, 1.0);
+		frame.Alpha = std::clamp(accumulator / step, 0.0, 1.0);
 		fixedStepCount += steps;
 		simulated += frame.ScaledDelta;
 		return frame;

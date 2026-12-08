@@ -4,7 +4,7 @@
 >
 > **Primary targets:** Windows and Linux are first-class now. macOS/iOS and Android are later targets that the architecture must make straightforward rather than requiring another foundational rewrite.
 >
-> **Rendering direction:** Vulkan is the modern graphics backend and, since Phase 22/23, the only one. D3D12 and Metal are future RHI backends. The OpenGL renderer was retired in Phase 22 (archived under `Deprecated/`).
+> **Rendering direction:** Vulkan and D3D12 are the modern graphics backends behind one RHI (`--graphics=vulkan|d3d12`); Vulkan is the default. Metal is a future RHI backend. The OpenGL renderer was retired in Phase 22 (archived under `Deprecated/`).
 >
 > **Physics direction:** gameplay talks only to Swim physics contracts. PhysX and Jolt are selectable backend implementations.
 >
@@ -27,7 +27,7 @@ This section is the short authoritative status summary for the current repositor
 | Scene/behaviours/tags | Active: scene catalog and ids, command buffer, scene-owned transforms, behaviours with state masks, real-time behaviours and state hooks, hashed multi-tags with a scene index, names, Stop reset through `SceneSystem`. The fly camera is a runtime behaviour. |
 | Physics | Active: generic physics with PhysX or Jolt (`--physics`), fixed-step collision callbacks to behaviours, and raycasts resolved to entities. |
 | Jobs/memory/IO/assets | Active: enkiTS jobs, mimalloc, frame arena, async IO, the cooked `.sasset` path, and `AssetResidencyService` streaming procedural and cooked meshes and textures into `GeometryHeap`/`TextureResidency`. |
-| Rendering | Active through `FrameRenderer`: GPU scene extraction (`SceneRenderBridge`), single-phase GPU frustum/LOD visibility with indirect draws (zero-filled fallback on SwiftShader), clustered Forward+ (opaque and sorted transparent), cascaded/spot/point shadows, a procedural sky with GPU-built IBL, post (auto exposure, bloom, grading, tone mapping), TAA, GTAO/SSR/fog, GPU particles and compute skinning. Two-phase HZB occlusion is built but not wired (see findings). |
+| Rendering | Active through `FrameRenderer`: GPU scene extraction (`SceneRenderBridge`), GPU frustum/LOD visibility with two-phase HZB occlusion of the main view (2026-12-07; `RenderSettings::Occlusion`, toggle `visibility.occlusion`) and indirect draws (zero-filled fallback on SwiftShader), clustered Forward+ (opaque and sorted transparent), cascaded/spot/point shadows, a procedural sky with GPU-built IBL, post (auto exposure, bloom, grading, tone mapping), TAA, GTAO/SSR/fog, GPU particles and compute skinning. |
 | Text/UI | Active through `UiRuntime`: screen overlays, world panels and billboards from `UiCanvas` components, routed input (pointer, keyboard, text, gamepad) and the `UiRenderer` pass. Render-surface canvases are not routed yet. |
 | Animation | Compute skinning is active (a procedural palette drives the sandbox tentacles). The CPU animation runtime (item 78) is not constructed by any scene yet. |
 | Shaders | Active: the Slang runtime set (38 programs) compiled at build time and deployed as `Shaders/Runtime`. |
@@ -56,7 +56,7 @@ The engine is a library that games link. This work comes before steps 3–5 abov
 - [ ] **Render presets including a competitive low-latency preset**: post passes removed from the graph when bypassed; tone map, output transform and UI composite in a single final pass. *(Presets done: `render_preset quality|balanced|competitive|custom` (`Engine/Runtime/RenderQuality`) sets `render_aa`, `render_sharpen`, `render_bloom`, `render_cinematic` and `video_low_latency`. A hand change switches the preset to custom. Features that return `IsCinematic()` true are left out of the graph. Still open: the single final pass.)*
 - [ ] **Low-latency present**: present-mode and frame-cap settings, vendor latency extensions where available, late input sampling. Present mode (`video_present_mode` auto/vsync/mailbox/immediate, switched live), the frame cap (`video_fps_max`, precise sleep), the CPU fallback limiter (`video_low_latency`: input is sampled after the GPU finishes the queued frames), input sampled after both waits, and frame time / latency / queued frames / present mode in `FramePacing::GetStats()`, the sandbox overlay and `video_pacing_stats` are done (`Runtime/FramePacing.h`). The vendor extensions (`VK_NV_low_latency2`, `VK_AMD_anti_lag`) are pending.
 - [x] **Typed console variables with metadata and a saved config file**; input rebinding with persistence (part of Phase 25).
-- [x] **External render features** can own persistent GPU buffers and add indirect draws to the depth, shadow, opaque and transparent passes, with HZB occlusion available to them. Indirect draws in those passes, streamed persistent buffers (`StreamingBuffer`: range allocation, budgeted uploads, incremental defragmentation) and two-phase occlusion against the prepass HZB (`UsesOcclusion`/`CullGeometry`) are done ([RenderFeatures.md](RenderFeatures.md#drawing-geometry-into-the-engine-passes)). The engine's own scene objects are not yet occlusion-culled.
+- [x] **External render features** can own persistent GPU buffers and add indirect draws to the depth, shadow, opaque and transparent passes, with HZB occlusion available to them. Indirect draws in those passes, streamed persistent buffers (`StreamingBuffer`: range allocation, budgeted uploads, incremental defragmentation) and two-phase occlusion against the prepass HZB (`UsesOcclusion`/`CullGeometry`) are done ([RenderFeatures.md](RenderFeatures.md#drawing-geometry-into-the-engine-passes)). *(2026-12-07: the engine's own scene objects are occlusion-culled too: the main view's `GpuVisibility` runs early/late phases against an HZB of the early depth; see [GPU visibility](GpuVisibility.md#runtime-wiring).)*
 - [x] **Runtime-built texture arrays, async texture loading, hot reload**, and **runtime shader compilation with reflected parameters** exposed as console variables. Texture arrays with layer replacement, background loading and file hot reload are done (`TextureArray`, [RenderFeatures.md](RenderFeatures.md#drawing-geometry-into-the-engine-passes)). *(Runtime shader compilation 2026-11-23: `ShaderHotReload` watches every runtime program's source and includes, recompiles a changed one with the pinned `slangc` in a child process on its own thread, caches the result by a content hash, and `FrameRenderer::ReplaceProgram` swaps feature programs and pipelines in, retiring the old ones after the GPU is done with them; a failed compile keeps the old program and prints the compiler output. `[Tweak(min, max)]` push-constant fields (`Tweak.slang`) become `shader_<program>_<field>` console variables through `ShaderTweaks`. Development builds only: the build writes the compiler and a source manifest to `DevPaths.cfg`.)*
 
 Audio (Phase 21) is implemented first as a core subset: device, voices, streaming, 3D, buses, sound groups, events and callbacks. The longer DSP list waits. Development sound files are read from a path in `build/<preset>/DevPaths.cfg`, never from the repository.
@@ -807,7 +807,7 @@ The current `ParallelUtils` render thread pool is useful experimentation, but re
 
 - [x] `Swim::Platform` is the only generic runtime layer allowed to include OS-native window/process APIs. *(Native Win32 use is confined to Platform/internal or backend-specific implementation code; generic/public headers are guarded by verification.)*
 - [x] `Swim::RhiVulkan` is the only normal layer allowed to include Vulkan implementation types. *(The modern backend lives under `RHI/Backends/Vulkan`; its public factory header is Vulkan-free and the architecture verifier rejects Vulkan/volk/vk-bootstrap leakage into generic RHI headers.)*
-- [ ] `Swim::RhiD3D12` and `Swim::RhiMetal` can be added without changing high-level renderer contracts.
+- [x] `Swim::RhiD3D12` and `Swim::RhiMetal` can be added without changing high-level renderer contracts. *(D3D12 was added behind the unchanged contracts: [RHI](Rhi.md).)*
 - [x] `Swim::PhysicsPhysX` is the only normal layer allowed to include PhysX implementation types. *(Generic Physics/Rigidbody/Scene code is verifier-guarded against PhysX/Jolt implementation types.)*
 - [x] `Swim::PhysicsJolt` is the only normal layer allowed to include Jolt implementation types. *(Jolt includes/types are confined to `Systems/Physics/Backends/Jolt` and its private dependency target; the architecture verifier rejects Jolt leakage into generic physics.)*
 - [x] SDL types do not become the public engine API. SDL is the Platform/Input implementation library.
@@ -816,18 +816,18 @@ The current `ParallelUtils` render thread pool is useful experimentation, but re
 - [x] Persisted scene references never use raw `entt::entity` values as durable identity. *(Scene persistence/editor transport use scene-owned `SerializedEntityId` values.)*
 - [x] Scene serialization is independent from filesystem storage and editor/IPC transport. *(`SceneSerializer`, `SceneStorage`, `SceneToolingBridge`, and `SceneSyncTracker` are separate responsibilities.)*
 - [x] Static initialization does not construct live Scene instances or require Engine services. *(Static scene registration stores constructor metadata; runtime Scene instances are created per engine.)*
-- [ ] RHI contracts do not contain UI canvas policy or high-level environment features.
+- [x] RHI contracts do not contain UI canvas policy or high-level environment features.
 - [x] Material objects do not own meshes. *(Runtime `Material*Asset` types are geometry-free; transitional legacy `MaterialData` is geometry-free and draw-time pairing lives in `LegacyRenderBinding`.)*
 - [x] Mesh assets do not own backend GPU buffers. *(Runtime `MeshAsset` is backend-neutral; the transitional legacy CPU `Mesh` no longer embeds `MeshBufferData`, which is owned separately by renderer residency.)*
 - [x] Texture assets do not own raw Vulkan/OpenGL objects. *(Runtime `TextureAsset` stores CPU/runtime metadata and payload only; legacy `Texture2D` remains a compatibility renderer object pending pool removal.)*
 - [ ] Constructors do not perform hidden disk IO or synchronous GPU uploads.
 - [ ] Scene/ECS objects do not store raw RHI resources.
 - [x] Scene/ECS objects do not store PhysX/Jolt pointers. *(Rigidbody stores a generational `BodyHandle`; `ScenePhysicsBridge` talks only to generic `PhysicsWorld`.)*
-- [ ] RHI objects do not know about EnTT.
-- [ ] RenderGraph does not know about EnTT.
-- [ ] GPU Scene does not require EnTT.
+- [x] RHI objects do not know about EnTT.
+- [x] RenderGraph does not know about EnTT.
+- [x] GPU Scene does not require EnTT.
 - [x] Backend selection is runtime configuration, not `constexpr` source branching. *(Graphics/physics selection is parsed into `EngineConfig` before backend resources are created; unsupported compiled-out choices fail explicitly.)*
-- [ ] OpenGL is isolated as a legacy compatibility renderer and does not dictate RHI concepts.
+- [x] ~~OpenGL is isolated as a legacy compatibility renderer and does not dictate RHI concepts.~~ *(Superseded: OpenGL was removed in Phase 22.)*
 - [x] Editor integration is optional infrastructure layered around the runtime, not a prerequisite for engine initialization. *(Window hosting/focus/`WM_COPYDATA` compatibility is isolated behind Platform/editor bridge code and the runtime API uses opaque/native-neutral descriptors plus UTF-8 commands.)*
 - [ ] The CMake target graph mirrors these dependency boundaries; a generic target must not gain a backend/platform dependency merely to make one implementation compile.
 
@@ -2606,7 +2606,7 @@ Do this before final RHI descriptor/pipeline architecture is locked down.
 - [x] the old DXC/HLSL first-party compilation path is retired; Slang owns Vulkan shader compilation. The build no longer requires `dxc.exe`.
 - [x] Vulkan runtime output is Slang-generated SPIR-V.
 - [x] OpenGL legacy consumes Slang-generated GLSL compatibility artifacts while it remains supported; handwritten GLSL source is retired.
-- [ ] D3D12 future output is DXIL;
+- [x] D3D12 output is DXIL (pinned DXC; `<Name>.dxil` beside the SPIR-V, see [RHI](Rhi.md));
 - [ ] Metal remains a future target and must not be assumed complete until toolchain support is production-ready.
 
 ### Shader module structure
@@ -2872,7 +2872,7 @@ This preserves working OpenGL without poisoning the explicit RHI with GL-era lim
 - [x] RHI accepts the platform window abstraction, not `HWND`.
 - [x] graphics backend is selected at runtime.
 - [ ] a null/mock RHI can support unit tests where useful.
-- [ ] D3D12/Metal can plausibly implement the contract without redesigning it.
+- [x] D3D12/Metal can plausibly implement the contract without redesigning it. *(D3D12 does.)*
 
 ---
 
@@ -3189,7 +3189,7 @@ This completes the next Phase 9 diagnostics implementation after GPU timestamps.
 - [x] Add 16 deterministic tests for sticky/owned reports, ordinary status classification, typed wait/submit/WSI failures, no native retries, query output clearing, failed-output cleanup, frame retirement, optional feature negotiation, bounded fault data, capture errors, concurrent observers and full logs.
 - [ ] Validate actual device-loss behavior and fault reports on supported Windows/Linux GPU drivers. Dispatch capture is not evidence of a physical GPU fault, native teardown behavior, or successful device recreation.
 
-**Caller contract:** retain `device.GetDeviceDiagnostics()` before running GPU work. Catch `Rhi::DeviceLostError` at the application boundary, stop and join submission/recording workers, then release frame contexts and device children before releasing the device. Calling `Device::WaitIdle()` explicitly during lost-device shutdown attempts retirement once and still raises the typed loss; otherwise the first native child destructor performs the attempt without throwing. Retained snapshots remain available afterwards. No automatic device reset, recreation, resource replay, binary crash dump or crash UI is implemented. Some native failures can prevent successful device recreation.
+**Caller contract:** retain `device.GetDeviceDiagnostics()` before running GPU work. Catch `Rhi::DeviceLostError` at the application boundary, stop and join submission/recording workers, then release frame contexts and device children before releasing the device. Calling `Device::WaitIdle()` explicitly during lost-device shutdown attempts retirement once and still raises the typed loss; otherwise the first native child destructor performs the attempt without throwing. Retained snapshots remain available afterwards. The RHI itself does no automatic reset or resource replay; the engine recovers at its boundary instead (2026-12-07, `SwimEngine::RecoverRenderDevice`): the frame that sees `DeviceLostError` marks the loss, and the next tick releases the scenes, the renderer and the device, creates a new device and renderer, rebuilds the scene instances from the catalog and re-enters the active scene. `render_device_lost` simulates a loss to exercise this; five losses in one session stop the engine. Some native failures can still prevent recreation.
 
 `Lost` means a native failure was observed; reading the snapshot does not poll the GPU. `Operation` is the first observer, not necessarily the cause. A concurrent snapshot may report `Pending` until the first observer finishes collection. `Fault.NativeResult` describes the last fault query, separately from the original loss result. `Unsupported` also covers explicitly disabled diagnostics. Interpret `RetirementResult` only when `RetirementAttempted` is true; an unexpected result means retirement was not confirmed. Snapshot copying can allocate. Nonthrowing debug naming may record a loss while a factory finishes returning its resource; later fallible work rejects the lost device. Work already in progress can finish, which is why callers must join their workers before teardown.
 
@@ -4050,8 +4050,8 @@ Full contract: [GPU visibility](GpuVisibility.md).
 - [x] Native smoke `GpuVisibilityCullsBinsAndDrawsIndirect` (vertex pulling through `GpuDrivenDraw.slang`) compiled; architecture verifier rules for `Renderer/Visibility`.
 - [x] Execute the native smoke on the Windows desktop. *(2026-09-24: the full native suite passes `core`, `sync`, `gpu` and `all` on the Windows RTX 4070 Laptop.)*
 - [ ] Execute it on a Linux desktop.
-- [ ] Items 50/51 (HZB, occlusion with history invalidation) after the depth-convention gate.
-- [ ] Item 56: construct `GpuScene` + `GpuVisibility` in the engine runtime and retire the CPU visible list.
+- [x] Items 50/51 (HZB, occlusion with history invalidation) after the depth-convention gate.
+- [x] Item 56: construct `GpuScene` + `GpuVisibility` in the engine runtime and retire the CPU visible list.
 
 ### Items 50–51 HZB and occlusion checkpoint — 2026-09-23
 
@@ -4065,7 +4065,7 @@ Full contract: [GPU visibility](GpuVisibility.md#hzb-item-50).
 - [x] Execute the native smokes on the Windows desktop. *(2026-09-24: the full native suite passes `core`, `sync`, `gpu` and `all` on the Windows RTX 4070 Laptop.)*
 - [ ] Execute them on a Linux desktop.
 - [ ] GPU timing benchmark for occlusion on real content (the CPU benchmark shows the draw savings).
-- [ ] Item 56: the engine runtime draws the world through `GpuScene` + `GpuVisibility`.
+- [x] Item 56: the engine runtime draws the world through `GpuScene` + `GpuVisibility`, with two-phase occlusion of the main view (2026-12-07).
 
 ### Phase 13 exit criteria
 
@@ -4561,14 +4561,14 @@ Every effect is a Swim node usable on a voice, a group or a bus, with smoothed p
 ### Runtime assembly
 
 - [x] The engine constructs the modern stack from runtime configuration: `RhiVulkan` device/swapchain (HDR when available), RenderGraph executor, residency (`AssetResidencyService`, `GeometryHeap`, `TextureResidency`, bindless tables), `GpuScene` + `RenderExtractor`, GPU visibility (frustum, HZB occlusion, LOD, binning, indirect draws), materials, clustered Forward+ (opaque and transparent), shadows, environment/IBL, post (exposure, bloom, grading), TAA, AO/SSR/fog, particles, skinning and animation, and the UI renderer with atlas residency.
-  - [ ] still open: HDR swapchains, two-phase HZB occlusion in the frame, and the CPU animation runtime (item 78) driving skinned meshes.
+  - [ ] still open: HDR swapchains and the CPU animation runtime (item 78) driving skinned meshes. *(Two-phase HZB occlusion of the main view is in the frame since 2026-12-07.)*
 - [x] One frame graph owned by a `FrameRenderer` with explicit views (main camera; shadow views; UI overlays; world UI among transparents, sorted and fogged).
   - [ ] still open: world UI is composited after post (depth-tested and distance-faded) rather than sorted among transparents and fogged.
 - [x] `Engine::VulkanRenderer`, `LegacyRenderBinding`, `MeshPool`/`TexturePool`/`MaterialPool` and `FontPool`/legacy text are removed once the sandbox renders through the new path.
 - [x] Scene/ECS components for the new systems: renderable (mesh, material instances), lights, shadows settings, environment, particles emitters, animators/skinned meshes, UI canvases (document, placement, surface, size, DPI, interactivity), cameras.
   - [ ] still open: environment and shadow settings live in `RenderSettings`, not components; there is no animator component yet (the sandbox poses skins from a behaviour).
 - [x] Resize and minimize handled (swapchain resize requests; rendering paused while minimized); Linux builds and runs (SwiftShader).
-- [ ] HDR toggle, device-loss recovery; the Windows build and run of the new runtime.
+- [ ] HDR toggle. *(Device-loss recovery: 2026-12-07, `SwimEngine::RecoverRenderDevice`. The Windows build runs the new runtime on Vulkan and D3D12.)*
 
 ### The sandbox demo scene (the "real deal")
 
@@ -5173,7 +5173,7 @@ This is the recommended order for actual implementation. Do not skip ahead to a 
 53. [x] visible compaction. *(atomic per-bin slots)*
 54. [x] material/pass binning. *(material bins × index-page slots with bounded capacity; per-pass bins arrive with shadow/depth views)*
 55. [x] indirect command/count generation. *(`DrawIndexedIndirectCommand` + `GpuDrawRecord` per submesh, per-bin counts for `DrawIndexedIndirectCount`)*
-56. [x] remove CPU-visible-list dependency from normal world rendering. *(2026-09-25, Phase 23: the runtime draws only from `GpuVisibility` indirect commands; `SceneBVH` and `VulkanIndexDraw` are archived. Two-phase HZB occlusion in the frame is still open.)*
+56. [x] remove CPU-visible-list dependency from normal world rendering. *(2026-09-25, Phase 23: the runtime draws only from `GpuVisibility` indirect commands; `SceneBVH` and `VulkanIndexDraw` are archived. Two-phase HZB occlusion of the main view followed on 2026-12-07.)*
 57. [x] add visibility diagnostics/benchmarks. *(`VisibilityStats` async readback; `Render.Visibility.HundredThousandObjectBenchmarkKeepsStatisticsConsistent`)*
 
 ### 35.6 Shading and lighting

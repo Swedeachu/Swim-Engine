@@ -63,6 +63,14 @@ namespace Engine
 						renderServices.Settings->StreamingUploadBudget = std::uint64_t(variable.GetInt()) << 20;
 					}
 				});
+		commands.Register({ "render_device_lost",
+							  "Simulates a lost GPU device on the next frame: the engine recreates the device and renderer and "
+							  "re-enters the active scene",
+							  "Video/Rendering", "" },
+			[this](const std::vector<std::string>&)
+			{
+				simulateDeviceLoss = true;
+			});
 		commands.Register({ "resource_stats", "Prints live GPU resources: bindless slots, textures, meshes, materials, pending releases",
 							  "Video/Rendering", "" },
 			[this](const std::vector<std::string>&)
@@ -141,6 +149,12 @@ namespace Engine
 					try
 					{
 						clock.SetTimeScale(std::stod(arguments.front()));
+
+						// "timescale <scale> smooth": fixed steps shrink with the scale.
+						if (arguments.size() > 1)
+						{
+							clock.SetScaledSteps(arguments[1] == "smooth");
+						}
 					}
 					catch (...)
 					{

@@ -108,6 +108,7 @@ namespace Engine
 		toggles.push_back(Flag("shadows.dynamic-every-frame", "With the static layer: redraw every cascade's moving casters every frame",
 			s.ShadowDynamicEveryFrame));
 		toggles.push_back(Flag("forward.transparent", "The transparent sort and pass", s.Transparent));
+		toggles.push_back(Flag("visibility.occlusion", "Two-phase Hi-Z occlusion culling of the main view's scene draws", s.Occlusion));
 		toggles.push_back(Flag("lighting.deferred-local-lights", "Local lights in a compute pass (off: in the Forward+ fragment stage)",
 			s.DeferredLocalLights));
 		toggles.push_back(Flag("screen.ao", "GTAO and its blur", s.ScreenSpace.AmbientOcclusion.Enabled));

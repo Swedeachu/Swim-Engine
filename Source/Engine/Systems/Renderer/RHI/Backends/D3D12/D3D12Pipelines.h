@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Objects.h"
 
 #include <map>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -204,8 +205,16 @@ namespace Swim::RhiD3D12
 		D3D12PipelineLayout::Space space;
 		std::uint32_t views = D3D12DescriptorHeap::Invalid;
 		std::uint32_t viewCount = 0;
-		std::uint32_t samplers = D3D12DescriptorHeap::Invalid;
+		// Samplers live in ranges shared by equal sets (D3D12SamplerBlocks): writes fill the key and
+		// sources, and GetSamplers acquires the range for the current set on first use after a change.
+		// Earlier ranges stay held a little while (GPU work recorded with them may still be in flight).
 		std::uint32_t samplerCount = 0;
+		D3D12SamplerBlocks::Key samplerKey;
+		std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> samplerSources;
+		mutable std::mutex samplerMutex;
+		mutable std::uint32_t samplers = D3D12DescriptorHeap::Invalid;
+		mutable bool samplersDirty = true;
+		mutable std::vector<D3D12SamplerBlocks::Key> heldSamplerKeys; // The newest is the bound one.
 		std::map<std::uint32_t, D3D12_GPU_VIRTUAL_ADDRESS> bufferAddresses;
 		std::vector<std::vector<bool>> written; // By slot, then element.
 		std::uint64_t version = 0;

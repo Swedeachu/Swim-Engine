@@ -62,13 +62,10 @@ namespace Swim::RhiD3D12
 			self.views = self.state->Views->Allocate(self.viewCount);
 		}
 
-		if (self.samplerCount)
-		{
-			self.samplers = self.state->Samplers->Allocate(self.samplerCount);
-		}
+		self.samplerKey.assign(self.samplerCount, 0);
+		self.samplerSources.assign(self.samplerCount, D3D12_CPU_DESCRIPTOR_HANDLE{});
 
-		if ((self.viewCount && self.views == D3D12DescriptorHeap::Invalid) ||
-			(self.samplerCount && self.samplers == D3D12DescriptorHeap::Invalid))
+		if (self.viewCount && self.views == D3D12DescriptorHeap::Invalid)
 		{
 			throw std::runtime_error("D3D12: the shader-visible descriptor heap is full");
 		}
@@ -106,9 +103,9 @@ namespace Swim::RhiD3D12
 			state->Views->Free(views, viewCount);
 		}
 
-		if (samplers != D3D12DescriptorHeap::Invalid)
+		for (const auto& key : heldSamplerKeys)
 		{
-			state->Samplers->Free(samplers, samplerCount);
+			state->SamplerBlocks.Release(*state->Samplers, key);
 		}
 	}
 
@@ -125,7 +122,34 @@ namespace Swim::RhiD3D12
 
 	D3D12_GPU_DESCRIPTOR_HANDLE D3D12DescriptorTable::GetSamplers() const
 	{
-		return samplers == D3D12DescriptorHeap::Invalid ? D3D12_GPU_DESCRIPTOR_HANDLE{} : state->Samplers->Gpu(samplers);
+		if (samplerCount == 0)
+		{
+			return {};
+		}
+
+		std::scoped_lock lock(samplerMutex);
+
+		if (samplersDirty || samplers == D3D12DescriptorHeap::Invalid)
+		{
+			if (heldSamplerKeys.empty() || heldSamplerKeys.back() != samplerKey)
+			{
+				samplers = state->SamplerBlocks.Acquire(state->Device.Get(), *state->Samplers, samplerKey, samplerSources);
+				heldSamplerKeys.push_back(samplerKey);
+
+				// A table rewritten with new samplers keeps a few earlier ranges for in-flight work.
+				constexpr std::size_t MaxHeld = 4;
+
+				if (heldSamplerKeys.size() > MaxHeld)
+				{
+					state->SamplerBlocks.Release(*state->Samplers, heldSamplerKeys.front());
+					heldSamplerKeys.erase(heldSamplerKeys.begin());
+				}
+			}
+
+			samplersDirty = false;
+		}
+
+		return state->Samplers->Gpu(samplers);
 	}
 
 	void D3D12DescriptorTable::WriteNull(const D3D12PipelineLayout::Slot& slot, std::uint32_t element)
@@ -134,11 +158,9 @@ namespace Swim::RhiD3D12
 
 		if (slot.Sampler)
 		{
-			D3D12_SAMPLER_DESC sampler{};
-			sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-			sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-			sampler.MaxLOD = D3D12_FLOAT32_MAX;
-			device->CreateSampler(&sampler, state->Samplers->Cpu(samplers + slot.Offset + element));
+			samplerKey[slot.Offset + element] = 0; // The null point-clamp sampler (D3D12SamplerBlocks).
+			samplerSources[slot.Offset + element] = {};
+			samplersDirty = true;
 			return;
 		}
 
@@ -249,8 +271,11 @@ namespace Swim::RhiD3D12
 					throw std::invalid_argument("D3D12: sampler write without a sampler");
 				}
 
-				device->CopyDescriptorsSimple(1, state->Samplers->Cpu(samplers + slot->Offset + write.ArrayIndex),
-					static_cast<D3D12Sampler*>(write.SamplerResource)->GetCpu(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+				const auto* sampler = static_cast<D3D12Sampler*>(write.SamplerResource);
+				const auto element = slot->Offset + write.ArrayIndex;
+				samplerKey[element] = sampler->GetSerial();
+				samplerSources[element] = sampler->GetCpu();
+				samplersDirty = true;
 				marked();
 				continue;
 			}

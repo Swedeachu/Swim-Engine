@@ -2,8 +2,12 @@
 
 #include "Game/DemoMenu.h"
 #include "Game/Racing/PreparedTrack.h"
+#include "Game/Racing/RaceFonts.h"
 #include "Game/Racing/RaceCommands.h"
 #include "Game/Racing/RaceSounds.h"
+
+#include "Engine/Runtime/UiRuntime.h"
+#include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,13 +48,125 @@ namespace Game
 		Music().Attach(*this);
 		camera.Reset(*this, race);
 		hud.Build(*this, race);
-		BuildPauseMenu(pause, *this, std::string(ModeName(session.Mode)) + " - " + track->GetTheme().Name,
-			{ "Accelerate: W / RT     Brake & reverse: S / B     Steer: A D / left stick",
-				"Boost: Space / A+RT     Drift: Shift / X     Look: mouse / right stick     Look back: Q / R3",
-				"Camera: C / Back     Song: LB previous, RB / Tab / Y next" },
-			"RacingMenu", "Racing menu");
+		BuildPause(std::string(ModeName(session.Mode)) + " - " + track->GetTheme().Name);
 		started = true;
 		return 0;
+	}
+
+	void RacingRace::BuildPause(const std::string& title)
+	{
+		ApplyVolume(*this);
+		const auto* render = GetRenderServices();
+
+		if (!render || !render->Ui)
+		{
+			return;
+		}
+
+		const auto& fonts = RaceFonts(*render->Ui);
+		PauseTheme theme;
+		theme.Display = fonts.Display;
+		theme.Label = fonts.Label;
+		theme.Small = fonts.Small;
+		theme.Text = ArcadeTextOptions(true, true);
+		theme.Backdrop = 0x0b0906;
+		theme.BackdropAlpha = 0.45f;
+		theme.Panel = 0x16130f;
+		theme.Accent = 0xffd21f;
+		theme.Accent2 = 0xff7a12;
+		theme.Highlight = 0xf4f1ea;
+		theme.Body = 0xd8d2c6;
+		theme.Muted = 0xa9a49a;
+		theme.Kicker = "PIT STOP";
+		theme.Title = "TAKEDOWN RUSH";
+		theme.Subtitle = title;
+		theme.TitleSize = 104.0f;
+		theme.RowSize = 28.0f;
+		theme.Lean = 7.0f;
+
+		const auto button = [](PausePage& page, const char* label, const char* detail, std::function<void()> press, std::function<std::string()> text = {})
+		{
+			PauseRow row;
+			row.Label = label;
+			row.Detail = detail;
+			row.Press = std::move(press);
+			row.Text = std::move(text);
+			page.Rows.push_back(std::move(row));
+		};
+		const auto info = [](PausePage& page, const char* label, std::function<std::string()> text)
+		{
+			PauseRow row;
+			row.Type = PauseRow::Kind::Info;
+			row.Label = label;
+			row.Text = std::move(text);
+			page.Rows.push_back(std::move(row));
+		};
+		const auto ordinal = [](int place)
+		{
+			const char* suffix = (place % 100) / 10 == 1 ? "th" : place % 10 == 1 ? "st" : place % 10 == 2 ? "nd" : place % 10 == 3 ? "rd" : "th";
+			return std::to_string(place) + suffix;
+		};
+
+		std::vector<PausePage> pages;
+		PausePage racePage;
+		racePage.Name = "RACE";
+		button(racePage, "Resume", "Back on the gas.", [this] { pause.Close(*this); });
+		button(racePage, "Restart race", "Same track, same rivals, from the grid.", [this, title] { pause.Leave(*this, "load " + GetName() + " " + title); });
+		button(racePage, "Racing menu", "Pick another event, track or car.", [this] { pause.Leave(*this, "load RacingMenu Racing menu"); });
+		button(racePage, "Swim Engine demos", "Leave Takedown Rush for the engine's demo picker.", [this] { pause.Leave(*this, "load MainMenu Main menu"); });
+		info(racePage, "Position",
+			[this, ordinal]
+			{
+				return race.Cars().empty() ? std::string("-") : ordinal(race.Player().Place) + " of " + std::to_string(race.Cars().size());
+			});
+		info(racePage, "Lap",
+			[this]
+			{
+				return race.Cars().empty() || race.Laps() <= 0 ? std::string("-") : std::to_string(race.LapOf(race.Player())) + " / " + std::to_string(race.Laps());
+			});
+		info(racePage, "Takedowns", [this] { return race.Cars().empty() ? std::string("0") : std::to_string(race.Player().Takedowns); });
+		info(racePage, "Race time",
+			[this]
+			{
+				const float t = std::max(0.0f, race.RaceTime());
+				char text[32];
+				std::snprintf(text, sizeof(text), "%d:%05.2f", static_cast<int>(t) / 60, std::fmod(t, 60.0f));
+				return std::string(text);
+			});
+		pages.push_back(std::move(racePage));
+
+		PausePage music;
+		music.Name = "MUSIC";
+		info(music, "Now playing", [] { return Music().NowPlaying().empty() ? std::string("-") : Music().NowPlaying(); });
+		button(music, "Next song", "Skip to another track. In the race: RB, Tab or Y.", [] { Music().Skip(); });
+		button(music, "Previous song", "Back to the song before. In the race: LB.", [] { Music().Previous(); });
+		pages.push_back(std::move(music));
+
+		pages.push_back(MakeAudioPage(*this));
+
+		PausePage controls;
+		controls.Name = "CONTROLS";
+		const auto key = [&](const char* action, const char* keys)
+		{
+			PauseRow row;
+			row.Type = PauseRow::Kind::Info;
+			row.Label = action;
+			row.Detail = keys;
+			controls.Rows.push_back(std::move(row));
+		};
+		key("Accelerate", "W   /   RT");
+		key("Brake  /  reverse", "S   /   B");
+		key("Steer", "A D   /   left stick");
+		key("Boost", "Space   /   A");
+		key("Drift", "Shift   /   X");
+		key("Look  /  look back", "Mouse   Q   /   right stick   R3");
+		key("Camera", "C   /   Back");
+		key("Wreck: detonate  /  respawn", "B   /   Y");
+		key("Song", "Tab next   /   LB previous, RB next");
+		pages.push_back(std::move(controls));
+
+		pause.Build(*this, std::move(theme), std::move(pages));
+		pause.OnSound = [this](bool press) { RaceAudio::PlayUi(GetAudio(), press ? RaceSound::Select : RaceSound::Move, press ? 0.6f : 0.4f); };
 	}
 
 	void RacingRace::LogEvent(const RaceEvent& event)
@@ -363,18 +479,7 @@ namespace Game
 
 		if (paused)
 		{
-			// The songs still change from the pause menu.
-			if (input.Pressed(Pad::Skip))
-			{
-				Music().Skip();
-			}
-
-			if (input.Pressed(Pad::SongPrev))
-			{
-				Music().Previous();
-			}
-
-			return;
+			return; // The pause screen's MUSIC page changes the songs.
 		}
 
 		if (input.Pressed(Pad::Pause))

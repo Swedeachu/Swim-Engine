@@ -4,6 +4,7 @@
 #include "Engine/Systems/Scene/SceneSystem.h"
 #include "Game/Behaviors/BallShooter.h"
 #include "Game/Behaviors/Motion.h"
+#include "Game/ManCat/ManCatScenes.h"
 #include "Game/Racing/RaceCommands.h"
 #include "Game/Scenes/MainMenu.h"
 #include "Game/Scenes/PortalEndless.h"
@@ -36,9 +37,13 @@ namespace Game
 		scenes.RegisterSceneType<RacingLoading>("RacingLoading");
 		scenes.RegisterSceneType<RacingRace>("RacingRace");
 		scenes.RegisterSceneType<RacingPodium>("RacingPodium");
+		scenes.RegisterSceneType<ManCat::ManCatLoading>("ManCatLoading");
+		scenes.RegisterSceneType<ManCat::ManCatMenu>("ManCatMenu");
+		scenes.RegisterSceneType<ManCat::ManCatGame>("ManCat");
 
 		// Takedown Rush has its own loading screen; the engine's only fades to black.
-		for (const char* name : { "RacingMenu", "RacingLoading", "RacingRace", "RacingPodium" })
+		// So does Man Cat.
+		for (const char* name : { "RacingMenu", "RacingLoading", "RacingRace", "RacingPodium", "ManCatLoading", "ManCatMenu", "ManCat" })
 		{
 			Engine::LoadingScreen::AddPlainScene(name);
 		}
@@ -52,6 +57,7 @@ namespace Game
 	void RegisterCommands(Swim::Commands::CommandRegistry& commands)
 	{
 		Racing::RegisterRaceCommands(commands);
+		ManCat::RegisterCommands(commands);
 	}
 
 } // namespace Game

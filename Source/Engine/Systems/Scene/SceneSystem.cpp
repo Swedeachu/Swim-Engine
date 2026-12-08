@@ -252,6 +252,37 @@ namespace Engine
 		ActivateLoaded(it->second, it->first);
 	}
 
+	void SceneSystem::ReleaseScenes()
+	{
+		ExitActive();
+		activeScene.reset();
+		activeSceneId = {};
+		scenes.clear();
+		pendingScene.clear();
+		pendingReload = false;
+		awake = false;
+	}
+
+	void SceneSystem::RebuildScenes(const std::string& activeName)
+	{
+		if (!scenes.empty() || activeScene)
+		{
+			ReleaseScenes();
+		}
+
+		if (Awake() != 0)
+		{
+			std::cerr << "[SceneSystem] Some scenes could not be rebuilt.\n";
+		}
+
+		const std::string& name = !activeName.empty() && scenes.contains(activeName) ? activeName : startupSceneName;
+
+		if (!name.empty() && scenes.contains(name))
+		{
+			SetScene(name);
+		}
+	}
+
 	void SceneSystem::ReloadActiveScene()
 	{
 		if (!activeScene)

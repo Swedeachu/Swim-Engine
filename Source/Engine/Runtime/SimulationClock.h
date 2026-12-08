@@ -57,6 +57,14 @@ namespace Engine
 
 		double GetTimeScale() const { return timeScale; }
 
+		// Slow motion that stays smooth: below a time scale of 1 the fixed step shrinks with
+		// the scale (down to 1/1000 s), so fixed updates and physics still run about once per
+		// rendered frame and ragdolls and bodies move every frame instead of every few. Off by
+		// default (the step is then always the fixed rate's).
+		void SetScaledSteps(bool value) { scaledSteps = value; }
+
+		bool GetScaledSteps() const { return scaledSteps; }
+
 		void SetPaused(bool value);
 
 		bool IsPaused() const { return paused; }
@@ -102,6 +110,7 @@ namespace Engine
 		std::uint32_t maxFixedSteps = 8;
 		double accumulator = 0.0;
 		bool paused = false;
+		bool scaledSteps = false;
 		std::uint32_t pendingSteps = 0;
 		std::array<bool, static_cast<std::size_t>(SimulationDomain::Count)> follows{};
 		double simulated = 0.0;

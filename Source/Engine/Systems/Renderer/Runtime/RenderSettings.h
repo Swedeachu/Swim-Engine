@@ -121,6 +121,9 @@ namespace Engine
 		// no helper lanes, a small high-occupancy program) instead of in its fragment stage.
 		bool DeferredLocalLights = true;
 		bool Transparent = true;		// The Forward+ transparent sort and pass.
+		// Two-phase Hi-Z occlusion culling of the main view's scene draws: last frame's visible set
+		// is drawn first, its depth builds a hierarchical Z, and the rest is tested against it.
+		bool Occlusion = true;
 		bool EnvironmentUpdates = true; // Re-record the environment for feature overlays (clouds); off freezes it.
 
 		// Effects.

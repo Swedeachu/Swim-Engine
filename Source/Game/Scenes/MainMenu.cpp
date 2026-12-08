@@ -15,6 +15,8 @@
 #include "Game/SandboxContent.h"
 
 #include <cmath>
+#include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace Game
@@ -90,7 +92,7 @@ namespace Game
 		motes.Desc.ColorOverLife.Colors = { { { 0.2f, 0.8f, 1.6f, 0.0f }, { 0.35f, 1.1f, 2.0f, 1.0f }, { 0.6f, 0.4f, 1.6f, 0.0f },
 			{ 0.6f, 0.4f, 1.6f, 0.0f } } };
 		const entt::entity drift = CreateEntity("Motes");
-		AddComponent<Engine::Transform>(drift, Engine::Transform({ 2.6f, 0.0f, 1.0f }, glm::vec3(1.0f)));
+		AddComponent<Engine::Transform>(drift, Engine::Transform({ 3.8f, 0.0f, 1.0f }, glm::vec3(1.0f)));
 		AddComponent<Engine::ParticleEmitter>(drift, motes);
 		auto* render = GetRenderServices();
 
@@ -112,7 +114,7 @@ namespace Game
 		for (int i = 0; i < 5; ++i)
 		{
 			rings.push_back(SpawnMesh(*this,
-				{ "Menu ring", torus, i % 2 == 0 ? steel : glow, glm::vec3(3.2f, 0.0f, 0.0f), glm::vec3(1.8f + 0.85f * float(i)) }));
+				{ "Menu ring", torus, i % 2 == 0 ? steel : glow, glm::vec3(4.6f, 0.0f, 0.0f), glm::vec3(1.8f + 0.85f * float(i)) }));
 		}
 	}
 
@@ -142,31 +144,96 @@ namespace Game
 		CreateLabel(*document, root, ui.GetBoldFonts(), "Swim Engine", 60.0f);
 		CreateLabel(*document, root, ui.GetFonts(), "Choose a demo. In a demo, Escape pauses and leads back here.", 20.0f, muted);
 
-		const auto entry = [&](const char* title, const char* description, const std::string& command)
+		// The demos as a grid of cards, two to a row: every one on screen at once, each with a
+		// kind tag, its name and a line on what it shows. A card lights up under the pointer.
+		struct Demo
 		{
-			UiStyle row;
-			row.Gap = 4.0f;
-			row.Padding = { 0, 12, 0, 0 };
-			const auto node = CreateStyledNode(*document, root, row);
-			const auto button = CreateButton(*document, node, std::string(title));
-			document->OnClick(button,
+			const char* Kind;
+			const char* Title;
+			const char* Description;
+			const char* Command;
+			std::uint32_t Accent;
+		};
+
+		constexpr Demo Demos[] = {
+			{ "PLAYGROUND", "Sandbox", "Rendering, lighting, physics and UI playground", "load Sandbox", 0x5fb4ff },
+			{ "EFFECTS", "Ocean & Explosions", "Waves, floating objects and click-to-spawn effects", "load WaterPlayground Ocean & Explosions", 0x3fd4c8 },
+			{ "PUZZLE", "Portal Lab", "A first-person chamber with linked rifts", "load PortalLab Portal Lab", 0xff9a3c },
+			{ "PUZZLE", "Endless Chambers", "Physics chambers without end: flings, gels, vents, streams, sentries and leaps over water",
+				"load PortalEndless Endless Chambers", 0xffc24a },
+			{ "RACING", "Takedown Rush", "Arcade crash racing: takedowns, traffic, boost and ten tracks", "load RacingMenu Takedown Rush", 0xff5a4a },
+			{ "ACTION", "Man Cat", "Rooftop brawler in the rain: freeflow combat, gadgets, grapnel and gliding", "mancat menu", 0x3fd4ff },
+		};
+
+		constexpr std::size_t Columns = 2;
+		UiStyle grid;
+		grid.Gap = 14.0f;
+		grid.Margin = { 0, 22, 0, 10 };
+		const auto gridNode = CreateStyledNode(*document, root, grid);
+		Swim::UI::UiNodeId row{};
+
+		for (std::size_t i = 0; i < std::size(Demos); ++i)
+		{
+			const Demo& demo = Demos[i];
+
+			if (i % Columns == 0)
+			{
+				UiStyle line;
+				line.Flow = UiFlow::Row;
+				line.Gap = 14.0f;
+				row = CreateStyledNode(*document, gridNode, line);
+			}
+
+			UiStyle card;
+			card.Width = UiLength::Pixels(430.0f);
+			card.Height = UiLength::Pixels(118.0f);
+			card.Padding = { 20, 14, 20, 14 };
+			card.Gap = 4.0f;
+			card.Background = UiSrgbHex(0x0c1220, 0.82f);
+			card.CornerRadius = 6.0f;
+			card.BorderWidth = 1.0f;
+			card.BorderColor = UiSrgbHex(0x24324a);
+			card.HitTest = true;
+			card.Focusable = true;
+			card.TransitionSeconds = 0.12f;
+			const auto node = CreateStyledNode(*document, row, card);
+
+			UiStateRule hover;
+			hover.When = UiState::Hovered;
+			hover.Visual.Background = UiSrgbHex(0x152038, 0.95f);
+			hover.Visual.BorderColor = UiSrgbHex(demo.Accent);
+			UiStateRule focus = hover;
+			focus.When = UiState::Focused;
+			UiStateRule press;
+			press.When = UiState::Pressed;
+			press.Visual.Background = UiSrgbHex(0x1d2c4c);
+			press.Visual.BorderColor = UiSrgbHex(demo.Accent);
+			document->SetStateRules(node, { hover, focus, press });
+
+			UiStyle kind;
+			kind.TextColor = UiSrgbHex(demo.Accent);
+			CreateLabel(*document, node, ui.GetBoldFonts(), demo.Kind, 13.0f, kind);
+			CreateLabel(*document, node, ui.GetBoldFonts(), demo.Title, 27.0f);
+			UiStyle text = muted;
+			text.Width = UiLength::Percent(1.0f);
+			text.TextWrap = Swim::Text::TextWrap::Word;
+			CreateLabel(*document, node, ui.GetFonts(), demo.Description, 15.0f, text);
+			const std::string command = demo.Command;
+			document->OnClick(node,
 				[this, command]
 				{
 					sounds.Play("select");
 					DispatchCommand(command);
 				});
+		}
 
-			if (*description)
+		const auto quit = CreateButton(*document, root, "Quit");
+		document->OnClick(quit,
+			[this]
 			{
-				CreateLabel(*document, node, ui.GetFonts(), description, 16.0f, muted);
-			}
-		};
-		entry("Sandbox", "Rendering, lighting, physics and UI playground", "load Sandbox");
-		entry("Ocean & Explosions", "Waves, floating objects and click-to-spawn effects", "load WaterPlayground Ocean & Explosions");
-		entry("Portal Lab", "A first-person chamber with linked rifts", "load PortalLab Portal Lab");
-		entry("Endless Chambers", "Physics chambers without end: flings, gels, vents, streams, sentries and leaps over water", "load PortalEndless Endless Chambers");
-		entry("Takedown Rush", "Arcade crash racing: takedowns, traffic, boost and ten tracks", "load RacingMenu Takedown Rush");
-		entry("Quit", "", "quit");
+				sounds.Play("select");
+				DispatchCommand("quit");
+			});
 
 		Engine::UiCanvas canvas;
 		canvas.Document = document;

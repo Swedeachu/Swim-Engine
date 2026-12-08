@@ -108,6 +108,12 @@ namespace Engine
 
 		void ReloadActiveScene();
 
+		// Device-loss recovery: exits the active scene and destroys every loaded instance (they
+		// hold GPU handles of the old renderer). RebuildScenes then makes fresh instances from
+		// the catalog and enters the named scene (else the startup scene).
+		void ReleaseScenes();
+		void RebuildScenes(const std::string& activeName);
+
 		// How long a frame may spend on what the active scene still has to load. With 0 (the
 		// default, for tools and tests) all of it is done at the start of the next frame.
 		void SetLoadingBudget(double seconds) { loadingBudget = seconds; }

@@ -221,6 +221,26 @@ namespace Engine
 		}
 	}
 
+	R::HzbBuilder& FrameRenderer::Impl::SceneHzbBuilder()
+	{
+		if (!sceneHzbBuilder)
+		{
+			if (!hzbProgram.Pipeline)
+			{
+				hzbProgram = shaders.LoadCompute("HzbReduce");
+			}
+
+			R::HzbBuilderDesc hzbDesc;
+			hzbDesc.ReducePipeline = hzbProgram.Pipeline.get();
+			hzbDesc.Layout = hzbProgram.Layout.get();
+			hzbDesc.Space = hzbProgram.Space;
+			hzbDesc.DebugName = "Scene HZB";
+			sceneHzbBuilder = std::make_unique<R::HzbBuilder>(hzbDesc);
+		}
+
+		return *sceneHzbBuilder;
+	}
+
 	void FrameRenderer::Impl::RecordVisibility(const SceneInputs& in, ScenePasses& out)
 	{
 		const auto& settings = in.Settings;
@@ -231,7 +251,36 @@ namespace Engine
 		visibilityFrame.IndexPages = in.IndexPages;
 		visibilityFrame.ReadStats = false;
 		visibilityFrame.ZeroUnusedCommands = R::NeedsZeroedCommands(drawPath);
+		// Two-phase Hi-Z occlusion: the early phase here, the late one once the early set's depth
+		// is down (RecordForward), and a Single cull for the transparent bin.
+		out.TwoPhase = settings.Occlusion && !in.MsaaTargets && forward->SupportsTwoPhaseOcclusion(in.Graph, in.Targets);
+
+		if (out.TwoPhase)
+		{
+			auto transparentFrame = visibilityFrame;
+			out.TransparentVisible = transparentVisibility->Record(in.Graph, in.Scene, in.Geometry, transparentFrame);
+			visibilityFrame.Phase = R::VisibilityPhase::Early;
+		}
+
 		out.Visible = visibility->Record(in.Graph, in.Scene, in.Geometry, visibilityFrame);
+
+		if (out.TwoPhase)
+		{
+			out.Forward.LateVisibility = [this, &in, &out, visibilityFrame](R::RenderGraph& g, R::GraphTexture depth) mutable
+			{
+				out.SceneHzb = SceneHzbBuilder().Record(g, depth);
+				visibilityFrame.Phase = R::VisibilityPhase::Late;
+				visibilityFrame.Hzb = &*out.SceneHzb;
+				out.LateVisible = visibility->Record(g, in.Scene, in.Geometry, visibilityFrame);
+				return &*out.LateVisible;
+			};
+			out.Forward.TransparentVisibility = &*out.TransparentVisible;
+		}
+		else
+		{
+			out.Forward.LateVisibility = {};
+			out.Forward.TransparentVisibility = nullptr;
+		}
 
 		auto& grid = out.Grid;
 		grid.ViewportWidth = in.Width;
@@ -318,7 +367,11 @@ namespace Engine
 				{
 					if (!hzbBuilder)
 					{
-						hzbProgram = shaders.LoadCompute("HzbReduce");
+						if (!hzbProgram.Pipeline)
+						{
+							hzbProgram = shaders.LoadCompute("HzbReduce");
+						}
+
 						R::HzbBuilderDesc hzbDesc;
 						hzbDesc.ReducePipeline = hzbProgram.Pipeline.get();
 						hzbDesc.Layout = hzbProgram.Layout.get();

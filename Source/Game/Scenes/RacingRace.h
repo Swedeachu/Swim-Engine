@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Engine/Runtime/PauseMenu.h"
+#include "Game/ThemedPause.h"
 #include "Engine/Systems/Scene/Scene.h"
 #include "Engine/Systems/Scene/SceneLook.h"
 #include "Game/Racing/RaceAudio.h"
@@ -51,7 +51,8 @@ namespace Game
 		void LogResults();
 
 		Engine::SceneLook look;
-		Engine::PauseMenu pause;
+		ThemedPause pause;
+		void BuildPause(const std::string& title);
 		std::unique_ptr<Racing::Track> track;
 		Racing::TrackScenery scenery;
 		Racing::RaceLook raceLook;

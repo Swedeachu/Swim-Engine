@@ -610,6 +610,8 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(UnderwaterMedium SOURCE Source/Shaders/Slang/Water/Underwater.slang)
 	swim_add_runtime_shader(UnderwaterLens SOURCE Source/Shaders/Slang/Water/Underwater.slang DEFINES UNDERWATER_LENS=1)
 	swim_add_runtime_shader(Lightning SOURCE Source/Shaders/Slang/Features/Lightning.slang)
+	# Human-scale electric arcs (Engine::ElectricArcs).
+	swim_add_runtime_shader(ElectricArcs SOURCE Source/Shaders/Slang/Features/ElectricArcs.slang)
 	# Fire, smoke, heat haze and molten surfaces (Engine::PyroVolumes, Engine::LavaSurface, Engine::BlockFire).
 	swim_add_runtime_shader(PyroVolumes SOURCE Source/Shaders/Slang/Features/PyroVolumes.slang)
 	swim_add_runtime_shader(LavaSurface SOURCE Source/Shaders/Slang/Features/LavaSurface.slang)
@@ -626,6 +628,8 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	# Highlight outlines (Engine::Outline).
 	swim_add_runtime_shader(OutlineMask SOURCE Source/Shaders/Slang/Features/Outline.slang)
 	swim_add_runtime_shader(OutlineComposite SOURCE Source/Shaders/Slang/Features/Outline.slang DEFINES OUTLINE_COMPOSITE=1)
+	# A detective's scan of the finished frame (Engine::ScanVision).
+	swim_add_runtime_shader(ScanVision SOURCE Source/Shaders/Slang/Features/ScanVision.slang)
 	# The opaque scene copied before the transparent pass (RenderGeometryResources::SceneCopy).
 	swim_add_runtime_shader(SceneCopy SOURCE Source/Shaders/Slang/Features/SceneCopy.slang)
 	# Non-temporal anti-aliasing and sharpening (RenderSettings::AntiAliasing / Sharpening).

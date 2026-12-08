@@ -254,6 +254,7 @@ namespace Engine
 		std::unique_ptr<R::GpuVisibility> probeVisibility;	// Reflection probe capture views (own LOD history).
 		std::unique_ptr<R::GpuVisibility> planarVisibility; // Planar reflection captures (own LOD history).
 		std::unique_ptr<R::GpuVisibility> portalVisibility; // Views through portals.
+		std::unique_ptr<R::GpuVisibility> transparentVisibility; // The main view's transparent bin under occlusion.
 		RenderPortalFrame portals;
 		bool portalsFailed = false; // Their program failed: logged once, not drawn again.
 		std::uint32_t visibilitySlots = 0;
@@ -402,6 +403,8 @@ namespace Engine
 			std::uint32_t width, std::uint32_t height);
 		RuntimeComputeProgram hzbProgram; // Loaded with the first feature that uses occlusion.
 		std::unique_ptr<R::HzbBuilder> hzbBuilder;
+		std::unique_ptr<R::HzbBuilder> sceneHzbBuilder; // The main view's two-phase occlusion.
+		R::HzbBuilder& SceneHzbBuilder();
 
 		struct PendingProgram
 		{
@@ -480,7 +483,13 @@ namespace Engine
 		struct ScenePasses
 		{
 			std::optional<R::ShadowGraphResources> Shadows;
-			std::optional<R::VisibilityGraphResources> Visible;
+			std::optional<R::VisibilityGraphResources> Visible; // Single, or the early phase with occlusion.
+			// Two-phase occlusion (RenderSettings::Occlusion): the HZB of the early depth, the late
+			// phase tested against it, and the transparent bin's own Single cull.
+			std::optional<R::HzbGraphResources> SceneHzb;
+			std::optional<R::VisibilityGraphResources> LateVisible;
+			std::optional<R::VisibilityGraphResources> TransparentVisible;
+			bool TwoPhase = false;
 			R::ClusterGridDesc Grid;
 			std::optional<R::ClusterGraphResources> Clusters;
 			R::ForwardPlusFrame Forward;

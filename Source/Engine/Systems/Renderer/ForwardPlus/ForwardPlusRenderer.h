@@ -77,7 +77,16 @@ namespace Swim::Render
 	{
 		const GpuSceneGraphResources* Scene = nullptr;
 		const GeometryGraphResources* Geometry = nullptr;
-		const VisibilityGraphResources* Visibility = nullptr; // Single or late phase, with ForwardPlusBinCount material bins.
+		const VisibilityGraphResources* Visibility = nullptr; // Single or early phase, with ForwardPlusBinCount material bins.
+		// Two-phase occlusion (only when Visibility is an early phase; then the depth prepass, one
+		// sample and a sampleable depth are required). With it,
+		// Visibility is the early phase: its opaque bin is prepassed, then LateVisibility is called
+		// once with the depth so far and returns the late phase (built against that depth's HZB),
+		// whose opaque bin gets a second prepass. The opaque pass draws both sets.
+		// TransparentVisibility (a Single phase, required with LateVisibility) supplies the
+		// transparent bin, so the back-to-front sort sees every transparent draw at once.
+		std::function<const VisibilityGraphResources*(RenderGraph& graph, GraphTexture depth)> LateVisibility;
+		const VisibilityGraphResources* TransparentVisibility = nullptr;
 		std::vector<ForwardPlusPageSlot> PageSlots;			  // Same order as VisibilityFrameDesc::IndexPages.
 		const GpuMaterialGraphResources* Materials = nullptr;
 		Rhi::DescriptorTable* Bindless = nullptr; // BindlessResourceTable::GetTable() (ForwardPlusBindlessSpace).
@@ -223,6 +232,10 @@ namespace Swim::Render
 
 		bool UsesDepthPrepass() const { return desc.DepthPrepass.Pipeline != nullptr; }
 
+		// Whether a frame drawn into these targets can use two-phase occlusion
+		// (ForwardPlusFrame::LateVisibility): a depth prepass, one sample and a sampleable depth.
+		bool SupportsTwoPhaseOcclusion(const RenderGraph& graph, const ForwardPlusTargets& targets) const;
+
 		bool SupportsBackDepth() const { return desc.BackDepth.Pipeline != nullptr; }
 
 		// Draw capacities for GpuVisibilityDesc::MaterialBinCapacities.
@@ -256,7 +269,7 @@ namespace Swim::Render
 		void PrepareFrame(Recording& r) const;
 		void BindEnvironment(Recording& r) const;
 		void BindShadows(Recording& r) const;
-		void RecordDepthPrepass(Recording& r) const;
+		void RecordDepthPrepass(Recording& r, std::size_t set, bool loadDepth) const;
 		void RecordBackDepth(Recording& r) const;
 		void RecordOpaque(Recording& r) const;
 		void RecordLocalLights(Recording& r) const;

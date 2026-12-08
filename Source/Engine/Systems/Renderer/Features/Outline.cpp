@@ -19,6 +19,7 @@ namespace Engine
 			std::array<Float4, 4> ViewProjection;
 			std::uint32_t Rect[4];
 			std::uint32_t Size[4];
+			std::uint32_t Mask[4]; // x: scale; yz: the mask's size.
 		};
 
 		struct ObjectData
@@ -27,6 +28,7 @@ namespace Engine
 			Float4 Color, Rim, Params;
 			std::uint32_t Range[4];
 			std::uint32_t SphereRange[4];
+			Float4 Bounds; // Screen rectangle in pixels: min x, min y, max x, max y.
 		};
 
 		constexpr float MaxWidth = 8.0f;
@@ -114,6 +116,7 @@ namespace Engine
 		std::vector<Float4> triangles;
 		std::vector<Float4> boxes;
 		std::vector<Float4> spheres;
+		std::vector<Float4> capsules;
 		float minX = std::numeric_limits<float>::max(), minY = minX, maxX = -minX, maxY = -minX;
 		float radius = 0.0f;
 		const auto& vp = view.ViewProjection;
@@ -122,7 +125,7 @@ namespace Engine
 		{
 			const auto& shape = entry.Shape;
 
-			if (shape.Triangles.size() < 3 && shape.Boxes.empty() && shape.Spheres.empty())
+			if (shape.Triangles.size() < 3 && shape.Boxes.empty() && shape.Spheres.empty() && shape.Capsules.empty())
 			{
 				continue;
 			}
@@ -153,8 +156,17 @@ namespace Engine
 				grow({ sphere.Center[0] - sphere.Radius, sphere.Center[1] - sphere.Radius, sphere.Center[2] - sphere.Radius });
 				grow({ sphere.Center[0] + sphere.Radius, sphere.Center[1] + sphere.Radius, sphere.Center[2] + sphere.Radius });
 			}
+			for (const auto& capsule : shape.Capsules)
+			{
+				for (const auto& end : { capsule.A, capsule.B })
+				{
+					grow({ end[0] - capsule.Radius, end[1] - capsule.Radius, end[2] - capsule.Radius });
+					grow({ end[0] + capsule.Radius, end[1] + capsule.Radius, end[2] + capsule.Radius });
+				}
+			}
 
 			bool behind = false;
+			float ownMinX = std::numeric_limits<float>::max(), ownMinY = ownMinX, ownMaxX = -ownMinX, ownMaxY = -ownMinX;
 			for (int corner = 0; corner < 8; ++corner)
 			{
 				const auto world =
@@ -171,19 +183,29 @@ namespace Engine
 
 				const float px = (x / w * 0.5f + 0.5f) * float(view.Width);
 				const float py = (0.5f - y / w * 0.5f) * float(view.Height);
-				minX = std::min(minX, px);
-				maxX = std::max(maxX, px);
-				minY = std::min(minY, py);
-				maxY = std::max(maxY, py);
+				ownMinX = std::min(ownMinX, px);
+				ownMaxX = std::max(ownMaxX, px);
+				ownMinY = std::min(ownMinY, py);
+				ownMaxY = std::max(ownMaxY, py);
 			}
 
 			if (behind)
 			{
-				minX = minY = 0.0f;
-				maxX = float(view.Width);
-				maxY = float(view.Height);
+				ownMinX = ownMinY = 0.0f;
+				ownMaxX = float(view.Width);
+				ownMaxY = float(view.Height);
 			}
 
+			// Entirely off screen: nothing to outline.
+			if (ownMaxX < 0.0f || ownMaxY < 0.0f || ownMinX > float(view.Width) || ownMinY > float(view.Height))
+			{
+				continue;
+			}
+
+			minX = std::min(minX, ownMinX);
+			maxX = std::max(maxX, ownMaxX);
+			minY = std::min(minY, ownMinY);
+			maxY = std::max(maxY, ownMaxY);
 			const float width = std::clamp(shape.Width, 0.0f, MaxWidth);
 			radius = std::max(radius, width);
 			ObjectData object{};
@@ -198,6 +220,15 @@ namespace Engine
 			object.Range[3] = static_cast<std::uint32_t>(shape.Boxes.size());
 			object.SphereRange[0] = static_cast<std::uint32_t>(spheres.size());
 			object.SphereRange[1] = static_cast<std::uint32_t>(shape.Spheres.size());
+			object.SphereRange[2] = static_cast<std::uint32_t>(capsules.size() / 2);
+			object.SphereRange[3] = static_cast<std::uint32_t>(shape.Capsules.size());
+
+			for (const auto& capsule : shape.Capsules)
+			{
+				capsules.push_back({ capsule.A[0], capsule.A[1], capsule.A[2], capsule.Radius });
+				capsules.push_back({ capsule.B[0], capsule.B[1], capsule.B[2], 0.0f });
+			}
+			object.Bounds = { ownMinX - 1.0f, ownMinY - 1.0f, ownMaxX + 1.0f, ownMaxY + 1.0f };
 
 			for (const auto& sphere : shape.Spheres)
 			{
@@ -243,6 +274,12 @@ namespace Engine
 			spheres.push_back({ 0, 0, 0, 0 });
 		}
 
+		if (capsules.empty())
+		{
+			capsules.push_back({ 0, 0, 0, 0 });
+			capsules.push_back({ 0, 0, 0, 0 });
+		}
+
 		FrameData frame{};
 		frame.Forward = { view.Forward[0], view.Forward[1], view.Forward[2], view.TanHalfFovX };
 		frame.Right = { view.Right[0], view.Right[1], view.Right[2], view.TanHalfFovY };
@@ -262,6 +299,9 @@ namespace Engine
 		frame.Size[1] = view.Height;
 		frame.Size[2] = static_cast<std::uint32_t>(std::ceil(radius)) + 1u;
 		frame.Size[3] = static_cast<std::uint32_t>(data.size());
+		frame.Mask[0] = maskScale;
+		frame.Mask[1] = (frame.Rect[2] + maskScale - 1u) / maskScale;
+		frame.Mask[2] = (frame.Rect[3] + maskScale - 1u) / maskScale;
 
 		auto& graph = context.Graph();
 		const auto usage = Swim::Rhi::BufferUsage::Storage;
@@ -270,16 +310,18 @@ namespace Engine
 		const auto triangleBuffer = graph.CreateUpload(std::as_bytes(std::span(triangles)), "Outline triangles", usage, 16);
 		const auto boxBuffer = graph.CreateUpload(std::as_bytes(std::span(boxes)), "Outline boxes", usage, 16);
 		const auto sphereBuffer = graph.CreateUpload(std::as_bytes(std::span(spheres)), "Outline spheres", usage, 16);
-		const auto mask = context.CreateTexture(Swim::Rhi::Format::RGBA16Float, frame.Rect[2], frame.Rect[3], "Outline mask");
+		const auto capsuleBuffer = graph.CreateUpload(std::as_bytes(std::span(capsules)), "Outline capsules", usage, 16);
+		const auto mask = context.CreateTexture(Swim::Rhi::Format::RGBA16Float, frame.Mask[1], frame.Mask[2], "Outline mask");
 		context.Compute("OutlineMask")
 			.Buffer("Frame", frameBuffer)
 			.Buffer("Objects", objectBuffer)
 			.Buffer("Triangles", triangleBuffer)
 			.Buffer("Boxes", boxBuffer)
 			.Buffer("Spheres", sphereBuffer)
+			.Buffer("Capsules", capsuleBuffer)
 			.Texture("Depth", context.Depth())
 			.Storage("Mask", mask)
-			.Dispatch(frame.Rect[2], frame.Rect[3]);
+			.Dispatch(frame.Mask[1], frame.Mask[2]);
 		const auto output = context.CreateColorTarget("Outline");
 		context.Compute("OutlineComposite")
 			.Buffer("Frame", frameBuffer)

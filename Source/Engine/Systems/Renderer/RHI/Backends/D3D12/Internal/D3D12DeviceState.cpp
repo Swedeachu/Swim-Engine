@@ -11,7 +11,7 @@ namespace Swim::RhiD3D12
 
 	D3D12DescriptorHeap::D3D12DescriptorHeap(
 		ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint32_t capacityValue, bool shaderVisible, std::string_view name)
-		: capacity(capacityValue)
+		: capacity(capacityValue), name(name)
 	{
 		D3D12_DESCRIPTOR_HEAP_DESC desc{};
 		desc.Type = type;
@@ -47,11 +47,13 @@ namespace Swim::RhiD3D12
 					freeRanges.emplace(start + count, remaining);
 				}
 
+				used += count;
 				return start;
 			}
 		}
 
-		throw std::runtime_error("D3D12 descriptor heap is full");
+		throw std::runtime_error("D3D12 descriptor heap '" + name + "' is full (" + std::to_string(used) + " of " +
+			std::to_string(capacity) + " in use, " + std::to_string(freeRanges.size()) + " free ranges, " + std::to_string(count) + " asked)");
 	}
 
 	void D3D12DescriptorHeap::Free(std::uint32_t index, std::uint32_t count)
@@ -62,6 +64,7 @@ namespace Swim::RhiD3D12
 		}
 
 		std::scoped_lock lock(mutex);
+		used -= std::min(used, count);
 		auto [range, inserted] = freeRanges.emplace(index, count);
 
 		if (const auto next = std::next(range); next != freeRanges.end() && range->first + range->second == next->first)
@@ -324,6 +327,54 @@ namespace Swim::RhiD3D12
 	{
 		std::scoped_lock lock(mutex);
 		return entries.size();
+	}
+
+	std::uint32_t D3D12SamplerBlocks::Acquire(
+		ID3D12Device* device, D3D12DescriptorHeap& heap, const Key& key, std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> sources)
+	{
+		std::scoped_lock lock(mutex);
+
+		if (const auto found = entries.find(key); found != entries.end())
+		{
+			++found->second.References;
+			return found->second.Index;
+		}
+
+		const auto count = static_cast<std::uint32_t>(key.size());
+		const auto index = heap.Allocate(count);
+
+		for (std::uint32_t element = 0; element < count; ++element)
+		{
+			if (key[element] == 0 || sources[element].ptr == 0)
+			{
+				D3D12_SAMPLER_DESC sampler{};
+				sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+				sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+				sampler.MaxLOD = D3D12_FLOAT32_MAX;
+				device->CreateSampler(&sampler, heap.Cpu(index + element));
+			}
+			else
+			{
+				device->CopyDescriptorsSimple(1, heap.Cpu(index + element), sources[element], D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+			}
+		}
+
+		entries.emplace(key, Entry{ index, 1 });
+		return index;
+	}
+
+	void D3D12SamplerBlocks::Release(D3D12DescriptorHeap& heap, const Key& key)
+	{
+		std::scoped_lock lock(mutex);
+		const auto found = entries.find(key);
+
+		if (found == entries.end() || --found->second.References != 0)
+		{
+			return;
+		}
+
+		heap.Free(found->second.Index, static_cast<std::uint32_t>(key.size()));
+		entries.erase(found);
 	}
 
 	D3D12Placement::~D3D12Placement()

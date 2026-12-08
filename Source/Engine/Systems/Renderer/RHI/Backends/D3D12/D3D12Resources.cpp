@@ -336,6 +336,7 @@ namespace Swim::RhiD3D12
 		sampler.MaxLOD = desc.MaxLod;
 		slot = state->CpuSamplers->Allocate();
 		state->Device->CreateSampler(&sampler, state->CpuSamplers->Cpu(slot));
+		serial = state->NextSamplerSerial++;
 	}
 
 	D3D12Sampler::~D3D12Sampler()

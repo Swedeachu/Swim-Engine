@@ -134,10 +134,14 @@ namespace Swim::RhiD3D12
 
 		D3D12_CPU_DESCRIPTOR_HANDLE GetCpu() const { return state->CpuSamplers->Cpu(slot); }
 
+		// Unique for the device's life (never reused): keys shared shader-visible sampler ranges.
+		std::uint64_t GetSerial() const { return serial; }
+
 	  private:
 		std::shared_ptr<D3D12DeviceState> state;
 		Rhi::SamplerDesc desc;
 		std::uint32_t slot = D3D12DescriptorHeap::Invalid;
+		std::uint64_t serial = 0;
 	};
 
 	// Timelines, fences and binary semaphores are all ID3D12Fence values.

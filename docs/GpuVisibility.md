@@ -93,6 +93,16 @@ Early cull  -> draw (clear color/depth) -> HzbBuilder -> Late cull -> draw (load
 
 A `Single` phase keeps the pre-occlusion behavior (no HZB, history untouched).
 
+### Runtime wiring
+
+The main view's scene draws use it (2026-12-07; `RenderSettings::Occlusion`, toggle `visibility.occlusion`, on by default) whenever the frame has a depth prepass, one sample and a sampleable depth:
+
+1. `RecordVisibility` records the early phase and, from a second `GpuVisibility` ("Transparent visibility"), a Single phase for the transparent bin, so the back-to-front sort sees every transparent draw at once.
+2. Forward+ draws the early opaque set into the depth prepass, then calls `ForwardPlusFrame::LateVisibility` with that depth: the frame renderer builds the scene HZB (`HzbBuilder`, "Scene HZB") and records the late phase against it.
+3. A second prepass ("late depth prepass") lays down the late set's depth; the opaque pass, back depth and shading draw both sets.
+
+Frames copied from the main one for probes, mirrors and portals swap in a Single phase of their own and ignore the late hook. Camera cuts reset the history through `GpuViewFlags::CameraCut`. Render features with `UsesOcclusion` still get an HZB of the full prepass depth before the opaque pass.
+
 ## Drawing the bins, and the no-count fallback
 
 `DrawVisibilityBin(list, commands, counts, bins, bin, path)` (`VisibilityDraws.h`) issues one bin after the caller has bound the pipeline, descriptors and the bin's index page. `SelectVisibilityDrawPath(capabilities)` chooses the path, and a device only gets the fallback when it genuinely lacks `IndirectCount`:
@@ -154,5 +164,4 @@ The view record, bin ranges and page table are small per-frame uploads, so the C
 ## Not yet done
 
 - A GPU timing benchmark for occlusion on real scenes, per-view histories for several views of one scene (one `GpuVisibility` per view today), and meshlet/cone culling.
-- The engine runtime constructing `GpuScene` + `GpuVisibility` and drawing the world from them (item 56 then retires `SceneBVH` visibility and the CPU visible list).
 - Shadow views share one `GpuVisibility` instance with its own material bins (Opaque, Masked, Excluded) and reset LOD history per view (`ResetLodHistory`); occlusion culling for shadow casters is not implemented.

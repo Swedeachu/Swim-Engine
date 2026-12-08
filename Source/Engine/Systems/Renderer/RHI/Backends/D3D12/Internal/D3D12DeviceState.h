@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -186,6 +187,35 @@ namespace Swim::RhiD3D12
 		D3D12_GPU_DESCRIPTOR_HANDLE gpuStart{};
 		std::mutex mutex;
 		std::map<std::uint32_t, std::uint32_t> freeRanges; // start -> count
+		std::string name;
+		std::uint32_t used = 0;
+	};
+
+	// Shader-visible sampler ranges shared by every descriptor table holding the same samplers in
+	// the same order. D3D12 caps the shader-visible sampler heap at 2048 descriptors, and a frame
+	// creates hundreds of tables that mostly bind the same one or two samplers: one range per
+	// distinct set instead of one per table. A key element is a sampler's serial (0: the null
+	// point-clamp sampler of a partially bound element).
+	class D3D12SamplerBlocks
+	{
+
+	  public:
+		using Key = std::vector<std::uint64_t>;
+
+		// The heap index of the set's range, copied from sources (one per key element) when new.
+		std::uint32_t Acquire(ID3D12Device* device, D3D12DescriptorHeap& heap, const Key& key,
+			std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> sources);
+		void Release(D3D12DescriptorHeap& heap, const Key& key);
+
+	  private:
+		struct Entry
+		{
+			std::uint32_t Index = 0;
+			std::uint32_t References = 0;
+		};
+
+		std::mutex mutex;
+		std::map<Key, Entry> entries;
 	};
 
 	// Everything the backend objects of one device share. Objects hold it by shared_ptr so it
@@ -211,6 +241,8 @@ namespace Swim::RhiD3D12
 		std::unique_ptr<D3D12DescriptorHeap> CpuSamplers;
 		std::unique_ptr<D3D12DescriptorHeap> Views;	   // Shader-visible CBV/SRV/UAV.
 		std::unique_ptr<D3D12DescriptorHeap> Samplers; // Shader-visible samplers.
+		D3D12SamplerBlocks SamplerBlocks;			   // Ranges of Samplers shared by equal sampler sets.
+		std::atomic<std::uint64_t> NextSamplerSerial{ 1 };
 
 		// The pipeline disk cache: PSOs by a hash of everything they are built from. The library
 		// reads from Blob, which lives as long as the library.

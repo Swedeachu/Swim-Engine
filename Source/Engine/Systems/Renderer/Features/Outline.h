@@ -39,11 +39,20 @@ namespace Engine
 			float Radius = 0.5f;
 		};
 
+		// A rod with round ends (a bone, a pipe): every point within Radius of the segment A-B.
+		struct Capsule
+		{
+			std::array<float, 3> A{ 0.0f, 0.0f, 0.0f };
+			std::array<float, 3> B{ 0.0f, 1.0f, 0.0f };
+			float Radius = 0.1f;
+		};
+
 		struct Object
 		{
 			std::vector<std::array<float, 3>> Triangles; // Local-space positions, three per triangle.
 			std::vector<Box> Boxes;						 // Local-space boxes.
 			std::vector<Sphere> Spheres;				 // Local-space; the transform may stretch them.
+			std::vector<Capsule> Capsules;				 // Local-space; keep the transform unscaled for these.
 			// Local to world, row-major 3x4 (world = M * float4(local, 1)): rotation, scale and
 			// translation.
 			std::array<float, 12> Transform{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
@@ -68,6 +77,10 @@ namespace Engine
 
 		void Clear();
 
+		// The mask's resolution divisor: 1 exact, 2 half (a quarter of the rays; outlines a
+		// touch softer). For crowds of shapes (an x-ray of every body in sight).
+		void SetMaskScale(std::uint32_t scale) { maskScale = scale < 1u ? 1u : (scale > 2u ? 2u : scale); }
+
 		std::string_view GetName() const override { return "Outline"; }
 
 		RenderFeatureStage GetStage() const override { return RenderFeatureStage::AfterPostProcess; }
@@ -84,6 +97,7 @@ namespace Engine
 
 		std::vector<Entry> objects;
 		std::uint32_t nextHandle = 1;
+		std::uint32_t maskScale = 1;
 
 	};
 

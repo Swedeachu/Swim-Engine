@@ -238,6 +238,10 @@ namespace Engine
 		void UpdateFpsCounter(double realDelta);
 
 		void ReleaseRenderer();
+		// Device-loss recovery: the frame that hit the loss only marks it; the next tick tears the
+		// scenes and the renderer down, makes a new device and renderer, and rebuilds the scenes
+		// (the active one is entered again from scratch).
+		void RecoverRenderDevice();
 
 		std::string GetWindowTitle() const;
 
@@ -284,6 +288,10 @@ namespace Engine
 		static constexpr std::uint32_t MaxFailedFrames = 300; // Consecutive render failures before stopping.
 		std::uint32_t failedFrames = 0;
 		std::string lastFrameError;
+		bool deviceLossPending = false;
+		bool simulateDeviceLoss = false; // render_device_lost: the next frame throws a device loss.
+		std::uint32_t deviceRecoveries = 0;
+		static constexpr std::uint32_t MaxDeviceRecoveries = 5; // Per session; a device that keeps dying stops the engine.
 		bool started{ false };
 		bool minimized{ false };
 		bool ownsWindow{ true };

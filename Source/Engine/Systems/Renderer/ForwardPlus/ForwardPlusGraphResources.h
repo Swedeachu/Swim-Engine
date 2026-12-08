@@ -22,6 +22,7 @@ namespace Swim::Render
 		GraphTexture Reflectance;	// ForwardPlusTargets::Reflectance, or the transient one.
 		GraphTexture Specular;		// ForwardPlusTargets::Specular, or the transient one.
 		GraphPass DepthPrepass;		// Invalid without ForwardPlusRendererDesc::DepthPrepass.
+		GraphPass LateDepthPrepass; // Two-phase occlusion: the late set's prepass (else invalid).
 		GraphPass BackDepthPass;	// Invalid without ForwardPlusTargets::BackDepth.
 		GraphPass OpaquePass;
 		GraphTexture Material;	  // Deferred local lights only: base colour + metalness (transient).

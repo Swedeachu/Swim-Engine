@@ -1049,6 +1049,16 @@ namespace Engine
 
 		RunDeferredCommands();
 
+		if (deviceLossPending)
+		{
+			RecoverRenderDevice();
+
+			if (!running)
+			{
+				return false;
+			}
+		}
+
 		if (!benchSteps.empty() && !profiler.IsCapturing())
 		{
 			AdvanceBench();
@@ -1461,6 +1471,13 @@ namespace Engine
 		try
 		{
 			const auto renderStart = std::chrono::steady_clock::now();
+
+			if (simulateDeviceLoss)
+			{
+				simulateDeviceLoss = false;
+				throw Swim::Rhi::DeviceLostError();
+			}
+
 			const bool rendered = frameRenderer->Render(input);
 
 			if (framePacing)
@@ -1493,6 +1510,19 @@ namespace Engine
 		}
 		catch (const std::exception& error)
 		{
+			// A lost device is recreated at the start of the next tick (RecoverRenderDevice).
+			if (dynamic_cast<const Swim::Rhi::DeviceLostError*>(&error) && renderDevice)
+			{
+				if (!deviceLossPending)
+				{
+					std::cerr << "[Render] Device lost: " << error.what() << '\n';
+					LogDeviceLoss(renderDevice->GetDevice());
+				}
+
+				deviceLossPending = true;
+				return;
+			}
+
 			// One bad frame (a broken camera, a bad edit) is skipped; only a renderer that keeps
 			// failing stops the engine. Each new message is logged once.
 			++failedFrames;
@@ -1624,6 +1654,107 @@ namespace Engine
 			profiler.Add("frame", present.Async ? "Present call (present thread)" : "Present call (main thread)", present.CallMilliseconds);
 			profiler.Add("frame", "Waited for the previous present", present.WaitMilliseconds);
 		}
+	}
+
+	void SwimEngine::RecoverRenderDevice()
+	{
+		deviceLossPending = false;
+
+		if (++deviceRecoveries > MaxDeviceRecoveries)
+		{
+			std::cerr << "[Render] The device was lost " << deviceRecoveries << " times; stopping\n";
+			running = false;
+			return;
+		}
+
+		std::cerr << "[Render] Recovering from device loss (" << deviceRecoveries << "/" << MaxDeviceRecoveries << ")\n";
+		const auto started = std::chrono::steady_clock::now();
+		std::string sceneName;
+
+		// As at exit: finish queued jobs, retire the GPU work once (a lost device still throws),
+		// and detach the bridge before the scenes and their registries go.
+		if (jobSystem && jobSystem->IsRunning())
+		{
+			jobSystem->RunMainThreadJobs();
+			jobSystem->WaitForAll();
+		}
+
+		try
+		{
+			if (renderDevice)
+			{
+				renderDevice->WaitIdle();
+			}
+		}
+		catch (const std::exception&)
+		{
+		}
+
+		if (renderBridge)
+		{
+			renderBridge->Detach();
+		}
+
+		if (sceneSystem)
+		{
+			sceneName = sceneSystem->GetActiveSceneName();
+			// Scenes own GPU handles (meshes, materials, features): they go before the renderer.
+			sceneSystem->ReleaseScenes();
+		}
+
+		try
+		{
+			// Native children of a lost device are destroyed without throwing (the RHI contract);
+			// the pipeline cache is not saved from a lost device.
+			renderBridge.reset();
+			renderToggles.reset();
+			loadingScreen.reset();
+			consoleOverlay.reset();
+			console.reset();
+			uiRuntime.reset();
+			renderServices = {};
+
+			if (framePacing)
+			{
+				framePacing->SetDevice(nullptr);
+			}
+
+			if (renderQuality)
+			{
+				renderQuality->SetSettings(nullptr);
+			}
+
+			shaderHotReload.reset();
+			frameRenderer.reset();
+			renderDevice.reset();
+		}
+		catch (const std::exception& error)
+		{
+			std::cerr << "[Render] Teardown after device loss: " << error.what() << '\n';
+		}
+
+		if (InitRenderer() != 0)
+		{
+			std::cerr << "[Render] Could not recreate the renderer after device loss; stopping\n";
+			running = false;
+			return;
+		}
+
+		renderToggles = std::make_unique<RenderToggles>(frameRenderer.get());
+		renderServices.Toggles = renderToggles.get();
+		renderServices.Profiler = &profiler;
+		UpdateSurfaceSize();
+
+		if (sceneSystem)
+		{
+			sceneSystem->RebuildScenes(sceneName);
+		}
+
+		cameraSystem->RequestCameraCut();
+		failedFrames = 0;
+		lastFrameError.clear();
+		std::cerr << "[Render] Recovered in "
+				  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() << " ms\n";
 	}
 
 	// Exit's renderer teardown, after the scenes: the bridge, the UI, the renderer, then the

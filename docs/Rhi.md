@@ -156,13 +156,15 @@ The D3D12 copy loads `.dxil` in place of `.spv` and adds each program's native b
 Backend behaviour the smokes pin:
 
 - **Swapchain.** It is created dormant while the window is minimized (no images, `Acquire` returns `Suspended`) and built on the first resize with a client area. HDR pairs (RGB10A2 with HDR10 ST.2084, RGBA16F with scRGB) are offered only while the window's output is in ST.2084 mode. Formats are picked by the same rules as on Vulkan and picked again at every resize.
-- **Memory budget.** Live allocations and bytes are counted per segment (local, and non-local unless the adapter is UMA). Every resource is committed, so blocks equal allocations.
+- **Memory budget.** Live allocations and bytes are counted per segment (local, and non-local unless the adapter is UMA).
+- **Placed resources.** Default-heap buffers and non-render-target textures up to half a block are placed in shared heap blocks (`D3D12PlacedHeaps`); render targets, depth targets, multisampled and large resources are committed. `SWIM_D3D12_COMMITTED=1` commits everything.
+- **Shared sampler ranges.** The shader-visible sampler heap is capped at 2048 descriptors by D3D12. A descriptor table does not own sampler slots: it keys its samplers by serial and, when first bound after a change, takes the range of `D3D12SamplerBlocks` that holds that exact set (reference-counted, copied once). A frame's hundreds of tables binding the same one or two samplers share one range. Before this the Sandbox filled the heap on its first frames.
 - **Empty dispatches.** A dispatch with a zero dimension is skipped, as Vulkan treats it as a no-op.
 - **Block-compressed copies.** Copy boxes of block-compressed formats are rounded up to whole blocks.
 
 Not done yet:
 
-- the placed-resource transient pool (every resource is committed);
+- memory aliasing of transient render-graph resources (the graph pools objects; placed heaps hold persistent ones);
 - in-client parity runs (same image, clean debug layer, comparable frame rate).
 
 ## Audit summary (phase 1)

@@ -98,6 +98,21 @@ namespace Swim::Render
 			std::vector<GraphBuffer> IndexPages;  // Per slot.
 		};
 
+		// One set of opaque draws: the Single/early phase, and with two-phase occlusion the late one.
+		struct OpaqueSet
+		{
+			GraphBuffer Commands;
+			GraphBuffer Counts;
+			GraphBuffer DrawRecords;
+		};
+
+		DrawInputs WithDrawRecords(const DrawInputs& inputs, GraphBuffer drawRecords)
+		{
+			DrawInputs copy = inputs;
+			copy.DrawRecords = drawRecords;
+			return copy;
+		}
+
 		void DeclareDrawReads(RenderGraphBuilder& b, const DrawInputs& inputs)
 		{
 			for (const auto buffer :
@@ -397,8 +412,9 @@ namespace Swim::Render
 		std::uint32_t TransparentBin = 0;
 		const VisibilityBinRange* FirstRange = nullptr;
 		std::uint32_t Capacity = 0;
-		GraphBuffer Commands;
+		GraphBuffer Commands; // The transparent bin's (the opaque sets are in Opaque).
 		GraphBuffer Counts;
+		std::vector<OpaqueSet> Opaque;
 		VisibilityDrawPath Path = VisibilityDrawPath::IndirectCount;
 		Rhi::DescriptorTable* Bindless = nullptr;
 		Rhi::Sampler* Sampler = nullptr;
@@ -407,6 +423,12 @@ namespace Swim::Render
 		GraphTexture Material;
 		ExternalSceneCopy Scene;
 	};
+
+	bool ForwardPlusRenderer::SupportsTwoPhaseOcclusion(const RenderGraph& graph, const ForwardPlusTargets& targets) const
+	{
+		return UsesDepthPrepass() && targets.Samples == Rhi::SampleCount::X1 &&
+			HasUsage(graph.GetDesc(targets.Depth).Usage, Rhi::TextureUsage::Sampled);
+	}
 
 	ForwardPlusGraphResources ForwardPlusRenderer::Record(
 		RenderGraph& graph, const ForwardPlusFrame& frame, const ForwardPlusTargets& targets) const
@@ -448,6 +470,7 @@ namespace Swim::Render
 
 		r.Commands = frame.Visibility->Commands;
 		r.Counts = frame.Visibility->Counts;
+		r.Opaque.push_back({ frame.Visibility->Commands, frame.Visibility->Counts, frame.Visibility->DrawRecords });
 		r.Path = desc.DrawPath;
 		r.Bindless = frame.Bindless;
 		r.Sampler = environmentSampler.get();
@@ -455,10 +478,36 @@ namespace Swim::Render
 		// Depth prepass (optional): lays down the nearest opaque depth so the shading pass
 		// runs its lighting once per pixel.
 		r.Prepass = frame.Opaque && desc.DepthPrepass.Pipeline != nullptr && frame.DepthPrepass;
+		// Two-phase occlusion: the early set's depth builds the HZB the late set is tested against.
+		// Only an early-phase Visibility takes the late hook: frames copied from the main one for
+		// probes, mirrors and portals swap in a Single phase of their own and draw it alone.
+		const bool twoPhase = frame.LateVisibility != nullptr && frame.Visibility->Phase == VisibilityPhase::Early;
+
+		if (twoPhase && (!r.Prepass || !frame.TransparentVisibility || !SupportsTwoPhaseOcclusion(graph, targets)))
+		{
+			// The early set alone would miss everything not visible last frame.
+			throw std::invalid_argument(name + " two-phase occlusion needs the depth prepass, one sample, a sampleable depth "
+											   "and TransparentVisibility");
+		}
 
 		if (r.Prepass)
 		{
-			RecordDepthPrepass(r);
+			RecordDepthPrepass(r, 0, false);
+
+			if (twoPhase)
+			{
+				if (const auto* late = frame.LateVisibility(graph, targets.Depth))
+				{
+					r.Opaque.push_back({ late->Commands, late->Counts, late->DrawRecords });
+					RecordDepthPrepass(r, 1, true);
+				}
+			}
+		}
+
+		if (twoPhase)
+		{
+			r.Commands = frame.TransparentVisibility->Commands;
+			r.Counts = frame.TransparentVisibility->Counts;
 		}
 
 		if (targets.BackDepth)
@@ -499,6 +548,11 @@ namespace Swim::Render
 		if (frame.BeforeTransparent)
 		{
 			r.Scene = frame.BeforeTransparent(graph, targets.Color, targets.Depth);
+		}
+
+		if (twoPhase)
+		{
+			r.Inputs.DrawRecords = frame.TransparentVisibility->DrawRecords;
 		}
 
 		RecordTransparentSort(r);
@@ -705,29 +759,33 @@ namespace Swim::Render
 	}
 
 	// Lays down the nearest opaque depth so the shading pass runs its lighting once per pixel.
-	void ForwardPlusRenderer::RecordDepthPrepass(Recording& r) const
+	void ForwardPlusRenderer::RecordDepthPrepass(Recording& r, std::size_t set, bool loadDepth) const
 	{
 		auto& graph = r.Graph;
 		const auto& frame = r.Frame;
-		const auto& targets = r.Targets;
+		auto targets = r.Targets;
+		targets.Clear = targets.Clear && !loadDepth;
 		auto& resources = r.Resources;
-		auto& inputs = r.Inputs;
+		const auto inputs = WithDrawRecords(r.Inputs, r.Opaque.at(set).DrawRecords);
 		const auto& name = r.Name;
 		const std::uint32_t slots = r.Slots;
 		const auto& bins = *r.Bins;
 		const std::uint32_t width = r.Width;
 		const std::uint32_t height = r.Height;
-		const auto commands = r.Commands;
-		const auto counts = r.Counts;
+		const auto commands = r.Opaque[set].Commands;
+		const auto counts = r.Opaque[set].Counts;
 		const auto path = r.Path;
 		auto* bindless = r.Bindless;
 		auto* sampler = r.Sampler;
-		resources.DepthPrepass = graph.AddPass(
-			name + " depth prepass", Rhi::QueueType::Graphics,
+		// External draws join the first prepass only; the late one adds the newly revealed objects.
+		auto external = set == 0 ? frame.External : std::vector<ExternalGeometryDraws>{};
+		const std::string passName = name + (set == 0 ? " depth prepass" : " late depth prepass");
+		(set == 0 ? resources.DepthPrepass : resources.LateDepthPrepass) = graph.AddPass(
+			passName, Rhi::QueueType::Graphics,
 			[&](RenderGraphBuilder& b)
 			{
 				DeclareDrawReads(b, inputs);
-				DeclareExternal(b, frame.External, ExternalGeometryPass::DepthPrepass);
+				DeclareExternal(b, external, ExternalGeometryPass::DepthPrepass);
 				b.Read(commands, S::IndirectArgument);
 				b.Read(counts, S::IndirectArgument);
 
@@ -740,8 +798,8 @@ namespace Swim::Render
 					b.ReadWrite(targets.Depth, S::DepthStencilWrite);
 				}
 			},
-			[program = desc.DepthPrepass, label = name + " depth prepass", inputs, targets, commands, counts, bins, path, bindless, sampler,
-				slots, width, height, external = frame.External](RenderCommandContext& c)
+			[program = desc.DepthPrepass, label = passName, inputs, targets, commands, counts, bins, path, bindless, sampler, slots, width,
+				height, external](RenderCommandContext& c)
 			{
 				const auto tables = CreateDrawTables(c, inputs, *program.Layout, *sampler, label);
 				Rhi::TextureViewDesc depthView;
@@ -784,8 +842,7 @@ namespace Swim::Render
 		const auto& bins = *r.Bins;
 		const std::uint32_t width = r.Width;
 		const std::uint32_t height = r.Height;
-		const auto commands = r.Commands;
-		const auto counts = r.Counts;
+		const auto sets = r.Opaque;
 		const auto path = r.Path;
 		auto* bindless = r.Bindless;
 		auto* sampler = r.Sampler;
@@ -808,14 +865,28 @@ namespace Swim::Render
 			[&](RenderGraphBuilder& b)
 			{
 				DeclareDrawReads(b, inputs);
-				b.Read(commands, S::IndirectArgument);
-				b.Read(counts, S::IndirectArgument);
+				for (const auto& set : sets)
+				{
+					if (!(set.DrawRecords == inputs.DrawRecords))
+					{
+						b.Read(set.DrawRecords, S::ShaderRead); // The first set's are among the draw reads.
+					}
+
+					b.Read(set.Commands, S::IndirectArgument);
+					b.Read(set.Counts, S::IndirectArgument);
+				}
 				b.Write(backDepthTarget, S::DepthStencilWrite);
 			},
-			[program = desc.BackDepth, label = name + " back depth", inputs, backDepthTarget, commands, counts, bins, path, bindless,
+			[program = desc.BackDepth, label = name + " back depth", inputs, backDepthTarget, sets, bins, path, bindless,
 				sampler, slots, width, height](RenderCommandContext& c)
 			{
-				const auto tables = CreateDrawTables(c, inputs, *program.Layout, *sampler, label);
+				std::vector<std::vector<Rhi::DescriptorTable*>> setTables;
+
+				for (const auto& set : sets)
+				{
+					setTables.push_back(CreateDrawTables(c, WithDrawRecords(inputs, set.DrawRecords), *program.Layout, *sampler, label));
+				}
+
 				Rhi::TextureViewDesc depthView;
 				depthView.PixelFormat = CanonicalDepthFormat;
 				const Rhi::DepthStencilAttachmentDesc depth{ &c.CreateView(backDepthTarget, depthView), Rhi::LoadOp::Clear,
@@ -825,16 +896,20 @@ namespace Swim::Render
 				list.BindGraphicsPipeline(*program.Pipeline);
 				list.SetViewport({ 0, 0, float(width), float(height) });
 				list.SetScissor({ 0, 0, width, height });
-				auto& commandBuffer = c.Get(commands);
-				auto& countBuffer = c.Get(counts);
-
-				for (std::uint32_t slot = 0; slot < slots; ++slot)
+				for (std::size_t index = 0; index < sets.size(); ++index)
 				{
-					list.BindDescriptorTable(0, *tables[slot]);
-					list.BindDescriptorTable(ForwardPlusDrawBindings::BindlessSpace, *bindless);
-					list.BindIndexBuffer(c.Get(inputs.IndexPages[slot]), 0, Rhi::IndexType::Uint32);
-					DrawVisibilityBin(list, commandBuffer, countBuffer, bins,
-						bins.GetBin(static_cast<std::uint32_t>(ForwardPlusBin::Opaque), slot), path);
+					auto& commandBuffer = c.Get(sets[index].Commands);
+					auto& countBuffer = c.Get(sets[index].Counts);
+					const auto& tables = setTables[index];
+
+					for (std::uint32_t slot = 0; slot < slots; ++slot)
+					{
+						list.BindDescriptorTable(0, *tables[slot]);
+						list.BindDescriptorTable(ForwardPlusDrawBindings::BindlessSpace, *bindless);
+						list.BindIndexBuffer(c.Get(inputs.IndexPages[slot]), 0, Rhi::IndexType::Uint32);
+						DrawVisibilityBin(list, commandBuffer, countBuffer, bins,
+							bins.GetBin(static_cast<std::uint32_t>(ForwardPlusBin::Opaque), slot), path);
+					}
 				}
 
 				list.EndRendering();
@@ -859,8 +934,7 @@ namespace Swim::Render
 		const GraphTexture indirect = r.Indirect;
 		const GraphTexture reflectance = r.Reflectance;
 		const GraphTexture specular = r.Specular;
-		const auto commands = r.Commands;
-		const auto counts = r.Counts;
+		const auto sets = r.Opaque;
 		const auto path = r.Path;
 		auto* bindless = r.Bindless;
 		auto* sampler = r.Sampler;
@@ -897,8 +971,16 @@ namespace Swim::Render
 			{
 				DeclareDrawReads(b, inputs);
 				DeclareExternal(b, frame.External, ExternalGeometryPass::Opaque);
-				b.Read(commands, S::IndirectArgument);
-				b.Read(counts, S::IndirectArgument);
+				for (const auto& set : sets)
+				{
+					if (!(set.DrawRecords == inputs.DrawRecords))
+					{
+						b.Read(set.DrawRecords, S::ShaderRead); // The first set's are among the draw reads.
+					}
+
+					b.Read(set.Commands, S::IndirectArgument);
+					b.Read(set.Counts, S::IndirectArgument);
+				}
 				// Cleared targets are only written; the others keep what earlier passes drew.
 				const auto colorTarget = [&](GraphTexture texture, bool cleared)
 				{
@@ -926,11 +1008,17 @@ namespace Swim::Render
 				}
 			},
 			[program = deferLocal ? desc.OpaqueDeferred : (prepass ? desc.OpaquePrepassed : desc.Opaque), prepass, deferLocal,
-				label = name + " opaque", inputs, targets, velocity, normal, indirect, reflectance, specular, material, commands, counts,
+				label = name + " opaque", inputs, targets, velocity, normal, indirect, reflectance, specular, material, sets,
 				bins, path, bindless, sampler, slots, width, height, external = frame.External,
 				scissor = frame.Scissor.value_or(Rhi::ScissorRect{ 0, 0, width, height })](RenderCommandContext& c)
 			{
-				const auto tables = CreateDrawTables(c, inputs, *program.Layout, *sampler, label);
+				std::vector<std::vector<Rhi::DescriptorTable*>> setTables;
+
+				for (const auto& set : sets)
+				{
+					setTables.push_back(CreateDrawTables(c, WithDrawRecords(inputs, set.DrawRecords), *program.Layout, *sampler, label));
+				}
+
 				const auto load = targets.Clear ? Rhi::LoadOp::Clear : Rhi::LoadOp::Load;
 				const auto auxiliaryLoad = targets.Clear || targets.ClearAuxiliary ? Rhi::LoadOp::Clear : Rhi::LoadOp::Load;
 				const std::array<GraphTexture, 7> attachments{ targets.Color, targets.ObjectId, velocity, normal, indirect, reflectance,
@@ -960,16 +1048,20 @@ namespace Swim::Render
 				list.BindGraphicsPipeline(*program.Pipeline);
 				list.SetViewport({ 0, 0, float(width), float(height) });
 				list.SetScissor(scissor);
-				auto& commandBuffer = c.Get(commands);
-				auto& countBuffer = c.Get(counts);
-
-				for (std::uint32_t slot = 0; slot < slots; ++slot)
+				for (std::size_t index = 0; index < sets.size(); ++index)
 				{
-					list.BindDescriptorTable(0, *tables[slot]);
-					list.BindDescriptorTable(ForwardPlusDrawBindings::BindlessSpace, *bindless);
-					list.BindIndexBuffer(c.Get(inputs.IndexPages[slot]), 0, Rhi::IndexType::Uint32);
-					DrawVisibilityBin(list, commandBuffer, countBuffer, bins,
-						bins.GetBin(static_cast<std::uint32_t>(ForwardPlusBin::Opaque), slot), path);
+					auto& commandBuffer = c.Get(sets[index].Commands);
+					auto& countBuffer = c.Get(sets[index].Counts);
+					const auto& tables = setTables[index];
+
+					for (std::uint32_t slot = 0; slot < slots; ++slot)
+					{
+						list.BindDescriptorTable(0, *tables[slot]);
+						list.BindDescriptorTable(ForwardPlusDrawBindings::BindlessSpace, *bindless);
+						list.BindIndexBuffer(c.Get(inputs.IndexPages[slot]), 0, Rhi::IndexType::Uint32);
+						DrawVisibilityBin(list, commandBuffer, countBuffer, bins,
+							bins.GetBin(static_cast<std::uint32_t>(ForwardPlusBin::Opaque), slot), path);
+					}
 				}
 
 				RunExternal(
