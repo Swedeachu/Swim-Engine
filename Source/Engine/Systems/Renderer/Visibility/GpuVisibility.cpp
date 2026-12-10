@@ -47,7 +47,7 @@ namespace Swim::Render
 	} // namespace
 
 	GpuVisibility::GpuVisibility(Rhi::Device& device, GpuVisibilityDesc desc)
-		: pipeline(desc.CullPipeline), layout(desc.Layout), space(desc.Space), maxObjects(desc.MaxObjects),
+		: device(device), pipeline(desc.CullPipeline), layout(desc.Layout), space(desc.Space), maxObjects(desc.MaxObjects),
 		  bins(desc.MaterialBinCapacities, desc.IndexPageSlots), materialBins(desc.MaxMaterialSets, 0u), name(std::move(desc.DebugName))
 	{
 		if (!pipeline || !layout || maxObjects == 0 || materialBins.empty())
@@ -122,6 +122,9 @@ namespace Swim::Render
 				graph, name + " null HZB upload", std::as_bytes(std::span(&zero, 1)), imports.NullHzb, { 0, {}, {}, { 1, 1, 1 } });
 			graph.Export(imports.NullHzb, S::ShaderRead);
 			historyInitialized = true;
+			// A frame that fails drew nothing: the next one uploads again (else the null HZB would
+			// stay uninitialized and every later frame read it in the wrong layout).
+			graph.OnAbandoned([this] { historyInitialized = false; });
 		}
 		else
 		{
@@ -129,6 +132,70 @@ namespace Swim::Render
 		}
 
 		return imports;
+	}
+
+	VisibilityGraphResources GpuVisibility::RecordEmpty(RenderGraph& graph, const VisibilityFrameDesc& frame)
+	{
+		VisibilityGraphResources resources;
+		resources.Bins = &bins;
+		resources.Phase = frame.Phase;
+		const auto capacity = bins.GetTotalCapacity();
+		const std::array<std::uint64_t, 4> sizes{ std::uint64_t(capacity) * sizeof(Rhi::DrawIndexedIndirectCommand),
+			std::uint64_t(capacity) * sizeof(GpuDrawRecord), std::uint64_t(bins.GetBinCount()) * sizeof(std::uint32_t),
+			sizeof(VisibilityStats) };
+		const std::array<S, 4> resting{ S::IndirectArgument, S::ShaderRead, S::IndirectArgument, S::ShaderRead };
+		const std::array<const char*, 4> labels{ " empty commands", " empty draw records", " empty counts", " empty stats" };
+
+		if (emptyGraph != graph.GetId())
+		{
+			emptyGraph = graph.GetId();
+			const bool upload = !emptyReady;
+
+			for (std::size_t i = 0; i < emptyBuffers.size(); ++i)
+			{
+				if (!emptyBuffers[i])
+				{
+					emptyBuffers[i] = device.CreateBuffer({ sizes[i],
+						Rhi::BufferUsage::Indirect | Rhi::BufferUsage::Storage | Rhi::BufferUsage::TransferDestination |
+							Rhi::BufferUsage::TransferSource,
+						Rhi::MemoryPreference::DeviceLocal, name + labels[i] });
+
+					if (!emptyBuffers[i])
+					{
+						throw std::runtime_error(name + " empty results could not be created");
+					}
+				}
+
+				emptyHandles[i] = graph.ImportBuffer(*emptyBuffers[i], resting[i]);
+
+				if (upload)
+				{
+					RecordPersistentUpload(graph, name + labels[i] + " clear", emptyHandles[i], std::vector<std::byte>(sizes[i]));
+				}
+			}
+
+			if (upload)
+			{
+				emptyReady = true;
+				graph.OnAbandoned(
+					[this]
+					{
+						emptyReady = false;
+					});
+			}
+		}
+
+		resources.Commands = emptyHandles[0];
+		resources.DrawRecords = emptyHandles[1];
+		resources.Counts = emptyHandles[2];
+		resources.Stats = emptyHandles[3];
+
+		if (frame.ReadStats)
+		{
+			resources.StatsReadback = AddBufferReadback(graph, name + " stats readback", resources.Stats, 0, sizeof(VisibilityStats));
+		}
+
+		return resources;
 	}
 
 	VisibilityGraphResources GpuVisibility::Record(
@@ -155,6 +222,11 @@ namespace Swim::Render
 		if (frame.Phase != VisibilityPhase::Single && frame.Phase != VisibilityPhase::Early && !late)
 		{
 			throw std::invalid_argument(name + " unknown visibility phase");
+		}
+
+		if (frame.Empty && !late)
+		{
+			return RecordEmpty(graph, frame);
 		}
 
 		VisibilityGraphResources resources;
@@ -311,7 +383,7 @@ namespace Swim::Render
 				hzbView.MipLevelCount = hzbMips;
 				writes[B::Hzb].Binding = B::Hzb;
 				writes[B::Hzb].TextureResource = &c.CreateView(hzbTexture, hzbView);
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 				auto& list = c.Commands();
 				list.BindComputePipeline(*pipeline);

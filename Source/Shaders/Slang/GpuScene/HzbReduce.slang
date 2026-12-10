@@ -1,26 +1,28 @@
-// Hierarchical depth reduction (item 50): one dispatch per pair of HZB mips. Each texel keeps
-// the farthest depth of the 2x2 source footprint below it (clipped at odd edges), so any HZB
-// texel is a conservative "nothing is farther than this" bound for the depth texels it
-// covers. A group reduces its 8x8 texels of the first mip, then (NextWidth > 0) their 4x4 of
-// the next mip from groupshared memory: each next texel's footprint lies inside the group's
-// tile. Mirrors HzbReference::Reduce (Visibility/HzbPyramid.cpp); bindings follow HzbBindings.
+// Hierarchical depth reduction (item 50): one dispatch per run of up to four HZB mips. Each
+// texel keeps the farthest depth of the 2x2 footprint below it (clipped at odd edges), so any
+// HZB texel is a conservative "nothing is farther than this" bound for the depth texels it
+// covers. A 16x16 group reduces its 16x16 texels of the first mip from Source, then each
+// further mip from groupshared memory (8x8, 4x4, 2x2 texels): every texel's footprint lies
+// inside the group's tile, so no group waits for another. Mirrors HzbReference::Reduce
+// (Visibility/HzbPyramid.cpp); bindings follow HzbBindings.
 struct HzbConstants
 {
 	uint SourceWidth;
 	uint SourceHeight;
-	uint DestinationWidth;
-	uint DestinationHeight;
 	uint FarthestIsMax; // 1 for forward depth; reverse-Z keeps the minimum.
-	uint NextWidth;		// 0: only Destination is written.
-	uint NextHeight;
+	uint MipCount;		// 1..4: Destination, then Next, Next2, Next3.
+	uint4 Widths;		// Per written mip.
+	uint4 Heights;
 };
 
 [[vk::push_constant]] ConstantBuffer<HzbConstants> Constants;
 [[vk::binding(0, 0)]] Texture2D<float> Source;
 [[vk::binding(1, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> Destination;
 [[vk::binding(2, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> Next;
+[[vk::binding(3, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> Next2;
+[[vk::binding(4, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> Next3;
 
-groupshared float Tile[8][8];
+groupshared float Tile[16][16];
 
 float Farther(float a, float b)
 {
@@ -28,12 +30,12 @@ float Farther(float a, float b)
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(16, 16, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID, uint3 group : SV_GroupID)
 {
 	float farthest = 0.0;
 
-	if (id.x < Constants.DestinationWidth && id.y < Constants.DestinationHeight)
+	if (id.x < Constants.Widths.x && id.y < Constants.Heights.x)
 	{
 		const uint sx = id.x * 2;
 		const uint sy = id.y * 2;
@@ -53,32 +55,67 @@ void computeMain(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID,
 		Destination[id.xy] = farthest;
 	}
 
-	if (Constants.NextWidth == 0)
+	if (Constants.MipCount < 2)
 	{
 		return;
 	}
 
 	Tile[local.y][local.x] = farthest;
-	GroupMemoryBarrierWithGroupSync();
 
-	const uint2 next = group.xy * 4 + local.xy;
-
-	if (local.x < 4 && local.y < 4 && next.x < Constants.NextWidth && next.y < Constants.NextHeight)
+	// Mips 1..MipCount-1 of this dispatch: the group's tile halves each time.
+	for (uint level = 1; level < 4; ++level)
 	{
-		// The footprint's first texel is always inside the first mip (it rounds up).
-		float reduced = Tile[local.y * 2][local.x * 2];
-
-		for (uint dy = 0; dy < 2; ++dy)
+		if (level >= Constants.MipCount)
 		{
-			for (uint dx = 0; dx < 2; ++dx)
+			break; // Uniform: every thread leaves together.
+		}
+
+		GroupMemoryBarrierWithGroupSync();
+		const uint size = 16u >> level;
+		const uint2 texel = group.xy * size + local.xy;
+		const uint previousWidth = Constants.Widths[level - 1];
+		const uint previousHeight = Constants.Heights[level - 1];
+		const bool active = local.x < size && local.y < size;
+		float reduced = 0.0;
+
+		if (active)
+		{
+			// The footprint's first texel is always inside the previous mip (it rounds up).
+			reduced = Tile[local.y * 2][local.x * 2];
+
+			for (uint dy = 0; dy < 2; ++dy)
 			{
-				if (next.x * 2 + dx < Constants.DestinationWidth && next.y * 2 + dy < Constants.DestinationHeight)
+				for (uint dx = 0; dx < 2; ++dx)
 				{
-					reduced = Farther(reduced, Tile[local.y * 2 + dy][local.x * 2 + dx]);
+					if (texel.x * 2 + dx < previousWidth && texel.y * 2 + dy < previousHeight)
+					{
+						reduced = Farther(reduced, Tile[local.y * 2 + dy][local.x * 2 + dx]);
+					}
+				}
+			}
+
+			if (texel.x < Constants.Widths[level] && texel.y < Constants.Heights[level])
+			{
+				if (level == 1)
+				{
+					Next[texel] = reduced;
+				}
+				else if (level == 2)
+				{
+					Next2[texel] = reduced;
+				}
+				else
+				{
+					Next3[texel] = reduced;
 				}
 			}
 		}
 
-		Next[next] = reduced;
+		GroupMemoryBarrierWithGroupSync();
+
+		if (active)
+		{
+			Tile[local.y][local.x] = reduced;
+		}
 	}
 }

@@ -42,7 +42,9 @@ namespace Engine
 
 	  public:
 
-		explicit MediumFeature(const SettingsData& settingsValue) : settings(settingsValue) {}
+		explicit MediumFeature(const SettingsData& settingsValue) : source(settingsValue), settings(settingsValue) {}
+
+		void Extract() override { settings = source; } // The frame renders this copy.
 
 		std::string_view GetName() const override { return "Underwater medium"; }
 
@@ -97,7 +99,8 @@ namespace Engine
 
 	  private:
 
-		const SettingsData& settings;
+		const SettingsData& source; // The owner's Settings, written by the game.
+		SettingsData settings;
 
 	};
 
@@ -106,7 +109,9 @@ namespace Engine
 
 	  public:
 
-		explicit LensFeature(const SettingsData& settingsValue) : settings(settingsValue) {}
+		explicit LensFeature(const SettingsData& settingsValue) : source(settingsValue), settings(settingsValue) {}
+
+		void Extract() override { settings = source; } // The frame renders this copy.
 
 		std::string_view GetName() const override { return "Underwater lens"; }
 
@@ -144,7 +149,8 @@ namespace Engine
 
 	  private:
 
-		const SettingsData& settings;
+		const SettingsData& source; // The owner's Settings, written by the game.
+		SettingsData settings;
 
 	};
 

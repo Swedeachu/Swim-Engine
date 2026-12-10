@@ -52,6 +52,11 @@ namespace Engine
 	// AssetResidencyService exactly like cooked models, so MeshRenderer, render extraction
 	// and residency treat every mesh the same way. Cooked assets are requested by logical
 	// path. Owner thread only.
+	//
+	// While a pipelined frame renders (SetStaging(true), set by the renderer) every call
+	// stays valid: Register, Load and RegisterTexture publish the asset and return its handle
+	// at once, and Find, FindTexture and FindName see it, while the library's own tables and
+	// the residency requests change only when staging ends (the frame resolves through them).
 	class MeshLibrary
 	{
 
@@ -178,7 +183,33 @@ namespace Engine
 
 		std::uint32_t GetResidentTextureCount() const;
 
+		// See the class comment. Ending staging applies what was staged, in call order.
+		void SetStaging(bool staging);
+
+		bool IsStaging() const { return staging; }
+
 	  private:
+
+		void AdoptMesh(const std::string& path, MeshHandle handle);
+
+		void DropMesh(const std::string& path);
+
+		void AdoptTexture(const std::string& path, TextureHandle handle);
+
+		void DropTexture(const std::string& path);
+
+		MeshHandle FindPath(const std::string& path) const;
+
+		// Staged under `path` (an invalid handle: unregistered).
+		void Stage(std::string path, MeshHandle mesh, std::function<void()> op);
+
+		void Stage(std::string path, TextureHandle texture, std::function<void()> op);
+
+		bool staging = false;
+		std::vector<std::function<void()>> stagedOps;
+		std::unordered_map<std::string, MeshHandle> stagedMeshes;
+		std::unordered_map<std::string, TextureHandle> stagedTextures;
+		std::unordered_map<std::uint64_t, std::string> stagedNames;
 
 		Swim::Assets::AssetSystem& assets;
 		Swim::Render::AssetResidencyService& residency;

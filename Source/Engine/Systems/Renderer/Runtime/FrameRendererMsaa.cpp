@@ -60,25 +60,37 @@ namespace Engine
 				forwardDepthCoverage = LoadDrawProgram("ForwardDepthCoverage", &bindlessSpace);
 			}
 
-			if (!msaaResolve.Program)
+			for (std::uint32_t set = 0; set < msaaResolvePipelines.size(); ++set)
 			{
-				msaaResolve = LoadDrawProgram("ForwardMsaaResolve", nullptr);
-			}
+				if (msaaResolvePipelines[set])
+				{
+					continue;
+				}
 
-			if (!msaaResolvePipeline)
-			{
+				static constexpr std::array<const char*, 3> ResolvePrograms{ "ForwardMsaaResolve", "ForwardMsaaResolveNormal",
+					"ForwardMsaaResolveColor" };
+
+				// A lean variant missing from the shader set: those frames keep every target
+				// (FrameRenderer::BuildAndExecute) instead of losing MSAA.
+				if (set != 0 && !shaders.Contains(ResolvePrograms[set]))
+				{
+					continue;
+				}
+
+				msaaResolve[set] = LoadDrawProgram(ResolvePrograms[set], nullptr);
+				const auto targets = R::ForwardPlusOpaqueTargetCount(static_cast<R::ForwardPlusOutputs>(set));
 				S::GraphicsPipelineDesc resolveDesc{};
-				resolveDesc.Program = msaaResolve.Program.get();
-				resolveDesc.Layout = msaaResolve.Layout.get();
-				resolveDesc.ColorFormats = ResolveFormats;
-				resolveDesc.BlendAttachments = ResolveBlends;
+				resolveDesc.Program = msaaResolve[set].Program.get();
+				resolveDesc.Layout = msaaResolve[set].Layout.get();
+				resolveDesc.ColorFormats = std::span(ResolveFormats).first(targets);
+				resolveDesc.BlendAttachments = std::span(ResolveBlends).first(targets);
 				resolveDesc.DepthStencilFormat = R::CanonicalDepthFormat;
 				resolveDesc.DepthStencil.DepthTest = true; // Always passes; on for the depth write.
 				resolveDesc.DepthStencil.DepthWrite = true;
 				resolveDesc.DepthStencil.DepthCompare = S::CompareOp::Always;
 				resolveDesc.Raster.Cull = S::CullMode::None;
 				resolveDesc.DebugName = "MSAA resolve";
-				msaaResolvePipeline = Require(device.CreateGraphicsPipeline(resolveDesc), "MSAA resolve");
+				msaaResolvePipelines[set] = Require(device.CreateGraphicsPipeline(resolveDesc), "MSAA resolve");
 			}
 
 			MsaaPasses passes;
@@ -98,12 +110,25 @@ namespace Engine
 			prepassedDesc.AlphaToCoverage = true;
 			prepassedDesc.DebugName = "Forward+ prepassed opaque (MSAA)";
 			passes.Prepassed = Require(device.CreateGraphicsPipeline(prepassedDesc), "multisampled Forward+ prepassed opaque");
+
+			for (std::uint32_t i = 0; i < 2; ++i)
+			{
+				const auto targets = R::ForwardPlusOpaqueTargetCount(i == 0 ? R::ForwardPlusOutputs::ColorAndNormal : R::ForwardPlusOutputs::Color);
+				passes.OpaqueLean[i] = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::LeanPipelineDesc(opaqueDesc, targets)),
+					"lean multisampled Forward+ opaque");
+				passes.PrepassedLean[i] = Require(
+					device.CreateGraphicsPipeline(R::ForwardPlusRenderer::LeanPipelineDesc(prepassedDesc, targets)),
+					"lean multisampled Forward+ prepassed opaque");
+			}
 			S::GraphicsPipelineDesc skyDesc{};
 			skyDesc.Program = skyBackground.Program.get();
 			skyDesc.Layout = skyBackground.Layout.get();
 			skyDesc.ColorFormats = SkyFormats;
 			skyDesc.DepthStencilFormat = R::CanonicalDepthFormat;
-			skyDesc.DepthStencil.DepthTest = false;
+			// At the far plane (reverse-Z 0), tested against the depth without writing it: over a
+			// freshly cleared depth it covers everything, after the opaque pass only the background.
+			skyDesc.DepthStencil.DepthTest = true;
+			skyDesc.DepthStencil.DepthCompare = S::CompareOp::GreaterEqual;
 			skyDesc.DepthStencil.DepthWrite = false;
 			skyDesc.Raster.Cull = S::CullMode::None;
 			skyDesc.Samples = samples;
@@ -116,6 +141,14 @@ namespace Engine
 			forwardDesc.Transparent = { forwardTransparentPipeline.get(), forwardTransparent.Layout.get() };
 			forwardDesc.DepthPrepass = { passes.Depth.get(), forwardDepthCoverage.Layout.get() };
 			forwardDesc.OpaquePrepassed = { passes.Prepassed.get(), forwardPrepassed.Layout.get() };
+
+			for (std::uint32_t i = 0; i < 2; ++i)
+			{
+				forwardDesc.OpaqueLean[i] = { passes.OpaqueLean[i].get(), forwardOpaque.Layout.get() };
+				forwardDesc.OpaquePrepassedLean[i] = { passes.PrepassedLean[i].get(), forwardPrepassed.Layout.get() };
+			}
+
+			forwardDesc.TransparentLean = { forwardTransparentLeanPipeline.get(), forwardTransparent.Layout.get() };
 			forwardDesc.SortPipeline = sortProgram.Pipeline.get();
 			forwardDesc.SortLayout = sortProgram.Layout.get();
 			forwardDesc.DrawPath = drawPath;
@@ -135,30 +168,51 @@ namespace Engine
 	void FrameRenderer::Impl::RecordMsaaResolve(R::RenderGraph& graph, const R::ForwardPlusTargets& source,
 		const R::ForwardPlusTargets& target, std::uint32_t width, std::uint32_t height)
 	{
-		const std::array<R::GraphTexture, 8> inputs{ source.Color, source.ObjectId, *source.Velocity, *source.Normal, *source.Indirect,
-			*source.Reflectance, *source.Specular, source.Depth };
-		const std::array<R::GraphTexture, 7> outputs{ target.Color, target.ObjectId, *target.Velocity, *target.Normal, *target.Indirect,
-			*target.Reflectance, *target.Specular };
+		// Only the targets the frame keeps (ForwardPlusTargets::Outputs, a prefix of these).
+		const auto set = static_cast<std::uint32_t>(source.Outputs);
+		const std::uint32_t count = R::ForwardPlusOpaqueTargetCount(source.Outputs);
+		std::array<R::GraphTexture, 7> inputs{ source.Color, source.Color, source.Color, source.Color, source.Color, source.Color,
+			source.Color };
+		std::array<R::GraphTexture, 7> outputs{ target.Color, target.Color, target.Color, target.Color, target.Color, target.Color,
+			target.Color };
+
+		if (count >= 4)
+		{
+			inputs = { source.Color, source.ObjectId, *source.Velocity, *source.Normal, source.Color, source.Color, source.Color };
+			outputs = { target.Color, target.ObjectId, *target.Velocity, *target.Normal, target.Color, target.Color, target.Color };
+		}
+
+		if (count == 7)
+		{
+			inputs = { source.Color, source.ObjectId, *source.Velocity, *source.Normal, *source.Indirect, *source.Reflectance,
+				*source.Specular };
+			outputs = { target.Color, target.ObjectId, *target.Velocity, *target.Normal, *target.Indirect, *target.Reflectance,
+				*target.Specular };
+		}
+
+		const auto sourceDepth = source.Depth;
 		const auto depth = target.Depth;
-		auto* pipeline = msaaResolvePipeline.get();
-		auto* layout = msaaResolve.Layout.get();
+		auto* pipeline = msaaResolvePipelines[set].get();
+		auto* layout = msaaResolve[set].Layout.get();
 		graph.AddPass(
 			"MSAA resolve", S::QueueType::Graphics,
 			[&](R::RenderGraphBuilder& b)
 			{
-				for (const auto texture : inputs)
+				for (std::uint32_t i = 0; i < count; ++i)
 				{
-					b.Read(texture, ResourceState::ShaderRead);
+					b.Read(inputs[i], ResourceState::ShaderRead);
 				}
 
-				for (const auto texture : outputs)
+				b.Read(sourceDepth, ResourceState::ShaderRead);
+
+				for (std::uint32_t i = 0; i < count; ++i)
 				{
-					b.Write(texture, ResourceState::ColorAttachment);
+					b.Write(outputs[i], ResourceState::ColorAttachment);
 				}
 
 				b.Write(depth, ResourceState::DepthStencilWrite);
 			},
-			[inputs, outputs, depth, pipeline, layout, width, height](R::RenderCommandContext& c)
+			[inputs, outputs, count, sourceDepth, depth, pipeline, layout, width, height](R::RenderCommandContext& c)
 			{
 				auto table = c.CreateDescriptorTable({ layout, 0, 0, "MSAA resolve" });
 
@@ -167,22 +221,25 @@ namespace Engine
 					throw std::runtime_error("FrameRenderer: cannot create the MSAA resolve descriptor table");
 				}
 
+				// Bindings 0-6 are the targets, 7 the depth; a variant declares only the ones it reads.
 				std::array<S::DescriptorWrite, 8> writes{};
 				S::TextureViewDesc depthRead;
 				depthRead.PixelFormat = R::CanonicalDepthFormat;
 				depthRead.Aspect = S::TextureAspect::Depth;
 
-				for (std::uint32_t i = 0; i < writes.size(); ++i)
+				for (std::uint32_t i = 0; i < count; ++i)
 				{
 					writes[i].Binding = i;
-					writes[i].TextureResource = i == 7 ? &c.CreateView(inputs[i], depthRead) : &c.CreateView(inputs[i]);
+					writes[i].TextureResource = &c.CreateView(inputs[i]);
 				}
 
-				table->Write(writes);
+				writes[count].Binding = 7;
+				writes[count].TextureResource = &c.CreateView(sourceDepth, depthRead);
+				table->WriteIfChanged(std::span(writes.data(), count + 1));
 				auto& retained = static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 				std::array<S::RenderingAttachmentDesc, 7> colors{};
 
-				for (std::size_t i = 0; i < colors.size(); ++i)
+				for (std::uint32_t i = 0; i < count; ++i)
 				{
 					colors[i].View = &c.CreateView(outputs[i]);
 					colors[i].Load = S::LoadOp::Discard;
@@ -193,7 +250,7 @@ namespace Engine
 				const S::DepthStencilAttachmentDesc depthAttachment{ &c.CreateView(depth, depthView), S::LoadOp::Discard, S::StoreOp::Store,
 					R::DepthClearValue(R::CanonicalDepthConvention), 0 };
 				auto& list = c.Commands();
-				list.BeginRendering({ colors, &depthAttachment, { width, height } });
+				list.BeginRendering({ std::span(colors.data(), count), &depthAttachment, { width, height } });
 				list.BindGraphicsPipeline(*pipeline);
 				list.BindDescriptorTable(0, retained);
 				list.SetViewport({ 0, 0, float(width), float(height) });

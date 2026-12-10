@@ -188,7 +188,8 @@ namespace Swim::RhiD3D12
 		case Rhi::DescriptorType::StorageTexture:
 		{
 			D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
-			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			uav.ViewDimension = slot.Binding.SampledDimension == Rhi::TextureViewDimension::Texture2DArray ? D3D12_UAV_DIMENSION_TEXTURE2DARRAY
+																										   : D3D12_UAV_DIMENSION_TEXTURE2D;
 			uav.Format = ToDxgiFormat(slot.Binding.StorageTextureFormat);
 			device->CreateUnorderedAccessView(nullptr, nullptr, &uav, destination);
 			break;
@@ -241,7 +242,7 @@ namespace Swim::RhiD3D12
 		return true;
 	}
 
-	void D3D12DescriptorTable::Write(std::span<const Rhi::DescriptorWrite> writes)
+	void D3D12DescriptorTable::WriteDescriptors(std::span<const Rhi::DescriptorWrite> writes)
 	{
 		auto* device = state->Device.Get();
 		++version;

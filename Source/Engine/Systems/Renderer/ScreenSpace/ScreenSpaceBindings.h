@@ -86,7 +86,8 @@ namespace Swim::Render
 		// Planar reflections (PlanarCount > 0; 1x1 stand-ins otherwise):
 		static constexpr std::uint32_t PlanarAtlas = 15;   // Texture2DArray<float4>: captures (alpha: distance from the capture).
 		static constexpr std::uint32_t PlanarRecords = 16; // StructuredBuffer<GpuPlanarReflectionRecord>.
-		static constexpr std::uint32_t Count = 17;
+		static constexpr std::uint32_t ProbeFaces = 17;	   // Texture2DArray<float4>: ProbeCubes' faces (gathered distances).
+		static constexpr std::uint32_t Count = 18;
 	};
 
 	struct ScreenSpaceReflectionTemporalBindings // SwimScreenSpaceReflectionTemporal: filters the reflection term over time.

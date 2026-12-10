@@ -89,6 +89,8 @@ namespace Swim::RhiD3D12
 			Rhi::ResourceState Before{};
 			Rhi::ResourceState After{};
 			Rhi::TextureSubresourceRange Range{};
+			Rhi::ShaderStageMask BeforeStages = Rhi::ShaderStageMask::All;
+			Rhi::ShaderStageMask AfterStages = Rhi::ShaderStageMask::All;
 		};
 
 		struct BufferTransition
@@ -96,6 +98,8 @@ namespace Swim::RhiD3D12
 			D3D12Buffer* Buffer = nullptr;
 			Rhi::ResourceState Before{};
 			Rhi::ResourceState After{};
+			Rhi::ShaderStageMask BeforeStages = Rhi::ShaderStageMask::All;
+			Rhi::ShaderStageMask AfterStages = Rhi::ShaderStageMask::All;
 		};
 
 		void RecordEnhanced(std::span<const BufferTransition> buffers, std::span<const TextureTransition> textures);

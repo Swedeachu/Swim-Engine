@@ -1,5 +1,6 @@
 #include "Engine/SwimEngine.h"
 
+#include "Engine/Logging/Log.h"
 #include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/RuntimeConsole.h"
 #include "Engine/Runtime/RuntimeConsoleOverlay.h"
@@ -61,6 +62,53 @@ namespace Engine
 					if (renderServices.Settings)
 					{
 						renderServices.Settings->StreamingUploadBudget = std::uint64_t(variable.GetInt()) << 20;
+					}
+				});
+		// GPU pass timestamps every Nth frame (RenderSettings::GpuTimingInterval): 1 for
+		// profiling, 0 off. Not saved: a profiling run sets it for itself.
+		commands.AddInt("render_gpu_timing_interval", 8, 0, 1000, "GPU pass timings every Nth frame (1 every frame, 0 off)", "Video/Rendering")
+			.Subscribe(
+				[this](const Swim::Commands::ConsoleVariable& variable)
+				{
+					if (renderServices.Settings)
+					{
+						renderServices.Settings->GpuTimingInterval = static_cast<std::uint32_t>(variable.GetInt());
+					}
+				});
+		// Render graph wave grouping by work kind (Swim::Render::SetRenderGraphWaveGrouping). Not saved.
+		commands.AddBool("render_barrier_stages", true, "Render graph barriers wait only for the shaders on each side (off: all stages)",
+				"Video/Rendering")
+			.Subscribe(
+				[](const Swim::Commands::ConsoleVariable& variable)
+				{
+					Swim::Render::SetRenderGraphStageBarriers(variable.GetBool());
+				});
+		commands.AddBool("render_wave_grouping", true, "Group each render graph wave's passes by draws, dispatches and copies", "Video/Rendering")
+			.Subscribe(
+				[](const Swim::Commands::ConsoleVariable& variable)
+				{
+					Swim::Render::SetRenderGraphWaveGrouping(variable.GetBool());
+				});
+		// HZB occlusion culling (RenderSettings::Occlusion); off leaves frustum culling only. Not
+		// saved: for A/B measurements (a render preset applied later sets it again).
+		commands.AddBool("render_occlusion", true, "Occlusion culling against the depth pyramid (off: frustum only)", "Video/Rendering")
+			.Subscribe(
+				[this](const Swim::Commands::ConsoleVariable& variable)
+				{
+					if (renderServices.Settings)
+					{
+						renderServices.Settings->Occlusion = variable.GetBool();
+					}
+				});
+		// RenderSettings::SkyAfterOpaque. Not saved: for A/B measurements.
+		commands.AddBool("render_sky_after_opaque", true, "Draw the sky after the opaque pass, only where no geometry is (off: first)",
+					"Video/Rendering")
+			.Subscribe(
+				[this](const Swim::Commands::ConsoleVariable& variable)
+				{
+					if (renderServices.Settings)
+					{
+						renderServices.Settings->SkyAfterOpaque = variable.GetBool();
 					}
 				});
 		commands.Register({ "render_device_lost",
@@ -354,6 +402,34 @@ namespace Engine
 				quitAfterProfile = arguments.size() > 4 && arguments[4] == "quit";
 				profiler.Begin(warmup, frames, csv, label);
 				std::cout << "[Profile] capturing " << frames << " frames after " << warmup << " warm-up frames\n";
+			});
+		// profile_hitch <ms>: measures every frame and, at debug level 2, logs the whole zone map
+		// of any frame whose wall time or single zone exceeds <ms>, largest first. 0 turns it off.
+		commands.Register("profile_hitch",
+			[this](const std::vector<std::string>& arguments)
+			{
+				double threshold = 0.0;
+
+				try
+				{
+					threshold = arguments.empty() ? 0.0 : std::stod(arguments[0]);
+				}
+				catch (...)
+				{
+					threshold = 0.0;
+				}
+
+				profiler.SetHitchThreshold(threshold);
+
+				if (profiler.GetHitchThreshold() > 0.0)
+				{
+					std::cout << "[Profile] hitch mode: frames over " << profiler.GetHitchThreshold() << " ms are logged at debug level 2"
+							  << (Logging::GetDebugLevel() >= 2 ? "" : " (debug level is below 2, nothing will show)") << "\n";
+				}
+				else
+				{
+					std::cout << "[Profile] hitch mode off\n";
+				}
 			});
 	}
 

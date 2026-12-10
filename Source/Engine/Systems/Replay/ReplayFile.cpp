@@ -186,6 +186,17 @@ namespace Swim::Replay
 		Enqueue(keyframe ? ChunkKeyframe : ChunkDelta, EncodeFrame(frame, previous, keyframe));
 	}
 
+	void ReplayWriter::WriteEncodedFrame(double time, bool keyframe, std::vector<std::uint8_t> payload)
+	{
+		if (!open)
+		{
+			return;
+		}
+
+		frames.push_back({ time, offset, keyframe });
+		Enqueue(keyframe ? ChunkKeyframe : ChunkDelta, std::move(payload));
+	}
+
 	std::vector<std::uint8_t> ReplayWriter::EncodeFrame(
 		const ReplayFrame& frame, const std::vector<NodeState>* previous, bool keyframe, std::vector<const NodeState*>* written)
 	{

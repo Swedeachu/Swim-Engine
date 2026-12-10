@@ -245,7 +245,7 @@ namespace Swim::Testing
 
 		bool ReopenForWrites() override { return true; }
 
-		void Write(std::span<const Swim::Rhi::DescriptorWrite> writes) override
+		void WriteDescriptors(std::span<const Swim::Rhi::DescriptorWrite> writes) override
 		{
 			const Swim::Rhi::DescriptorSchemaDesc* schema = nullptr;
 
@@ -348,9 +348,17 @@ namespace Swim::Testing
 
 		void EndRendering() override {}
 
-		void BindGraphicsPipeline(Swim::Rhi::GraphicsPipeline& pipeline) override { Capture({ "BindGraphicsPipeline", &pipeline }); }
+		void BindGraphicsPipeline(Swim::Rhi::GraphicsPipeline& pipeline) override
+		{
+			NoteBoundStages(Swim::Rhi::ShaderStageMask::AllGraphics);
+			Capture({ "BindGraphicsPipeline", &pipeline });
+		}
 
-		void BindComputePipeline(Swim::Rhi::ComputePipeline& pipeline) override { Capture({ "BindComputePipeline", &pipeline }); }
+		void BindComputePipeline(Swim::Rhi::ComputePipeline& pipeline) override
+		{
+			NoteBoundStages(Swim::Rhi::ShaderStageMask::Compute);
+			Capture({ "BindComputePipeline", &pipeline });
+		}
 
 		void BindDescriptorTable(std::uint32_t space, Swim::Rhi::DescriptorTable& table) override
 		{
@@ -661,6 +669,7 @@ namespace Swim::Testing
 
 			auto table = std::make_unique<MockDescriptorTable>(*desc.Layout, desc.Space);
 			LastDescriptorTable = table.get();
+			LastDescriptorTableByLayout[desc.Layout] = table.get();
 			++DescriptorTableCreateCount;
 			return table;
 		}
@@ -710,6 +719,9 @@ namespace Swim::Testing
 		std::uint32_t SamplerCreateCount = 0;
 		bool FailDescriptorTable = false;
 		MockDescriptorTable* LastDescriptorTable = nullptr;
+		// The last table created per pipeline layout (the graph may record independent passes in
+		// another order than they were declared).
+		std::map<const Swim::Rhi::PipelineLayout*, MockDescriptorTable*> LastDescriptorTableByLayout;
 		std::shared_ptr<std::vector<MockCommand>> Commands = std::make_shared<std::vector<MockCommand>>();
 
 	};

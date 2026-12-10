@@ -217,7 +217,7 @@ SWIM_TEST("ShaderCompiler.GpuSceneLayout", "HzbReduceProgramMatchesItsCppContrac
 	SWIM_CHECK_EQUAL(converted.Interface.PushConstants[0].Size, B::PushConstantBytes);
 	SWIM_REQUIRE_EQUAL(converted.Interface.DescriptorSchemas.size(), 1u);
 	const auto& bindings = converted.Interface.DescriptorSchemas[0].Bindings;
-	SWIM_REQUIRE_EQUAL(bindings.size(), 3u);
+	SWIM_REQUIRE_EQUAL(bindings.size(), 5u);
 
 	for (const auto& binding : bindings)
 	{
@@ -227,7 +227,7 @@ SWIM_TEST("ShaderCompiler.GpuSceneLayout", "HzbReduceProgramMatchesItsCppContrac
 		}
 		else
 		{
-			SWIM_CHECK(binding.Binding == B::Destination || binding.Binding == B::Next);
+			SWIM_CHECK(binding.Binding == B::Destination || binding.Binding == B::Next || binding.Binding == B::Next2 || binding.Binding == B::Next3);
 			SWIM_CHECK(binding.Type == Rhi::DescriptorType::StorageTexture);
 			SWIM_CHECK(binding.StorageTextureFormat == Rhi::Format::R32Float);
 		}

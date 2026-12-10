@@ -55,12 +55,13 @@ namespace Swim::RhiVulkan
 
 		for (const auto& barrier : buffers)
 		{
-			bufferBarriers.push_back(MakeBufferBarrier(*barrier.Resource, barrier.Before, barrier.After));
+			bufferBarriers.push_back(MakeBufferBarrier(*barrier.Resource, barrier.Before, barrier.After, barrier.BeforeStages, barrier.AfterStages));
 		}
 
 		for (const auto& barrier : textures)
 		{
-			imageBarriers.push_back(MakeImageBarrier(*barrier.Resource, barrier.Before, barrier.After, barrier.Range));
+			imageBarriers.push_back(
+				MakeImageBarrier(*barrier.Resource, barrier.Before, barrier.After, barrier.Range, barrier.BeforeStages, barrier.AfterStages));
 		}
 
 		VkDependencyInfo dependency{};
@@ -72,8 +73,13 @@ namespace Swim::RhiVulkan
 		GetState()->Dispatch.vkCmdPipelineBarrier2(commandBuffer, &dependency);
 	}
 
-	VkImageMemoryBarrier2 VulkanCommandList::MakeImageBarrier(
-		Rhi::Texture& texture, Rhi::ResourceState before, Rhi::ResourceState after, const Rhi::TextureSubresourceRange& range) const
+	Rhi::ShaderStageMask VulkanCommandList::BarrierStages(Rhi::ShaderStageMask stages) const
+	{
+		return poolState->FamilyIndex == GetState()->QueueFamilies.Graphics ? stages : Rhi::ShaderStageMask::All;
+	}
+
+	VkImageMemoryBarrier2 VulkanCommandList::MakeImageBarrier(Rhi::Texture& texture, Rhi::ResourceState before, Rhi::ResourceState after,
+		const Rhi::TextureSubresourceRange& range, Rhi::ShaderStageMask beforeStages, Rhi::ShaderStageMask afterStages) const
 	{
 		const auto graphicsOnly = Rhi::ResourceState::ColorAttachment | Rhi::ResourceState::DepthStencilRead |
 			Rhi::ResourceState::DepthStencilWrite | Rhi::ResourceState::Present;
@@ -91,8 +97,8 @@ namespace Swim::RhiVulkan
 			throw std::invalid_argument("Undefined is source-only; Present requires a swapchain image");
 		}
 
-		const auto source = GetTextureState(texture.GetDesc(), before);
-		const auto destination = GetTextureState(texture.GetDesc(), after);
+		const auto source = GetTextureState(texture.GetDesc(), before, BarrierStages(beforeStages));
+		const auto destination = GetTextureState(texture.GetDesc(), after, BarrierStages(afterStages));
 		VkImageMemoryBarrier2 barrier{};
 		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
 		barrier.srcStageMask = source.Stages;

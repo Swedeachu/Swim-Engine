@@ -4,6 +4,7 @@
 #include "Tests/Fixtures/RhiFrameCapture.h"
 #include "Tests/Framework/Test.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -78,6 +79,43 @@ namespace
 			return result;
 		}
 
+		// Commands of a kind, grouped by the compute program bound when they were recorded (sky,
+		// downsample, prefilter, irradiance, LUT, overlay), each group in recording order: the
+		// graph may interleave independent stages.
+		std::vector<Testing::MockCommand> ByProgram(const std::string& kind) const
+		{
+			const std::array<const void*, 6> programs{ &skyPipeline, &downsamplePipeline, &prefilterPipeline, &irradiancePipeline,
+				&lutPipeline, &overlayPipeline };
+			std::vector<std::pair<std::size_t, Testing::MockCommand>> ranked;
+			std::size_t rank = programs.size();
+
+			for (const auto& command : *device.Commands)
+			{
+				if (command.Kind == "BindComputePipeline")
+				{
+					rank = static_cast<std::size_t>(std::find(programs.begin(), programs.end(), command.Source) - programs.begin());
+				}
+				else if (command.Kind == kind)
+				{
+					ranked.emplace_back(rank, command);
+				}
+			}
+
+			std::stable_sort(ranked.begin(), ranked.end(),
+				[](const auto& a, const auto& b)
+				{
+					return a.first < b.first;
+				});
+			std::vector<Testing::MockCommand> result;
+
+			for (auto& entry : ranked)
+			{
+				result.push_back(std::move(entry.second));
+			}
+
+			return result;
+		}
+
 		void Run(RenderGraph& graph)
 		{
 			device.Commands->clear();
@@ -133,19 +171,19 @@ SWIM_TEST("Render.EnvironmentBuilder", "RecordsSkyMipsPrefilterAndIrradiancePass
 	graph.Export(environment.Irradiance, Rhi::ResourceState::ShaderRead);
 	world.Run(graph);
 
-	// Dispatches: 6 sky faces (32 / 8 = 4 groups), 6 per source mip, 6 per
-	// prefiltered mip, then one irradiance group.
-	const auto dispatches = world.Commands("Dispatch");
-	SWIM_REQUIRE_EQUAL(dispatches.size(), std::size_t(6 + 18 + 24 + 1));
+	// Dispatches: 6 sky faces (32 / 8 = 4 groups), then one per source mip and one per
+	// prefiltered mip (z = the six faces), then one irradiance group.
+	const auto dispatches = world.ByProgram("Dispatch");
+	SWIM_REQUIRE_EQUAL(dispatches.size(), std::size_t(6 + 3 + 4 + 1));
 	SWIM_CHECK(dispatches[0].SourceOffset == 4 && dispatches[0].DestinationOffset == 4 && dispatches[0].Size == 1);
-	SWIM_CHECK(dispatches[6].SourceOffset == 2 && dispatches[6].DestinationOffset == 2);   // Mip 1: 16 texels.
-	SWIM_CHECK(dispatches[18].SourceOffset == 1 && dispatches[18].DestinationOffset == 1); // Mip 3: 4 texels.
-	SWIM_CHECK(dispatches[24].SourceOffset == 2);										   // Prefilter mip 0: 16 texels.
-	SWIM_CHECK(dispatches[42].SourceOffset == 1);										   // Prefilter mip 3: 2 texels.
+	SWIM_CHECK(dispatches[6].SourceOffset == 2 && dispatches[6].DestinationOffset == 2 && dispatches[6].Size == 6); // Mip 1: 16 texels.
+	SWIM_CHECK(dispatches[8].SourceOffset == 1 && dispatches[8].DestinationOffset == 1); // Mip 3: 4 texels.
+	SWIM_CHECK(dispatches[9].SourceOffset == 2 && dispatches[9].Size == 6);			   // Prefilter mip 0: 16 texels.
+	SWIM_CHECK(dispatches[12].SourceOffset == 1);									   // Prefilter mip 3: 2 texels.
 	SWIM_CHECK(dispatches.back().SourceOffset == 1 && dispatches.back().DestinationOffset == 1 && dispatches.back().Size == 1);
 
 	// Push constants: the sky per face, then sizes, then the prefilter's roughness ladder.
-	const auto constants = world.Commands("PushConstants");
+	const auto constants = world.ByProgram("PushConstants");
 	SWIM_REQUIRE_EQUAL(constants.size(), dispatches.size());
 
 	for (std::uint32_t face = 0; face < 6; ++face)
@@ -157,26 +195,23 @@ SWIM_TEST("Render.EnvironmentBuilder", "RecordsSkyMipsPrefilterAndIrradiancePass
 	}
 
 	SWIM_CHECK((EnvironmentWorld::Read<std::array<std::uint32_t, 4>>(constants[6])[0]) == 16u);
-	SWIM_CHECK((EnvironmentWorld::Read<std::array<std::uint32_t, 4>>(constants[23])[0]) == 4u);
+	SWIM_CHECK((EnvironmentWorld::Read<std::array<std::uint32_t, 4>>(constants[8])[0]) == 4u);
 
 	for (std::uint32_t mip = 0; mip < 4; ++mip)
 	{
-		for (std::uint32_t face = 0; face < 6; ++face)
-		{
-			const auto prefilter = EnvironmentWorld::Read<EnvironmentPrefilterConstants>(constants[24 + mip * 6 + face]);
-			SWIM_CHECK_EQUAL(prefilter.Face, face);
-			SWIM_CHECK_EQUAL(prefilter.Size, 16u >> mip);
-			SWIM_CHECK_EQUAL(prefilter.Roughness, Env::PrefilterMipRoughness(mip, 4));
-			SWIM_CHECK_EQUAL(prefilter.SampleCount, 48u);
-			SWIM_CHECK_EQUAL(prefilter.SourceSize, 32u);
-			SWIM_CHECK_EQUAL(prefilter.SourceMipCount, 4u);
-		}
+		const auto prefilter = EnvironmentWorld::Read<EnvironmentPrefilterConstants>(constants[9 + mip]);
+		SWIM_CHECK_EQUAL(prefilter.Face, 0u); // The first face; z adds the rest.
+		SWIM_CHECK_EQUAL(prefilter.Size, 16u >> mip);
+		SWIM_CHECK_EQUAL(prefilter.Roughness, Env::PrefilterMipRoughness(mip, 4));
+		SWIM_CHECK_EQUAL(prefilter.SampleCount, 48u);
+		SWIM_CHECK_EQUAL(prefilter.SourceSize, 32u);
+		SWIM_CHECK_EQUAL(prefilter.SourceMipCount, 4u);
 	}
 
 	SWIM_CHECK((EnvironmentWorld::Read<std::array<std::uint32_t, 4>>(constants.back())[0]) == 8u);
 
-	// The last table is the irradiance projection: a 6-layer array view of the 8x8 mip.
-	const auto* table = world.device.LastDescriptorTable;
+	// The irradiance projection's table: a 6-layer array view of the 8x8 mip.
+	const auto* table = world.device.LastDescriptorTableByLayout[&world.irradianceLayout];
 	SWIM_REQUIRE(table != nullptr);
 	const auto* view = static_cast<const Rhi::TextureView*>(table->Element(EnvironmentIrradianceBindings::Source, 0));
 	SWIM_REQUIRE(view != nullptr);
@@ -232,9 +267,9 @@ SWIM_TEST("Render.EnvironmentBuilder", "OverlaysFoldIntoTheSkyFacesBeforeTheMips
 
 	// Six overlay dispatches (one per face of mip 0) between the sky and the mips.
 	const auto dispatches = world.Commands("Dispatch");
-	SWIM_REQUIRE_EQUAL(dispatches.size(), std::size_t(6 + 6 + 18 + 24 + 1));
+	SWIM_REQUIRE_EQUAL(dispatches.size(), std::size_t(6 + 6 + 3 + 4 + 1));
 	SWIM_CHECK(dispatches[6].SourceOffset == 4 && dispatches[6].DestinationOffset == 4);
-	SWIM_CHECK(dispatches[12].SourceOffset == 2); // Mip 1.
+	SWIM_CHECK(dispatches[12].SourceOffset == 2 && dispatches[12].Size == 6); // Mip 1.
 	const auto constants = world.Commands("PushConstants");
 	SWIM_REQUIRE_EQUAL(constants.size(), dispatches.size());
 
@@ -257,11 +292,11 @@ SWIM_TEST("Render.EnvironmentBuilder", "OverlaysFoldIntoTheSkyFacesBeforeTheMips
 	world.Run(reflectionsOnly);
 	// The clear cube's last mip is below the irradiance mip, and the graph may cull it.
 	const auto splitDispatches = world.Commands("Dispatch").size();
-	SWIM_CHECK(splitDispatches >= std::size_t(6 + 6 + 18 + 6 + 12 + 24 + 1));
-	SWIM_CHECK(splitDispatches <= std::size_t(6 + 6 + 18 + 6 + 18 + 24 + 1));
+	SWIM_CHECK(splitDispatches >= std::size_t(6 + 6 + 3 + 6 + 2 + 4 + 1));
+	SWIM_CHECK(splitDispatches <= std::size_t(6 + 6 + 3 + 6 + 3 + 4 + 1));
 }
 
-SWIM_TEST("Render.EnvironmentBuilder", "PrefilterReadsTheWholeCubeAndWritesOneFacePerDispatch")
+SWIM_TEST("Render.EnvironmentBuilder", "PrefilterReadsTheWholeCubeAndWritesEveryFaceOfAMipPerDispatch")
 {
 	EnvironmentWorld world;
 	const EnvironmentBuilder builder(world.Desc());
@@ -298,10 +333,10 @@ SWIM_TEST("Render.EnvironmentBuilder", "PrefilterReadsTheWholeCubeAndWritesOneFa
 	graph.Export(environment.Irradiance, Rhi::ResourceState::ShaderRead);
 
 	world.Run(graph);
-	SWIM_CHECK_EQUAL(world.Commands("Dispatch").size(), std::size_t(12 + 12 + 1));
+	SWIM_CHECK_EQUAL(world.Commands("Dispatch").size(), std::size_t(2 + 2 + 1));
 
 	// Only the prefiltered cube is consumed: the irradiance pass is culled and the last
-	// table is the prefilter's (mip 1, face 5).
+	// table is the prefilter's (mip 1, all six faces).
 	RenderGraph single;
 	const auto singleSource = single.CreateTexture(sourceDesc);
 	single.AddPass(
@@ -316,7 +351,7 @@ SWIM_TEST("Render.EnvironmentBuilder", "PrefilterReadsTheWholeCubeAndWritesOneFa
 	const auto only = builder.RecordFromSource(single, singleSource, map);
 	single.Export(only.Prefiltered, Rhi::ResourceState::ShaderRead);
 	world.Run(single);
-	SWIM_CHECK_EQUAL(world.Commands("Dispatch").size(), std::size_t(12));
+	SWIM_CHECK_EQUAL(world.Commands("Dispatch").size(), std::size_t(2));
 	const auto* table = world.device.LastDescriptorTable;
 	SWIM_REQUIRE(table != nullptr);
 	const auto* sourceView = static_cast<const Rhi::TextureView*>(table->Element(EnvironmentPrefilterBindings::Source, 0));
@@ -325,9 +360,10 @@ SWIM_TEST("Render.EnvironmentBuilder", "PrefilterReadsTheWholeCubeAndWritesOneFa
 	SWIM_CHECK(sourceView->GetDesc().Dimension == Rhi::TextureViewDimension::TextureCube);
 	SWIM_CHECK_EQUAL(sourceView->GetDesc().MipLevelCount, 3u);
 	SWIM_CHECK_EQUAL(sourceView->GetDesc().ArrayLayerCount, 6u);
-	SWIM_CHECK(destinationView->GetDesc().Dimension == Rhi::TextureViewDimension::Texture2D);
+	SWIM_CHECK(destinationView->GetDesc().Dimension == Rhi::TextureViewDimension::Texture2DArray);
 	SWIM_CHECK_EQUAL(destinationView->GetDesc().BaseMipLevel, 1u);
-	SWIM_CHECK_EQUAL(destinationView->GetDesc().BaseArrayLayer, 5u);
+	SWIM_CHECK_EQUAL(destinationView->GetDesc().BaseArrayLayer, 0u);
+	SWIM_CHECK_EQUAL(destinationView->GetDesc().ArrayLayerCount, 6u);
 	SWIM_CHECK(table->Element(EnvironmentPrefilterBindings::Sampler, 0) == world.sampler.get());
 }
 

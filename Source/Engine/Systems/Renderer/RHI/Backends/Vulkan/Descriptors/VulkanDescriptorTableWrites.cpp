@@ -12,7 +12,7 @@
 namespace Swim::RhiVulkan
 {
 
-	void VulkanDescriptorTable::Write(std::span<const Rhi::DescriptorWrite> writes)
+	void VulkanDescriptorTable::WriteDescriptors(std::span<const Rhi::DescriptorWrite> writes)
 	{
 		RequireVulkanDevice(*GetState());
 

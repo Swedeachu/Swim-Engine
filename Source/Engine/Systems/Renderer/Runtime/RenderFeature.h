@@ -34,9 +34,15 @@ namespace Engine
 		// The display-referred frame (RGBA8Unorm sRGB-encoded values, viewport-sized) after
 		// tone mapping, before the UI: overlays, vignettes, screen fades.
 		AfterPostProcess = 2,
+		// Linear HDR after the opaque geometry and before the transparent pass: the scene
+		// colour that transparent surfaces cover and that surfaces reading the scene copy
+		// (water seen from below) see through (sky effects such as volumetric clouds).
+		// Depth holds the opaque geometry only. A feature that sets a new colour has it
+		// copied back into the scene colour.
+		BeforeTransparent = 3,
 	};
 
-	inline constexpr std::uint32_t RenderFeatureStageCount = 3;
+	inline constexpr std::uint32_t RenderFeatureStageCount = 4;
 
 	// The view a frame is rendered from, as features need it. Matrices are row-major
 	// (clip = M * v) and unjittered; the projection is infinite reverse-Z.
@@ -87,7 +93,7 @@ namespace Engine
 
 	inline constexpr std::uint32_t RenderGeometryAllPasses = RenderGeometryPassBit(RenderGeometryPass::DepthPrepass) |
 		RenderGeometryPassBit(RenderGeometryPass::Opaque) | RenderGeometryPassBit(RenderGeometryPass::Transparent) |
-		RenderGeometryPassBit(RenderGeometryPass::Shadow);
+		RenderGeometryPassBit(RenderGeometryPass::Shadow) | RenderGeometryPassBit(RenderGeometryPass::BeforeSceneCopy);
 
 	// A shadow-atlas tile this frame (RenderFeatureContext::ShadowViews): Index is the row
 	// of the shadow views buffer the Shadow pass draws it with (RenderFeatureDrawContext::
@@ -128,6 +134,12 @@ namespace Engine
 		// every geometry change): cached cascades keep them in their static layer.
 		bool StaticShadow = false;
 		std::uint64_t ShadowGeneration = 0;
+		// Moving shadow-pass draws (not StaticShadow): the world box (min xyz, max xyz) of all
+		// they cast this frame, so cached cascades redraw only around them. Leave it empty if
+		// unknown: those cascades then redraw their whole tiles.
+		std::optional<std::array<float, 6>> ShadowBounds;
+		// Index data of indexed draws (RenderFeatureDraw::IndexBuffer), declared as index reads.
+		std::vector<Swim::Render::GraphBuffer> IndexBuffers;
 	};
 
 	// Fixed-function state of a feature draw; the rest comes from the pass (targets, depth
@@ -160,6 +172,7 @@ namespace Engine
 	{
 		Swim::Rhi::GraphicsPipeline* Pipeline = nullptr;
 		const RuntimeGraphicsProgram* Program = nullptr;
+		// Null Pipeline with a Program: being made on a worker (ExternalDrawContext::DeferPrograms).
 	};
 
 	class RenderFeatureContext;
@@ -208,6 +221,14 @@ namespace Engine
 			return *this;
 		}
 
+		// The pass may run on the async compute queue (RenderGraphBuilder::AsyncCompute): beside
+		// the graphics passes that touch none of its textures and buffers.
+		RenderFeatureComputePass& Async()
+		{
+			async = true;
+			return *this;
+		}
+
 		// Records the pass; throws std::invalid_argument when a reflected binding of the
 		// program was not given, a name does not exist, or the kinds do not match.
 		Swim::Render::GraphPass Dispatch(std::uint32_t width, std::uint32_t height, std::uint32_t depth = 1);
@@ -242,6 +263,7 @@ namespace Engine
 		const RuntimeComputeProgram& compiled;
 		std::vector<Binding> bindings;
 		std::vector<std::byte> constants;
+		bool async = false;
 
 	};
 
@@ -258,8 +280,9 @@ namespace Engine
 			std::function<Swim::Rhi::Sampler&(std::string_view)> GetSampler;
 			Swim::Rhi::Device* Device = nullptr;
 			std::span<const RenderFeatureShadowView> ShadowViews;
-			std::function<RenderFeatureGeometryPipeline(
-				std::string_view, RenderGeometryPass, bool, const RenderGeometryState&, Swim::Rhi::SampleCount)>
+			// The last argument: the draw may skip while the pipeline is made (ExternalDrawContext::DeferPrograms).
+			std::function<RenderFeatureGeometryPipeline(std::string_view, RenderGeometryPass, bool, const RenderGeometryState&,
+				Swim::Rhi::SampleCount, Swim::Render::ForwardPlusOutputs, bool)>
 				GetGeometryPipeline;
 			// Rewrites a compute pass's push constants before it is recorded (tweak variables).
 			std::function<void(std::string_view, const RuntimeComputeProgram&, std::span<std::byte>)> OverrideConstants;
@@ -370,6 +393,22 @@ namespace Engine
 
 		void Draw(std::uint32_t vertexCount, std::uint32_t instanceCount = 1, std::uint32_t firstVertex = 0, std::uint32_t firstInstance = 0);
 
+		// The index buffer of the indexed draws below (declared in RenderGeometryResources::
+		// IndexBuffers). The vertex program still pulls its own data: the vertex index it sees is
+		// the index value plus the draw's vertex offset (DrawVertexIndex in DrawIndex.slang).
+		RenderFeatureDraw& IndexBuffer(Swim::Render::GraphBuffer buffer, Swim::Rhi::IndexType type = Swim::Rhi::IndexType::Uint32);
+
+		void DrawIndexed(std::uint32_t indexCount, std::uint32_t instanceCount = 1, std::uint32_t firstIndex = 0, std::int32_t vertexOffset = 0,
+			std::uint32_t firstInstance = 0);
+
+		// Swim::Rhi::DrawIndexedIndirectCommand records.
+		void DrawIndexedIndirect(Swim::Render::GraphBuffer arguments, std::uint64_t offset, std::uint32_t drawCount,
+			std::uint32_t stride = sizeof(Swim::Rhi::DrawIndexedIndirectCommand));
+
+		// The count (a uint at countOffset) is read on the GPU, clamped to maxDrawCount.
+		void DrawIndexedIndirectCount(Swim::Render::GraphBuffer arguments, std::uint64_t offset, Swim::Render::GraphBuffer count,
+			std::uint64_t countOffset, std::uint32_t maxDrawCount, std::uint32_t stride = sizeof(Swim::Rhi::DrawIndexedIndirectCommand));
+
 		// Swim::Rhi::DrawIndirectCommand records (vertex pulling: no vertex or index buffers).
 		void DrawIndirect(Swim::Render::GraphBuffer arguments, std::uint64_t offset, std::uint32_t drawCount,
 			std::uint32_t stride = sizeof(Swim::Rhi::DrawIndirectCommand));
@@ -405,7 +444,11 @@ namespace Engine
 
 		void Bind();
 
+		void BindIndices();
+
 		RenderFeatureDrawContext& context;
+		std::optional<Swim::Render::GraphBuffer> indices;
+		Swim::Rhi::IndexType indexType = Swim::Rhi::IndexType::Uint32;
 		std::string programName;
 		RenderFeatureGeometryPipeline pipeline;
 		std::vector<Binding> bindings;
@@ -434,6 +477,11 @@ namespace Engine
 		// The pass's sample count: above 1 in the depth prepass and opaque passes of a
 		// multisampled frame (RenderSettings::MsaaSamples), where Program pipelines match it.
 		std::uint32_t Samples() const { return static_cast<std::uint32_t>(draw.Samples); }
+
+		// The targets the opaque and transparent passes bind (prefixes of the Forward+
+		// attachments): a feature may pick a leaner program when, say, no velocity target is
+		// bound and nothing reads its clip-space motion outputs. Only meaningful in those two passes.
+		Swim::Render::ForwardPlusOutputs Outputs() const { return draw.Outputs; }
 
 		// Shadow only: the shadow views buffer row of this tile (ShadowFrame.slang Views[...])
 		// and its view-projection (row-major, reverse-Z).
@@ -503,6 +551,15 @@ namespace Engine
 
 		virtual void Record(RenderFeatureContext& context) { (void)context; }
 
+		// Runs on the owner thread once per frame before the frame renders (after the
+		// behaviours, before the render starts, with no frame rendering), for every enabled
+		// feature. With pipelined rendering (EngineConfig::PipelinedRendering) the other
+		// callbacks run on the render job while the next frame's behaviours run, so a feature
+		// whose inputs the behaviours change copies or swaps them here and reads only that
+		// copy from its callbacks. The engine's own features snapshot their public settings
+		// and lists here, so the game may write those at any time.
+		virtual void Extract() {}
+
 		// Geometry: a feature can also draw into the engine's own geometry passes (depth
 		// prepass, opaque, transparent, shadow tiles), lit by Forward+ and casting shadows
 		// like the scene. GetGeometryPasses() is a RenderGeometryPassBit mask; when it is not
@@ -562,6 +619,8 @@ namespace Engine
 			return std::nullopt;
 		}
 
+		// Read at extraction: a frame runs the features enabled then (a feature that fails is
+		// turned off by the renderer).
 		bool Enabled = true;
 
 	};

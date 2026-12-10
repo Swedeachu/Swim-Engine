@@ -103,7 +103,7 @@ namespace Engine
 					writes[0].TextureResource = &sourceView;
 					writes[1].Binding = 1;
 					writes[1].SamplerResource = sampler;
-					table->Write(writes);
+					table->WriteIfChanged(writes);
 					auto& retained = static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 					S::RenderingAttachmentDesc attachment{};
 					attachment.View = &targetView;
@@ -520,9 +520,11 @@ namespace Engine
 		{
 			const auto attachmentSampled = S::TextureUsage::ColorAttachment | S::TextureUsage::Sampled;
 			R::ForwardPlusTargets set;
-			// Storage: the deferred local lights add to it in a compute pass.
+			// Storage: the deferred local lights add to it in a compute pass. TransferDestination:
+			// before-transparent features (clouds) that return a new texture are copied back.
 			set.Color = CreateTarget(graph, targetWidth, targetHeight, prefix, R::ForwardPlusRenderer::ColorFormat,
-				attachmentSampled | S::TextureUsage::TransferSource | S::TextureUsage::Storage, "Scene color");
+				attachmentSampled | S::TextureUsage::TransferSource | S::TextureUsage::TransferDestination | S::TextureUsage::Storage,
+				"Scene color");
 			set.ObjectId = CreateTarget(graph, targetWidth, targetHeight, prefix, R::ForwardPlusRenderer::ObjectIdFormat,
 				attachmentSampled | S::TextureUsage::TransferSource, "Object id");
 			set.Depth = CreateTarget(graph, targetWidth, targetHeight, prefix, R::CanonicalDepthFormat,
@@ -537,7 +539,7 @@ namespace Engine
 				graph, targetWidth, targetHeight, prefix, R::ForwardPlusRenderer::ReflectanceFormat, attachmentSampled, "Reflectance");
 			set.Specular = CreateTarget(
 				graph, targetWidth, targetHeight, prefix, R::ForwardPlusRenderer::SpecularFormat, attachmentSampled, "Specular");
-			set.Clear = false;		   // The sky pass clears colour and depth,
+			set.Clear = false;		   // The sky pass clears colour and depth (the main 3D view sets Clear: its sky follows the opaque pass),
 			set.ClearAuxiliary = true; // the opaque pass every other target.
 			return set;
 		}

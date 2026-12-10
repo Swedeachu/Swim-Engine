@@ -96,8 +96,8 @@ namespace Engine
 
 		CollectReadbacks(frameCount);
 
-		const std::uint32_t n = std::clamp(std::bit_floor(std::max(Settings.Resolution, 1u)), 64u, 512u);
-		const std::uint32_t count = std::clamp(Settings.Cascades, 1u, OceanMaps::MaxCascades);
+		const std::uint32_t n = std::clamp(std::bit_floor(std::max(rendered.Resolution, 1u)), 64u, 512u);
+		const std::uint32_t count = std::clamp(rendered.Cascades, 1u, OceanMaps::MaxCascades);
 
 		if (n != resolution || count != cascades || !history[0][0])
 		{
@@ -142,30 +142,30 @@ namespace Engine
 				latest = l;
 				historyValid = v;
 			});
-		const float dt = Settings.Paused ? 0.0f : view.DeltaTime * std::max(Settings.TimeScale, 0.0f);
+		const float dt = rendered.Paused ? 0.0f : view.DeltaTime * std::max(rendered.TimeScale, 0.0f);
 		time = std::fmod(time + dt, RepeatSeconds);
 		currentTime.store(time, std::memory_order_relaxed);
-		const float direction = Settings.WindDirectionDegrees * Pi / 180.0f;
+		const float direction = rendered.WindDirectionDegrees * Pi / 180.0f;
 		const std::uint32_t target = historyValid ? 1u - latest : latest;
 
 		SimulationConstants constants{};
-		constants.Wind = { std::cos(direction), std::sin(direction), std::max(Settings.WindSpeed, 0.1f), static_cast<float>(time) };
-		constants.Spectrum = { std::max(Settings.Amplitude, 0.0f), std::max(Settings.Fetch, 100.0f),
-			2.0f + 30.0f * std::clamp(Settings.Spreading, 0.0f, 1.0f), static_cast<float>(2.0 * Pi / RepeatSeconds) };
-		constants.Foam = { std::max(Settings.Choppiness, 0.0f), Settings.FoamThreshold, std::max(Settings.FoamInjection, 0.0f),
-			std::exp(-std::max(Settings.FoamDecay, 0.0f) * dt) };
+		constants.Wind = { std::cos(direction), std::sin(direction), std::max(rendered.WindSpeed, 0.1f), static_cast<float>(time) };
+		constants.Spectrum = { std::max(rendered.Amplitude, 0.0f), std::max(rendered.Fetch, 100.0f),
+			2.0f + 30.0f * std::clamp(rendered.Spreading, 0.0f, 1.0f), static_cast<float>(2.0 * Pi / RepeatSeconds) };
+		constants.Foam = { std::max(rendered.Choppiness, 0.0f), rendered.FoamThreshold, std::max(rendered.FoamInjection, 0.0f),
+			std::exp(-std::max(rendered.FoamDecay, 0.0f) * dt) };
 		constants.Size[0] = n;
 
 		for (std::uint32_t c = 0; c < count; ++c)
 		{
-			const float size = std::max(Settings.TileSizes[c], 0.5f);
+			const float size = std::max(rendered.TileSizes[c], 0.5f);
 			// Each cascade keeps the wave numbers between its neighbours' cut-offs: waves
 			// shorter than a sixth of the next tile belong to the next cascade.
 			const float low = c == 0 ? 1.0e-4f : 12.0f * Pi / size;
-			const float high = c + 1 < count ? 12.0f * Pi / std::max(Settings.TileSizes[c + 1], 0.5f) : 1.0e9f;
+			const float high = c + 1 < count ? 12.0f * Pi / std::max(rendered.TileSizes[c + 1], 0.5f) : 1.0e9f;
 			auto cascade = constants;
-			cascade.Spectrum[0] *= c == 0 ? 1.0f : std::clamp(Settings.Detail, 0.0f, 2.0f);
-			cascade.Cascade = { size, low, high, std::max(Settings.SmallWaveCutoff, 0.0f) };
+			cascade.Spectrum[0] *= c == 0 ? 1.0f : std::clamp(rendered.Detail, 0.0f, 2.0f);
+			cascade.Cascade = { size, low, high, std::max(rendered.SmallWaveCutoff, 0.0f) };
 			cascade.Size[1] = 0x51u + c * 0x3Du;
 			cascade.Size[3] = historyValid ? 1u : 0u;
 
@@ -231,7 +231,7 @@ namespace Engine
 		latest = target;
 		historyValid = true;
 
-		if (sampledRecently.load(std::memory_order_relaxed) && frameCount - lastReadbackFrame >= std::max(Settings.ReadbackInterval, 1u))
+		if (sampledRecently.load(std::memory_order_relaxed) && frameCount - lastReadbackFrame >= std::max(rendered.ReadbackInterval, 1u))
 		{
 			RequestReadback(context, frameCount);
 		}
@@ -288,7 +288,7 @@ namespace Engine
 		newest->Buffer->InvalidateMappedReads(0, dataSize);
 		const auto mapped = newest->Buffer->GetMappedReadSpan();
 		const std::uint32_t texels = newest->Resolution * newest->Resolution;
-		std::uint32_t step = std::clamp(std::bit_floor(std::max(Settings.ReadbackStep, 1u)), 1u, 4u);
+		std::uint32_t step = std::clamp(std::bit_floor(std::max(rendered.ReadbackStep, 1u)), 1u, 4u);
 		step = std::min(step, newest->Resolution);
 		std::vector<OceanFieldCascade> cascadesOut;
 
@@ -317,7 +317,7 @@ namespace Engine
 			return;
 		}
 
-		const std::uint32_t count = std::min(std::clamp(Settings.ReadbackCascades, 1u, OceanMaps::MaxCascades), cascades);
+		const std::uint32_t count = std::min(std::clamp(rendered.ReadbackCascades, 1u, OceanMaps::MaxCascades), cascades);
 		const std::uint32_t n = resolution;
 		const std::uint64_t dataSize = std::uint64_t(count) * n * n * 8;
 		const std::uint64_t size = dataSize + sizeof(std::uint64_t);
@@ -456,35 +456,35 @@ namespace Engine
 		maps = {};
 		const auto& view = context.View();
 		const float reach =
-			Settings.Lod.Enabled && Settings.Lod.FarField ? std::max(Settings.Extent, Settings.Lod.FarFieldExtent) : Settings.Extent;
+			rendered.Lod.Enabled && rendered.Lod.FarField ? std::max(rendered.Extent, rendered.Lod.FarFieldExtent) : rendered.Extent;
 
-		if (!Simulation)
+		if (!renderedSimulation)
 		{
 			return {};
 		}
 
 		// Out of view (looking up, or the sea is elsewhere): no draw, and no simulation unless
 		// something samples its heights on the CPU.
-		if (!SquareInView(view.ViewProjection, view.Position[0], view.Position[2], reach, Settings.Height))
+		if (!SquareInView(view.ViewProjection, view.Position[0], view.Position[2], reach, rendered.Height))
 		{
-			if (Simulation->IsSampled())
+			if (renderedSimulation->IsSampled())
 			{
-				Simulation->Update(context);
+				renderedSimulation->Update(context);
 			}
 
 			return {};
 		}
 
-		maps = Simulation->Update(context);
+		maps = renderedSimulation->Update(context);
 
 		if (!maps.Valid)
 		{
 			return {};
 		}
 
-		quads = std::clamp(Settings.GridResolution, 16u, 1024u);
-		const float extent = std::max(Settings.Extent, 1.0f);
-		const float spacing = std::max(Settings.NearSpacing, 0.01f);
+		quads = std::clamp(rendered.GridResolution, 16u, 1024u);
+		const float extent = std::max(rendered.Extent, 1.0f);
+		const float spacing = std::max(rendered.NearSpacing, 0.01f);
 		// offset(u) = scale * (exp(rate * |u|) - 1): the spacing grows in proportion to the
 		// distance, starting at NearSpacing and reaching Extent at the edge.
 		const float scale = spacing * float(quads) * 0.5f;
@@ -502,8 +502,8 @@ namespace Engine
 		SurfaceParams p{};
 		// The grid follows the camera without snapping: vertices slide over a surface sampled
 		// only as finely as their spacing resolves (OceanGridWeights), so it never pops.
-		p.Grid = { view.Position[0], view.Position[2], Settings.Height, rate };
-		p.GridShape = { float(quads), scale / rate, 2.0f * view.TanHalfFovY / float(std::max(view.Height, 1u)), Simulation->GetTime() };
+		p.Grid = { view.Position[0], view.Position[2], rendered.Height, rate };
+		p.GridShape = { float(quads), scale / rate, 2.0f * view.TanHalfFovY / float(std::max(view.Height, 1u)), renderedSimulation->GetTime() };
 
 		for (std::uint32_t c = 0; c < OceanMaps::MaxCascades; ++c)
 		{
@@ -512,23 +512,23 @@ namespace Engine
 		}
 
 		p.Weights[3] = float(maps.Resolution);
-		p.DeepColor = Vec(Settings.DeepColor, Settings.Roughness);
-		p.ScatterColor = Vec(Settings.ScatterColor, Settings.SunScatter);
-		p.FoamColor = Vec(Settings.FoamColor, Settings.Foam);
-		p.SunDirection = Vec(view.SunDirection, Settings.AmbientScatter);
-		p.SunColor = Vec(view.SunColor, Settings.CrestScatterHeight);
+		p.DeepColor = Vec(rendered.DeepColor, rendered.Roughness);
+		p.ScatterColor = Vec(rendered.ScatterColor, rendered.SunScatter);
+		p.FoamColor = Vec(rendered.FoamColor, rendered.Foam);
+		p.SunDirection = Vec(view.SunDirection, rendered.AmbientScatter);
+		p.SunColor = Vec(view.SunColor, rendered.CrestScatterHeight);
 		DistanceFogSettings fog;
-		fog.Enabled = Settings.FogShape != FogCurve::Exponential || Settings.FogDensity > 0.0f;
-		fog.Curve = Settings.FogShape;
-		fog.Color = Settings.FogColor;
-		fog.StartDistance = Settings.FogStart;
-		fog.EndDistance = Settings.FogEnd;
-		fog.Density = Settings.FogDensity;
-		fog.Exponent = Settings.FogExponent;
-		fog.MaxOpacity = Settings.FogMaxOpacity;
+		fog.Enabled = rendered.FogShape != FogCurve::Exponential || rendered.FogDensity > 0.0f;
+		fog.Curve = rendered.FogShape;
+		fog.Color = rendered.FogColor;
+		fog.StartDistance = rendered.FogStart;
+		fog.EndDistance = rendered.FogEnd;
+		fog.Density = rendered.FogDensity;
+		fog.Exponent = rendered.FogExponent;
+		fog.MaxOpacity = rendered.FogMaxOpacity;
 		p.Fog = PackDistanceFog(fog);
-		p.Ambient = Vec(Settings.AmbientColor, maps.HasPrevious ? 1.0f : 0.0f);
-		const auto& lod = Settings.Lod;
+		p.Ambient = Vec(rendered.AmbientColor, maps.HasPrevious ? 1.0f : 0.0f);
+		const auto& lod = rendered.Lod;
 		ValidateWaterLodSettings(lod);
 		const bool farField = lod.Enabled && lod.FarField && lod.FarFieldExtent > extent;
 		p.LodFade0 = { lod.DetailStart, InverseRange(lod.DetailStart, lod.DetailEnd), lod.AmplitudeStart,

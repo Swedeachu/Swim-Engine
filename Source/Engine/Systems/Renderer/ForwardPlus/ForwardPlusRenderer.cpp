@@ -192,7 +192,7 @@ namespace Swim::Render
 				writes[B::EnvironmentBrdfLut].TextureResource = &lut;
 				writes[B::EnvironmentSampler].Binding = B::EnvironmentSampler;
 				writes[B::EnvironmentSampler].SamplerResource = &sampler;
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				tables.push_back(&static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table))));
 			}
 
@@ -218,6 +218,11 @@ namespace Swim::Render
 					b.Read(buffer, S::IndirectArgument);
 				}
 
+				for (const auto buffer : draws.IndexBuffers)
+				{
+					b.Read(buffer, S::IndexBuffer);
+				}
+
 				for (const auto texture : draws.Textures)
 				{
 					b.Read(texture, S::ShaderRead);
@@ -227,7 +232,7 @@ namespace Swim::Render
 
 		void RunExternal(RenderCommandContext& c, const std::vector<ExternalGeometryDraws>& external, ExternalGeometryPass pass,
 			bool prepassed, const DrawInputs& inputs, Rhi::Sampler& sampler, Rhi::DescriptorTable* bindless, std::uint32_t width,
-			std::uint32_t height, Rhi::SampleCount samples, const std::string& label, const ExternalSceneCopy& scene = {})
+			std::uint32_t height, Rhi::SampleCount samples, ForwardPlusOutputs outputs, const std::string& label, const ExternalSceneCopy& scene = {})
 		{
 			if (!DrawsIn(external, pass))
 			{
@@ -242,6 +247,7 @@ namespace Swim::Render
 			context.Width = width;
 			context.Height = height;
 			context.Samples = samples;
+			context.Outputs = outputs;
 			context.Bindless = bindless;
 			context.Scene = scene;
 			context.FrameTable = [&](Rhi::PipelineLayout& layout) -> Rhi::DescriptorTable&
@@ -260,6 +266,7 @@ namespace Swim::Render
 			{
 				if ((draws.Passes & ExternalGeometryPassBit(pass)) != 0 && draws.Draw)
 				{
+					context.DeferPrograms = draws.DeferPrograms;
 					draws.Draw(context);
 				}
 			}
@@ -331,6 +338,13 @@ namespace Swim::Render
 		return pipeline;
 	}
 
+	Rhi::GraphicsPipelineDesc ForwardPlusRenderer::LeanPipelineDesc(Rhi::GraphicsPipelineDesc pipeline, std::uint32_t targets)
+	{
+		pipeline.ColorFormats = pipeline.ColorFormats.first(std::min<std::size_t>(pipeline.ColorFormats.size(), targets));
+		pipeline.BlendAttachments = pipeline.BlendAttachments.first(std::min<std::size_t>(pipeline.BlendAttachments.size(), targets));
+		return pipeline;
+	}
+
 	Rhi::GraphicsPipelineDesc ForwardPlusRenderer::DeferredPipelineDesc(Rhi::ShaderProgram& program, Rhi::PipelineLayout& layout)
 	{
 		Rhi::GraphicsPipelineDesc pipeline = PrepassedPipelineDesc(program, layout);
@@ -387,6 +401,77 @@ namespace Swim::Render
 		{
 			throw std::runtime_error(desc.DebugName + " environment sampler could not be created");
 		}
+
+		for (std::size_t i = 0; i < NullTextureCount; ++i)
+		{
+			Rhi::TextureDesc texture;
+			texture.Extent = { 1, 1, 1 };
+			texture.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
+			texture.PixelFormat = i == NullShadowAtlas ? Rhi::Format::R32Float : Rhi::Format::RGBA16Float;
+
+			if (i == NullEnvironment)
+			{
+				texture.Dimension = Rhi::TextureDimension::TextureCube;
+				texture.ArrayLayers = 6;
+			}
+
+			const std::string name =
+				desc.DebugName + (i == NullEnvironment ? " null environment" : i == NullBrdfLut ? " null BRDF LUT" : " null shadow atlas");
+			texture.DebugName = name;
+			nullTextures[i] = device.CreateTexture(texture);
+
+			if (!nullTextures[i])
+			{
+				throw std::runtime_error(name + " could not be created");
+			}
+		}
+	}
+
+	GraphTexture ForwardPlusRenderer::ImportNullTexture(RenderGraph& graph, NullTexture which) const
+	{
+		std::scoped_lock lock(nullMutex);
+
+		if (nullGraph != graph.GetId())
+		{
+			nullGraph = graph.GetId();
+			nullHandles = {};
+		}
+
+		if (nullHandles[which])
+		{
+			return *nullHandles[which];
+		}
+
+		auto& texture = *nullTextures[which];
+
+		if (nullReady[which])
+		{
+			nullHandles[which] = graph.ImportTexture(texture, Rhi::ResourceState::ShaderRead);
+			return *nullHandles[which];
+		}
+
+		const auto handle = graph.ImportTexture(texture, Rhi::ResourceState::Undefined);
+		const std::string name =
+			desc.DebugName + (which == NullEnvironment ? " null environment" : which == NullBrdfLut ? " null BRDF LUT" : " null shadow atlas");
+		const std::array<std::byte, 8> texel{};
+		const std::uint32_t texelBytes = which == NullShadowAtlas ? 4u : 8u;
+		const std::uint32_t layers = which == NullEnvironment ? 6u : 1u;
+
+		for (std::uint32_t layer = 0; layer < layers; ++layer)
+		{
+			AddTextureUpload(graph, name + " upload", std::span(texel.data(), texelBytes), handle, { 0, { 0, layer }, {}, { 1, 1, 1 } });
+		}
+
+		graph.Export(handle, Rhi::ResourceState::ShaderRead);
+		nullReady[which] = true;
+		graph.OnAbandoned(
+			[this, which]
+			{
+				std::scoped_lock undo(nullMutex);
+				nullReady[which] = false;
+			});
+		nullHandles[which] = handle;
+		return handle;
 	}
 
 	ForwardPlusRenderer::~ForwardPlusRenderer() = default;
@@ -483,7 +568,8 @@ namespace Swim::Render
 		// probes, mirrors and portals swap in a Single phase of their own and draw it alone.
 		const bool twoPhase = frame.LateVisibility != nullptr && frame.Visibility->Phase == VisibilityPhase::Early;
 
-		if (twoPhase && (!r.Prepass || !frame.TransparentVisibility || !SupportsTwoPhaseOcclusion(graph, targets)))
+		if (twoPhase && (!r.Prepass || (frame.Transparent && frame.EngineTransparent && !frame.TransparentVisibility) ||
+							 !SupportsTwoPhaseOcclusion(graph, targets)))
 		{
 			// The early set alone would miss everything not visible last frame.
 			throw std::invalid_argument(name + " two-phase occlusion needs the depth prepass, one sample, a sampleable depth "
@@ -504,7 +590,7 @@ namespace Swim::Render
 			}
 		}
 
-		if (twoPhase)
+		if (twoPhase && frame.TransparentVisibility)
 		{
 			r.Commands = frame.TransparentVisibility->Commands;
 			r.Counts = frame.TransparentVisibility->Counts;
@@ -519,7 +605,7 @@ namespace Swim::Render
 		{
 			if (frame.BeforeOpaque)
 			{
-				frame.BeforeOpaque(graph, r.Prepass && !multisampled ? std::optional<GraphTexture>(targets.Depth) : std::nullopt);
+				frame.BeforeOpaque(graph, r.Prepass ? std::optional<GraphTexture>(targets.Depth) : std::nullopt);
 			}
 
 			RecordOpaque(r);
@@ -527,6 +613,11 @@ namespace Swim::Render
 			if (r.DeferLocal)
 			{
 				RecordLocalLights(r);
+			}
+
+			if (frame.AfterOpaque)
+			{
+				frame.AfterOpaque(graph, targets.Color, targets.Depth);
 			}
 		}
 		else
@@ -539,7 +630,26 @@ namespace Swim::Render
 			resources.Specular = r.Specular;
 		}
 
+		// Sky effects over the opaque scene, also when the transparent layers are off.
+		if (frame.BeforeTransparentLayers)
+		{
+			frame.BeforeTransparentLayers(graph, targets.Color, targets.Depth);
+		}
+
 		if (!frame.Transparent)
+		{
+			return resources;
+		}
+
+		// See-through geometry that belongs in the copy (behind water) goes first.
+		if (DrawsIn(frame.External, ExternalGeometryPass::BeforeSceneCopy))
+		{
+			RecordTransparent(r, ExternalGeometryPass::BeforeSceneCopy);
+		}
+
+		// No blended engine material and no external transparent layer: nothing reads the copy,
+		// the sort or the pass.
+		if (!frame.EngineTransparent && !DrawsIn(frame.External, ExternalGeometryPass::Transparent))
 		{
 			return resources;
 		}
@@ -550,12 +660,16 @@ namespace Swim::Render
 			r.Scene = frame.BeforeTransparent(graph, targets.Color, targets.Depth);
 		}
 
-		if (twoPhase)
+		if (frame.EngineTransparent)
 		{
-			r.Inputs.DrawRecords = frame.TransparentVisibility->DrawRecords;
+			if (twoPhase)
+			{
+				r.Inputs.DrawRecords = frame.TransparentVisibility->DrawRecords;
+			}
+
+			RecordTransparentSort(r);
 		}
 
-		RecordTransparentSort(r);
 		RecordTransparent(r);
 		return resources;
 	}
@@ -608,8 +722,19 @@ namespace Swim::Render
 		ValidateTarget(graph, targets.Depth, CanonicalDepthFormat, Rhi::TextureUsage::DepthStencilAttachment, width, height,
 			name + " depth target", samples);
 		// Optional attachments: validated when supplied, transient otherwise.
-		const auto attachment = [&](const std::optional<GraphTexture>& supplied, Rhi::Format format, const char* label)
+		if (!SupportsLean(targets.Outputs))
 		{
+			throw std::invalid_argument(name + " has no lean pipelines for lean targets");
+		}
+
+		const std::uint32_t opaqueTargets = ForwardPlusOpaqueTargetCount(targets.Outputs);
+		const auto attachment = [&](const std::optional<GraphTexture>& supplied, Rhi::Format format, const char* label, std::uint32_t index)
+		{
+			if (index >= opaqueTargets)
+			{
+				return targets.Color; // Never attached or read: a placeholder handle.
+			}
+
 			if (supplied)
 			{
 				ValidateTarget(
@@ -626,11 +751,11 @@ namespace Swim::Render
 			attachmentDesc.DebugName = attachmentName;
 			return graph.CreateTexture(attachmentDesc);
 		};
-		const GraphTexture velocity = attachment(targets.Velocity, VelocityFormat, "velocity");
-		const GraphTexture normal = attachment(targets.Normal, NormalFormat, "normal");
-		const GraphTexture indirect = attachment(targets.Indirect, IndirectFormat, "indirect");
-		const GraphTexture reflectance = attachment(targets.Reflectance, ReflectanceFormat, "reflectance");
-		const GraphTexture specular = attachment(targets.Specular, SpecularFormat, "specular");
+		const GraphTexture velocity = attachment(targets.Velocity, VelocityFormat, "velocity", 2);
+		const GraphTexture normal = attachment(targets.Normal, NormalFormat, "normal", 3);
+		const GraphTexture indirect = attachment(targets.Indirect, IndirectFormat, "indirect", 4);
+		const GraphTexture reflectance = attachment(targets.Reflectance, ReflectanceFormat, "reflectance", 5);
+		const GraphTexture specular = attachment(targets.Specular, SpecularFormat, "specular", 6);
 
 		// Transparent bins: equal capacities, consecutive per slot (VisibilityBinLayout).
 		const auto transparentBin = static_cast<std::uint32_t>(ForwardPlusBin::Transparent) * slots;
@@ -688,21 +813,7 @@ namespace Swim::Render
 			resources.EnvironmentFallback = true;
 			const std::array<std::byte, EnvironmentIrradianceBindings::OutputBytes> zeros{};
 			inputs.Irradiance = graph.CreateUpload(zeros, name + " null irradiance", Rhi::BufferUsage::Storage, 16);
-			Rhi::TextureDesc cube;
-			cube.Dimension = Rhi::TextureDimension::TextureCube;
-			cube.Extent = { 1, 1, 1 };
-			cube.PixelFormat = Rhi::Format::RGBA16Float;
-			cube.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
-			cube.ArrayLayers = 6;
-			const std::string cubeName = name + " null environment";
-			cube.DebugName = cubeName;
-			inputs.Prefiltered = graph.CreateTexture(cube);
-			const std::array<std::byte, 8> texel{};
-
-			for (std::uint32_t face = 0; face < 6; ++face)
-			{
-				AddTextureUpload(graph, cubeName + " upload", texel, inputs.Prefiltered, { 0, { 0, face }, {}, { 1, 1, 1 } });
-			}
+			inputs.Prefiltered = ImportNullTexture(graph, NullEnvironment);
 
 			if (frame.BrdfLut)
 			{
@@ -710,14 +821,7 @@ namespace Swim::Render
 			}
 			else
 			{
-				Rhi::TextureDesc lut;
-				lut.Extent = { 1, 1, 1 };
-				lut.PixelFormat = Rhi::Format::RGBA16Float;
-				lut.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
-				const std::string lutName = name + " null BRDF LUT";
-				lut.DebugName = lutName;
-				inputs.BrdfLut = graph.CreateTexture(lut);
-				AddTextureUpload(graph, lutName + " upload", texel, inputs.BrdfLut, { 0, {}, {}, { 1, 1, 1 } });
+				inputs.BrdfLut = ImportNullTexture(graph, NullBrdfLut);
 			}
 		}
 	}
@@ -746,15 +850,7 @@ namespace Swim::Render
 			const std::array<std::byte, sizeof(GpuShadowView)> view{};
 			inputs.ShadowViews =
 				graph.CreateUpload(view, name + " null shadow views", Rhi::BufferUsage::Storage, 16, sizeof(GpuShadowView));
-			Rhi::TextureDesc atlas;
-			atlas.Extent = { 1, 1, 1 };
-			atlas.PixelFormat = Rhi::Format::R32Float;
-			atlas.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
-			const std::string atlasName = name + " null shadow atlas";
-			atlas.DebugName = atlasName;
-			inputs.ShadowAtlas = graph.CreateTexture(atlas);
-			const std::array<std::byte, 4> texel{};
-			AddTextureUpload(graph, atlasName + " upload", texel, inputs.ShadowAtlas, { 0, {}, {}, { 1, 1, 1 } });
+			inputs.ShadowAtlas = ImportNullTexture(graph, NullShadowAtlas);
 		}
 	}
 
@@ -784,6 +880,7 @@ namespace Swim::Render
 			passName, Rhi::QueueType::Graphics,
 			[&](RenderGraphBuilder& b)
 			{
+				b.ParallelRecording(); // Records from its captures and the context only.
 				DeclareDrawReads(b, inputs);
 				DeclareExternal(b, external, ExternalGeometryPass::DepthPrepass);
 				b.Read(commands, S::IndirectArgument);
@@ -825,7 +922,7 @@ namespace Swim::Render
 				}
 
 				RunExternal(
-					c, external, ExternalGeometryPass::DepthPrepass, false, inputs, *sampler, bindless, width, height, targets.Samples, label);
+					c, external, ExternalGeometryPass::DepthPrepass, false, inputs, *sampler, bindless, width, height, targets.Samples, ForwardPlusOutputs::All, label);
 				list.EndRendering();
 			});
 	}
@@ -864,6 +961,7 @@ namespace Swim::Render
 			name + " back depth", Rhi::QueueType::Graphics,
 			[&](RenderGraphBuilder& b)
 			{
+				b.ParallelRecording(); // Records from its captures and the context only.
 				DeclareDrawReads(b, inputs);
 				for (const auto& set : sets)
 				{
@@ -939,7 +1037,10 @@ namespace Swim::Render
 		auto* bindless = r.Bindless;
 		auto* sampler = r.Sampler;
 		const bool prepass = r.Prepass;
-		r.DeferLocal = frame.DeferLocalLights && prepass && SupportsDeferredLocalLights() && targets.Samples == Rhi::SampleCount::X1 &&
+		const std::uint32_t opaqueTargets = ForwardPlusOpaqueTargetCount(targets.Outputs);
+		const auto leanIndex = targets.Outputs == ForwardPlusOutputs::ColorAndNormal ? 0u : 1u;
+		const bool lean = targets.Outputs != ForwardPlusOutputs::All;
+		r.DeferLocal = !lean && frame.DeferLocalLights && prepass && SupportsDeferredLocalLights() && targets.Samples == Rhi::SampleCount::X1 &&
 			!DrawsIn(frame.External, ExternalGeometryPass::Opaque) &&
 			HasUsage(graph.GetDesc(targets.Color).Usage, Rhi::TextureUsage::Storage) &&
 			HasUsage(graph.GetDesc(targets.Depth).Usage, Rhi::TextureUsage::Sampled) &&
@@ -969,6 +1070,7 @@ namespace Swim::Render
 			name + " opaque", Rhi::QueueType::Graphics,
 			[&](RenderGraphBuilder& b)
 			{
+				b.ParallelRecording(); // Records from its captures and the context only.
 				DeclareDrawReads(b, inputs);
 				DeclareExternal(b, frame.External, ExternalGeometryPass::Opaque);
 				for (const auto& set : sets)
@@ -988,9 +1090,14 @@ namespace Swim::Render
 				};
 				colorTarget(targets.Color, targets.Clear);
 
+				std::uint32_t index = 1;
+
 				for (const auto texture : { targets.ObjectId, velocity, normal, indirect, reflectance, specular })
 				{
-					colorTarget(texture, targets.Clear || targets.ClearAuxiliary);
+					if (index++ < opaqueTargets)
+					{
+						colorTarget(texture, targets.Clear || targets.ClearAuxiliary);
+					}
 				}
 
 				if (deferLocal)
@@ -1007,7 +1114,10 @@ namespace Swim::Render
 					b.ReadWrite(targets.Depth, S::DepthStencilWrite);
 				}
 			},
-			[program = deferLocal ? desc.OpaqueDeferred : (prepass ? desc.OpaquePrepassed : desc.Opaque), prepass, deferLocal,
+			[program = deferLocal ? desc.OpaqueDeferred
+								  : (prepass ? (lean ? desc.OpaquePrepassedLean[leanIndex] : desc.OpaquePrepassed)
+											 : (lean ? desc.OpaqueLean[leanIndex] : desc.Opaque)),
+				prepass, deferLocal, opaqueTargets,
 				label = name + " opaque", inputs, targets, velocity, normal, indirect, reflectance, specular, material, sets,
 				bins, path, bindless, sampler, slots, width, height, external = frame.External,
 				scissor = frame.Scissor.value_or(Rhi::ScissorRect{ 0, 0, width, height })](RenderCommandContext& c)
@@ -1025,7 +1135,7 @@ namespace Swim::Render
 					specular };
 				std::array<Rhi::RenderingAttachmentDesc, 8> colors{};
 
-				for (std::size_t i = 0; i < attachments.size(); ++i)
+				for (std::size_t i = 0; i < std::min<std::size_t>(deferLocal ? 8u : opaqueTargets, attachments.size()); ++i)
 				{
 					colors[i].View = &c.CreateView(attachments[i]);
 					colors[i].Load = i == 0 ? load : auxiliaryLoad;
@@ -1044,7 +1154,7 @@ namespace Swim::Render
 				const Rhi::DepthStencilAttachmentDesc depth{ &c.CreateView(targets.Depth, depthView), prepass ? Rhi::LoadOp::Load : load,
 					Rhi::StoreOp::Store, DepthClearValue(CanonicalDepthConvention), 0 };
 				auto& list = c.Commands();
-				list.BeginRendering({ std::span(colors.data(), deferLocal ? 8u : 7u), &depth, { width, height } });
+				list.BeginRendering({ std::span(colors.data(), deferLocal ? 8u : opaqueTargets), &depth, { width, height } });
 				list.BindGraphicsPipeline(*program.Pipeline);
 				list.SetViewport({ 0, 0, float(width), float(height) });
 				list.SetScissor(scissor);
@@ -1064,8 +1174,9 @@ namespace Swim::Render
 					}
 				}
 
-				RunExternal(
-					c, external, ExternalGeometryPass::Opaque, prepass, inputs, *sampler, bindless, width, height, targets.Samples, label);
+				RunExternal(c, external, ExternalGeometryPass::Opaque, prepass, inputs, *sampler, bindless, width, height, targets.Samples,
+					targets.Outputs, label);
+
 				list.EndRendering();
 			});
 	}
@@ -1130,7 +1241,7 @@ namespace Swim::Render
 					texture(B::ShadowAtlas, inputs.ShadowAtlas, inputs.ShadowAtlasIsDepth ? Rhi::Format::D32Float : Rhi::Format::R32Float,
 						inputs.ShadowAtlasIsDepth ? Rhi::TextureAspect::Depth : Rhi::TextureAspect::Automatic),
 					BufferWrite(c, B::ShadowRecords, inputs.ShadowRecords), BufferWrite(c, B::ShadowViews, inputs.ShadowViews) };
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 				auto& list = c.Commands();
 				list.BindComputePipeline(*pipeline);
@@ -1191,7 +1302,7 @@ namespace Swim::Render
 					BufferWrite(c, B::Instances, inputs.Instances), BufferWrite(c, B::Transforms, inputs.Transforms),
 					BufferWrite(c, B::View, rs.View), BufferWrite(c, B::Scratch, rs.SortScratch),
 					BufferWrite(c, B::SortedCommands, rs.SortedCommands), BufferWrite(c, B::SortedCounts, rs.SortedCounts) };
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 				auto& list = c.Commands();
 				list.BindComputePipeline(*pipeline);
@@ -1205,8 +1316,10 @@ namespace Swim::Render
 	}
 
 	// Transparent, blended over the opaque result.
-	void ForwardPlusRenderer::RecordTransparent(Recording& r) const
+	void ForwardPlusRenderer::RecordTransparent(Recording& r, ExternalGeometryPass layer) const
 	{
+		const bool mainLayer = layer == ExternalGeometryPass::Transparent;
+		const bool engineDraws = mainLayer && r.Frame.EngineTransparent;
 		auto& graph = r.Graph;
 		const auto& frame = r.Frame;
 		const auto& targets = r.Targets;
@@ -1223,14 +1336,15 @@ namespace Swim::Render
 		const auto path = r.Path;
 		auto* bindless = r.Bindless;
 		auto* sampler = r.Sampler;
-		const ExternalSceneCopy scene = r.Scene;
+		const ExternalSceneCopy scene = mainLayer ? r.Scene : ExternalSceneCopy{};
 		const auto rs = r.Resources;
-		resources.TransparentPass = graph.AddPass(
-			name + " transparent", Rhi::QueueType::Graphics,
+		const auto pass = graph.AddPass(
+			name + (mainLayer ? " transparent" : " transparent before scene copy"), Rhi::QueueType::Graphics,
 			[&](RenderGraphBuilder& b)
 			{
+				b.ParallelRecording(); // Records from its captures and the context only.
 				DeclareDrawReads(b, inputs);
-				DeclareExternal(b, frame.External, ExternalGeometryPass::Transparent);
+				DeclareExternal(b, frame.External, layer);
 
 				for (const auto copy : { scene.Color, scene.Depth })
 				{
@@ -1240,30 +1354,44 @@ namespace Swim::Render
 					}
 				}
 
-				b.Read(rs.SortedCommands, S::IndirectArgument);
-				b.Read(rs.SortedCounts, S::IndirectArgument);
+				if (engineDraws)
+				{
+					b.Read(rs.SortedCommands, S::IndirectArgument);
+					b.Read(rs.SortedCounts, S::IndirectArgument);
+				}
+
 				b.ReadWrite(targets.Color, S::ColorAttachment);
-				b.ReadWrite(indirect, S::ColorAttachment);
-				b.ReadWrite(reflectance, S::ColorAttachment);
-				b.ReadWrite(specular, S::ColorAttachment);
+
+				if (targets.Outputs == ForwardPlusOutputs::All)
+				{
+					b.ReadWrite(indirect, S::ColorAttachment);
+					b.ReadWrite(reflectance, S::ColorAttachment);
+					b.ReadWrite(specular, S::ColorAttachment);
+				}
 				// The attachment layout is the writable one; the pipeline never writes depth.
 				b.ReadWrite(targets.Depth, S::DepthStencilWrite);
 			},
-			[program = desc.Transparent, label = name + " transparent", inputs, targets, indirect, reflectance, specular, rs, path,
-				bindless, sampler, capacity, slots, width, height, external = frame.External, scene,
+			[program = targets.Outputs == ForwardPlusOutputs::All ? desc.Transparent : desc.TransparentLean, label = name + " transparent", inputs, targets, indirect, reflectance, specular, rs, path,
+				bindless, sampler, capacity, slots, width, height, external = frame.External, scene, layer, engineDraws,
 				scissor = frame.Scissor.value_or(Rhi::ScissorRect{ 0, 0, width, height })](RenderCommandContext& c)
 			{
 				const auto tables = CreateDrawTables(c, inputs, *program.Layout, *sampler, label);
-				std::array<Rhi::RenderingAttachmentDesc, 4> colors{};
-				colors[0].View = &c.CreateView(targets.Color);
-				colors[1].View = &c.CreateView(indirect);
-				colors[2].View = &c.CreateView(reflectance);
-				colors[3].View = &c.CreateView(specular);
+				std::array<Rhi::RenderingAttachmentDesc, 4> attachments{};
+				attachments[0].View = &c.CreateView(targets.Color);
 
-				for (auto& color : colors)
+				if (targets.Outputs == ForwardPlusOutputs::All)
+				{
+					attachments[1].View = &c.CreateView(indirect);
+					attachments[2].View = &c.CreateView(reflectance);
+					attachments[3].View = &c.CreateView(specular);
+				}
+
+				for (auto& color : attachments)
 				{
 					color.Load = Rhi::LoadOp::Load;
 				}
+
+				const auto colors = std::span(attachments.data(), ForwardPlusTransparentTargetCount(targets.Outputs));
 
 				Rhi::TextureViewDesc depthView;
 				depthView.PixelFormat = CanonicalDepthFormat;
@@ -1274,11 +1402,10 @@ namespace Swim::Render
 				list.BindGraphicsPipeline(*program.Pipeline);
 				list.SetViewport({ 0, 0, float(width), float(height) });
 				list.SetScissor(scissor);
-				auto& sorted = c.Get(rs.SortedCommands);
-				auto& sortedCounts = c.Get(rs.SortedCounts);
-
-				for (std::uint32_t slot = 0; slot < slots; ++slot)
+				for (std::uint32_t slot = 0; engineDraws && slot < slots; ++slot)
 				{
+					auto& sorted = c.Get(rs.SortedCommands);
+					auto& sortedCounts = c.Get(rs.SortedCounts);
 					list.BindDescriptorTable(0, *tables[slot]);
 					list.BindDescriptorTable(ForwardPlusDrawBindings::BindlessSpace, *bindless);
 					list.BindIndexBuffer(c.Get(inputs.IndexPages[slot]), 0, Rhi::IndexType::Uint32);
@@ -1294,10 +1421,14 @@ namespace Swim::Render
 					}
 				}
 
-				RunExternal(c, external, ExternalGeometryPass::Transparent, false, inputs, *sampler, bindless, width, height, targets.Samples,
-					label, scene);
+				RunExternal(c, external, layer, false, inputs, *sampler, bindless, width, height, targets.Samples, targets.Outputs, label, scene);
 				list.EndRendering();
 			});
+
+		if (mainLayer)
+		{
+			resources.TransparentPass = pass;
+		}
 	}
 
 } // namespace Swim::Render

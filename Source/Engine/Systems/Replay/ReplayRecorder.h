@@ -12,6 +12,7 @@
 #include <span>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 namespace Swim::Replay
 {
@@ -91,8 +92,18 @@ namespace Swim::Replay
 		// frame are removed unless kept with Keep.
 		NodeState& Node(NodeId id);
 
-		// Keeps a node from the previous frame unchanged (a static object).
+		// Keeps a node from the previous frame unchanged (a static object). Cheap: nothing is
+		// copied or compared.
 		void Keep(NodeId id);
+
+		// A node that stays in every frame, unchanged, until Remove, with no Keep needed: a
+		// streamed world's static sections. Created blank or from its current state, like Node;
+		// call it again whenever it changes. Frames cost nothing for persistent nodes that did
+		// not change (keyframes still write them all).
+		NodeState& Persist(NodeId id);
+
+		// Removes a node (persistent or not) from this frame on.
+		void Remove(NodeId id);
 
 		// Registers an asset; returns its id in this recording. data is copied only when
 		// the policy says the key is not resolvable. Deduplicated by (kind, key, hash),
@@ -211,7 +222,29 @@ namespace Swim::Replay
 	  private:
 		friend class ReplayCapture;
 
-		NodeState& TouchNode(NodeId id);
+		// One node of the scene being recorded: its state now and, once a source changed it
+		// this frame, the state the last frame held.
+		struct Slot
+		{
+			NodeState State;
+			std::uint32_t Before = 0;  // Its entry in `befores` while Dirty (unless Added).
+			std::uint64_t Touched = 0; // The Capture it was last touched in.
+			bool Persistent = false;
+			bool Added = false;		 // New this frame.
+			bool Dirty = false;		 // In `dirty` (Before is valid unless Added).
+			bool Transient = false;	 // In `transient`.
+			bool Doomed = false;	 // Removed at the end of this frame.
+		};
+
+		Slot& TouchNode(NodeId id, bool modify);
+
+		void RemoveNode(NodeId id);
+
+		// The frame's payload from what changed (a keyframe: every node); written gets the
+		// nodes it stores. Clears the frame's bookkeeping.
+		std::vector<std::uint8_t> EndFrame(double time, bool keyframe, bool encode, std::vector<const NodeState*>* written);
+
+		void ClearNodes();
 
 		// Stops what was recording and resets for a new session.
 		void Begin(ReplayRecorderDesc desc);
@@ -263,8 +296,18 @@ namespace Swim::Replay
 		NameTable names;
 		std::size_t namesWritten = 0;
 		std::vector<IReplayCaptureSource*> sources;
-		std::vector<NodeState> previous;
-		std::map<NodeId, NodeState> current;
+		// The scene as of the last Capture: every node once, with stable addresses; order lists
+		// them by id (for keyframes), transient the ones a frame not touching them removes.
+		std::unordered_map<NodeId, Slot> slots;
+		std::vector<Slot*> order;
+		std::vector<Slot*> transient;
+		std::vector<Slot*> dirty;  // Touched by Node or Persist this frame (or added).
+		// The last frame's state of the nodes changed this frame (kept apart so the slots stay
+		// small: keeping a node touches as little memory as possible); buffers reused.
+		std::vector<NodeState> befores;
+		std::size_t beforesUsed = 0;
+		std::vector<Slot*> doomed; // Removed this frame.
+		std::uint64_t touchStamp = 0;
 		std::vector<ReplayEvent> events;
 		std::map<std::tuple<AssetKind, std::string, std::uint64_t>, AssetId> assetLookup;
 		std::map<std::uint64_t, AssetId> cachedByHash;

@@ -6,6 +6,7 @@
 #include "Engine/Systems/Renderer/Visibility/VisibilityFrameDesc.h"
 #include "Engine/Systems/Renderer/Visibility/VisibilityGraphResources.h"
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -65,7 +66,9 @@ namespace Swim::Render
 		};
 
 		PersistentImports& Import(RenderGraph& graph, std::uint64_t graphId);
+		VisibilityGraphResources RecordEmpty(RenderGraph& graph, const VisibilityFrameDesc& frame);
 
+		Rhi::Device& device;
 		Rhi::ComputePipeline* pipeline;
 		Rhi::PipelineLayout* layout;
 		std::uint32_t space;
@@ -79,6 +82,12 @@ namespace Swim::Render
 		PersistentImports imports;
 		bool materialBinsDirty = true;
 		bool historyInitialized = false;
+		// Zeroed results for frames with no live object (VisibilityFrameDesc::Empty): created and
+		// cleared once, then imported instead of a clear and a cull.
+		std::array<std::unique_ptr<Rhi::Buffer>, 4> emptyBuffers; // Commands, records, counts, stats.
+		std::array<GraphBuffer, 4> emptyHandles;
+		std::uint64_t emptyGraph = 0;
+		bool emptyReady = false;
 		std::string name;
 
 	};

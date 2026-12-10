@@ -534,7 +534,8 @@ namespace Swim::Rhi
 		Format StorageTextureFormat = Format::Undefined;
 		// SampledTexture only; other descriptors retain Float. Appended for aggregate compatibility.
 		SampledTextureClass SampledClass = SampledTextureClass::Float;
-		// SampledTexture view shape, independent of descriptor Count. Other types retain Texture2D.
+		// SampledTexture and StorageTexture view shape (storage: Texture2D or Texture2DArray),
+		// independent of descriptor Count. Other types retain Texture2D.
 		TextureViewDimension SampledDimension = TextureViewDimension::Texture2D;
 		// Bindless element contract (Sampler/SampledTexture only, requires
 		// GraphicsCapabilities::BindlessDescriptors and PartiallyBound): elements may be
@@ -624,6 +625,10 @@ namespace Swim::Rhi
 		// Backend can negotiate HDR color spaces; query each window for usable pairs.
 		bool HdrSwapchain = false;
 		bool SampledCubeArray = false; // Optional enabled device feature; not required by the baseline.
+		// Anisotropic filtering (SamplerDesc::EnableAnisotropy, up to MaxSamplerAnisotropy).
+		// Without it an anisotropic sampler is made with plain filtering.
+		bool SamplerAnisotropy = false;
+		float MaxSamplerAnisotropy = 1.0f;
 		// Storage images in the extended formats (r16f, rg16f, r8, ...). Optional enabled feature.
 		bool StorageImageExtendedFormats = false;
 		// Partially bound, update-after-bind (including while unused elements are pending)

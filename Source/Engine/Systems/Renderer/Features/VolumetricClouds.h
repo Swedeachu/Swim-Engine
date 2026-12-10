@@ -78,6 +78,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		// Sets the shape fields of a style (see CloudStyle).
 		void ApplyStyle(CloudStyle style);
 
@@ -87,7 +91,9 @@ namespace Engine
 
 		std::string_view GetName() const override { return "Volumetric clouds"; }
 
-		RenderFeatureStage GetStage() const override { return RenderFeatureStage::BeforeTemporal; }
+		// Before the transparent pass: glass and water in front of the sky cover the clouds, and
+		// water seen from below refracts them through the scene copy.
+		RenderFeatureStage GetStage() const override { return RenderFeatureStage::BeforeTransparent; }
 
 		void Record(RenderFeatureContext& context) override;
 
@@ -130,7 +136,6 @@ namespace Engine
 		bool baked = false;
 		const void* bakedWith = nullptr;
 		std::uint64_t noiseGraph = 0; // RenderGraph::GetId of the graph noise was imported into.
-		std::uint32_t noiseFrame = ~0u;
 		std::optional<Noise> noise;
 
 		// The accumulated march (ping-pong), at the march resolution.
@@ -142,6 +147,10 @@ namespace Engine
 		std::uint32_t historyFrame = ~0u; // The frame that last wrote it (a gap drops it).
 
 		std::array<float, 3> windOffset{ 0, 0, 0 };
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 

@@ -199,7 +199,31 @@ SWIM_TEST("RHI.Vulkan.Samplers", "SamplerStateAndAllocationBudgetAreValidatedAnd
 	desc.MinLod = 4;
 	SWIM_CHECK(!RhiVulkan::VulkanSampler::Create(capture.State, desc));
 	desc.MinLod = 0;
-	desc.EnableAnisotropy = true;
-	SWIM_CHECK(!RhiVulkan::VulkanSampler::Create(capture.State, desc));
 	SWIM_CHECK_EQUAL(capture.SamplersCreated, 2u);
+
+	// Anisotropy: plain filtering without the device feature (never a failure), clamped to
+	// the device limit with it.
+	desc.EnableAnisotropy = true;
+	desc.MaxAnisotropy = 8.0f;
+	capture.State->SamplerAnisotropyEnabled = false;
+	capture.State->Device.physical_device.properties.limits.maxSamplerAnisotropy = 4.0f;
+	sampler = RhiVulkan::VulkanSampler::Create(capture.State, desc);
+	SWIM_REQUIRE(sampler);
+	SWIM_CHECK_EQUAL(capture.SamplerInfo.anisotropyEnable, VK_FALSE);
+	SWIM_CHECK_EQUAL(capture.SamplerInfo.maxAnisotropy, 1.0f);
+	sampler.reset();
+	capture.State->SamplerAnisotropyEnabled = true;
+	sampler = RhiVulkan::VulkanSampler::Create(capture.State, desc);
+	SWIM_REQUIRE(sampler);
+	SWIM_CHECK_EQUAL(capture.SamplerInfo.anisotropyEnable, VK_TRUE);
+	SWIM_CHECK_EQUAL(capture.SamplerInfo.maxAnisotropy, 4.0f);
+	sampler.reset();
+	desc.MaxAnisotropy = 0.5f;
+	sampler = RhiVulkan::VulkanSampler::Create(capture.State, desc);
+	SWIM_REQUIRE(sampler);
+	SWIM_CHECK_EQUAL(capture.SamplerInfo.maxAnisotropy, 1.0f);
+	sampler.reset();
+	desc.MaxAnisotropy = std::numeric_limits<float>::quiet_NaN();
+	SWIM_CHECK(!RhiVulkan::VulkanSampler::Create(capture.State, desc));
+	SWIM_CHECK_EQUAL(capture.SamplersCreated, 5u);
 }

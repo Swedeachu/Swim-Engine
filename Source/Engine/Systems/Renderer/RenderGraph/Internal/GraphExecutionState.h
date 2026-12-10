@@ -1,4 +1,5 @@
 #pragma once
+#include "Engine/Systems/Renderer/RenderGraph/Internal/GraphAsyncPlan.h"
 #include "Engine/Systems/Renderer/RenderGraph/CompiledRenderGraph.h"
 #include "Engine/Systems/Renderer/RenderGraph/GraphBufferRange.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphExecutorDesc.h"
@@ -6,6 +7,7 @@
 #include "Engine/Systems/Renderer/RHI/RhiReadbackArena.h"
 #include "Engine/Systems/Renderer/RHI/RhiUploadArena.h"
 
+#include <mutex>
 #include <unordered_map>
 
 namespace Swim::Render::Internal
@@ -94,8 +96,43 @@ namespace Swim::Render::Internal
 		std::shared_ptr<Rhi::Timeline> Timeline;
 		std::unique_ptr<Rhi::CommandPool> CommandPool;
 		std::unique_ptr<Rhi::CommandList> Commands;
+		// Parallel recording: lists after Commands, each from its own pool, submitted in order.
+		RenderGraphParallelRecording Parallel;
+		std::vector<std::unique_ptr<Rhi::CommandPool>> ExtraPools;
+		std::vector<std::unique_ptr<Rhi::CommandList>> ExtraLists;
+		// Async compute (RenderGraphExecutor::SetAsyncCompute): the plan of the shape last asked
+		// for, the compute pools (one per async list), and the timelines graphics signals at forks
+		// and the compute queue at the end of each run.
+		bool AsyncEnabled = false;
+		std::shared_ptr<const GraphShape> AsyncShape;
+		std::shared_ptr<const GraphAsyncPlan> AsyncPlan;
+		const GraphAsyncPlan* ActivePlan = nullptr; // This execution's (null: one graphics submission).
+		std::vector<std::unique_ptr<Rhi::CommandPool>> AsyncPools;
+		std::unique_ptr<Rhi::QueryPool> AsyncQueries;			// Timestamps of async passes (pools are per queue family).
+		std::shared_ptr<const GraphAsyncPlan> ResultPlan;		// The last execution's (ReadTimings).
+		std::unique_ptr<Rhi::Timeline> ForkTimeline;
+		std::unique_ptr<Rhi::Timeline> AsyncTimeline;
+		std::uint64_t ForkBase = 0;
+		std::uint64_t AsyncBase = 0;
+		struct SegmentList
+		{
+			std::uint32_t Segment = 0;
+			Rhi::CommandList* List = nullptr;
+		};
+		std::vector<SegmentList> SegmentLists; // Recorded lists in submission order.
+		std::vector<std::uint32_t> Order;	   // 0..schedule size (the serial runs' indices).
+		bool RecordingInParallel = false; // Contexts lock Mutex around shared state.
+		std::mutex Mutex;				  // Views, tables, retained objects, device calls, queries.
+		std::mutex SerialPasses;		  // Held by passes without ParallelRecording.
+		std::shared_ptr<const GraphShape> TimingShape; // PassNanoseconds belong to it.
+		std::vector<double> PassNanoseconds;		   // By schedule index, last execution.
 		std::unique_ptr<Rhi::QueryPool> Queries;
+		bool QueriesActive = false; // This execution writes timestamps (RenderGraphExecutor::SetTimestampInterval).
 		std::vector<GraphPooledResource> Pool;
+		// Allocations the current shape does not use, kept for a while so switching back to a recent
+		// configuration (a feature toggled off and on) reuses them instead of creating them again.
+		std::vector<GraphPooledResource> Spare;
+		std::chrono::milliseconds SpareLifetime{ 20000 };
 		std::vector<Rhi::RhiObject*> Resources;
 		std::vector<std::unique_ptr<Rhi::RhiObject>> Retained;
 		std::unique_ptr<Rhi::UploadArena> Upload;

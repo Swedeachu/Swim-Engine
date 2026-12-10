@@ -25,7 +25,7 @@ namespace Swim::RhiVulkan
 
 		std::uint32_t GetSpace() const override;
 
-		void Write(std::span<const Rhi::DescriptorWrite> writes) override;
+		void WriteDescriptors(std::span<const Rhi::DescriptorWrite> writes) override;
 
 		bool ReopenForWrites() override
 		{

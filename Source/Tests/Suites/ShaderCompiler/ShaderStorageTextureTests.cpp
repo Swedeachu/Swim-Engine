@@ -89,7 +89,7 @@ SWIM_TEST("ShaderCompiler.StorageTexture", "MissingUnsupportedOrMismatchedFormat
 	}
 }
 
-SWIM_TEST("ShaderCompiler.StorageTexture", "UnsupportedShapesArraysAndGraphicsStoresReject")
+SWIM_TEST("ShaderCompiler.StorageTexture", "UnsupportedShapesAndGraphicsStoresReject")
 {
 	const auto parsed = ParseImage("rgba32f", "float32", 4);
 	SWIM_REQUIRE(parsed);
@@ -106,7 +106,7 @@ SWIM_TEST("ShaderCompiler.StorageTexture", "UnsupportedShapesArraysAndGraphicsSt
 
 		if (invalid == 1)
 		{
-			parameter.ResourceArray = true;
+			parameter.ResourceShape = "textureCube"; // Storage is 2D or 2D array only.
 		}
 
 		if (invalid == 2)
@@ -136,6 +136,22 @@ SWIM_TEST("ShaderCompiler.StorageTexture", "UnsupportedShapesArraysAndGraphicsSt
 
 		SWIM_CHECK(!ShaderCompiler::BuildRhiShaderInterface(reflection));
 	}
+}
+
+SWIM_TEST("ShaderCompiler.StorageTexture", "TwoDimensionalArraysBindAsTexture2DArrayViews")
+{
+	auto parsed = ParseImage("rgba16f", "float32", 4);
+	SWIM_REQUIRE(parsed);
+	const auto plain = ShaderCompiler::BuildRhiShaderInterface(parsed.Reflection);
+	SWIM_REQUIRE_MESSAGE(plain, plain.Error);
+	SWIM_CHECK(plain.Interface.DescriptorSchemas[0].Bindings[0].SampledDimension == Rhi::TextureViewDimension::Texture2D);
+	parsed.Reflection.GlobalParameters[0].ResourceArray = true; // RWTexture2DArray.
+	const auto layered = ShaderCompiler::BuildRhiShaderInterface(parsed.Reflection);
+	SWIM_REQUIRE_MESSAGE(layered, layered.Error);
+	const auto& binding = layered.Interface.DescriptorSchemas[0].Bindings[0];
+	SWIM_CHECK_EQUAL(binding.Type, Rhi::DescriptorType::StorageTexture);
+	SWIM_CHECK(binding.SampledDimension == Rhi::TextureViewDimension::Texture2DArray);
+	SWIM_CHECK_EQUAL(binding.StorageTextureFormat, Rhi::Format::RGBA16Float);
 }
 
 #ifdef SWIM_RHI_STORAGE_TEXTURE_REFLECTION_PATH

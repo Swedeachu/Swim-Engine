@@ -48,6 +48,7 @@ namespace Swim::RhiVulkan
 		volk::VolkInstanceTable Dispatch{};
 		bool LoaderAcquired = false;
 		bool RequestDeviceFaultDiagnostics = true;
+		bool HighPriorityGraphicsQueue = false; // GraphicsSystemDesc: ask for a raised global queue priority.
 		bool SwapchainColorSpaceEnabled = false;
 
 		~VulkanInstanceState()
@@ -75,6 +76,8 @@ namespace Swim::RhiVulkan
 		// Optional descriptorBindingUpdateUnusedWhilePending was enabled with the
 		// required descriptor-indexing features (GraphicsCapabilities::BindlessDescriptors).
 		bool BindlessDescriptorsEnabled = false;
+		// VkPhysicalDeviceFeatures::samplerAnisotropy was enabled (GraphicsCapabilities::SamplerAnisotropy).
+		bool SamplerAnisotropyEnabled = false;
 		// Update-after-bind limits for layouts containing bindless spaces.
 		VkPhysicalDeviceDescriptorIndexingProperties DescriptorIndexing{};
 		mutable VulkanPipelineCacheState PipelineCache;

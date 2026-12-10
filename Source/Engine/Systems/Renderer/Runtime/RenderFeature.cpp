@@ -147,6 +147,7 @@ namespace Engine
 		};
 
 		std::vector<Resolved> resolved;
+		resolved.reserve(compiled.Bindings.size());
 
 		for (const auto& slot : compiled.Bindings)
 		{
@@ -263,6 +264,11 @@ namespace Engine
 			label, S::QueueType::Compute,
 			[&](R::RenderGraphBuilder& b)
 			{
+				if (async)
+				{
+					b.AsyncCompute();
+				}
+
 				for (std::size_t i = 0; i < resources.size(); ++i)
 				{
 					const auto& resource = resources[i];
@@ -303,7 +309,8 @@ namespace Engine
 			},
 			[program, label, textures, samplers, buffers, constants = constants, dispatch](R::RenderCommandContext& c)
 			{
-				std::vector<S::DescriptorWrite> writes;
+				thread_local std::vector<S::DescriptorWrite> writes; // Reused: no allocation per pass.
+				writes.clear();
 
 				for (const auto& texture : textures)
 				{
@@ -348,7 +355,7 @@ namespace Engine
 						throw std::runtime_error(label + " descriptor table could not be created");
 					}
 
-					table->Write(writes);
+					table->WriteIfChanged(writes);
 					auto& retained = static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 					list.BindDescriptorTable(program->Space, retained);
 				}
@@ -375,10 +382,11 @@ namespace Engine
 			throw std::logic_error("RenderFeatureDrawContext has no pipeline cache");
 		}
 
-		const auto pipeline =
-			services.GetGeometryPipeline(name, draw.Pass, draw.DepthPrepassed && !state.SkipsPrepass, state, draw.Samples);
+		const auto pipeline = services.GetGeometryPipeline(
+			name, draw.Pass, draw.DepthPrepassed && !state.SkipsPrepass, state, draw.Samples, draw.Outputs, draw.DeferPrograms);
 
-		if (!pipeline.Pipeline || !pipeline.Program)
+		// A deferred draw whose pipeline is still being made records nothing (RenderFeatureDraw).
+		if (!pipeline.Program || (!pipeline.Pipeline && !draw.DeferPrograms))
 		{
 			throw std::runtime_error("Feature program " + std::string(name) + " has no pipeline for this pass");
 		}
@@ -439,7 +447,11 @@ namespace Engine
 	void RenderFeatureDraw::Bind()
 	{
 		using Type = S::DescriptorType;
-		const auto label = "Feature " + programName;
+		// Built only for an error: Bind runs for every feature draw of every frame.
+		const auto label = [&]
+		{
+			return "Feature " + programName;
+		};
 		auto& c = context.Commands();
 		auto& list = c.Commands();
 		auto& layout = *pipeline.Program->Layout;
@@ -453,7 +465,7 @@ namespace Engine
 						return b.Name == binding.Name && b.Space >= 2;
 					}))
 			{
-				throw std::invalid_argument(label + ": the program has no feature parameter named '" + binding.Name + "'");
+				throw std::invalid_argument(label() + ": the program has no feature parameter named '" + binding.Name + "'");
 			}
 		}
 
@@ -465,7 +477,10 @@ namespace Engine
 			list.BindDescriptorTable(1, *context.draw.Bindless);
 		}
 
-		std::vector<std::uint32_t> spaces;
+		// The feature spaces (2 and up) in reflection order; reused per thread, no allocation per draw.
+		thread_local std::vector<std::uint32_t> spaces;
+		thread_local std::vector<S::DescriptorWrite> writes;
+		spaces.clear();
 
 		for (const auto& slot : reflected)
 		{
@@ -477,7 +492,7 @@ namespace Engine
 
 		for (const auto space : spaces)
 		{
-			std::vector<S::DescriptorWrite> writes;
+			writes.clear();
 
 			for (const auto& slot : reflected)
 			{
@@ -494,7 +509,7 @@ namespace Engine
 
 				if (found == bindings.end())
 				{
-					throw std::invalid_argument(label + ": parameter '" + slot.Name + "' was not bound");
+					throw std::invalid_argument(label() + ": parameter '" + slot.Name + "' was not bound");
 				}
 
 				const bool isBuffer = slot.Type == Type::ReadOnlyStorageBuffer || slot.Type == Type::StorageBuffer;
@@ -504,7 +519,7 @@ namespace Engine
 
 				if (!compatible)
 				{
-					throw std::invalid_argument(label + ": parameter '" + slot.Name + "' was bound as the wrong kind of resource");
+					throw std::invalid_argument(label() + ": parameter '" + slot.Name + "' was bound as the wrong kind of resource");
 				}
 
 				S::DescriptorWrite write{};
@@ -559,14 +574,14 @@ namespace Engine
 				writes.push_back(write);
 			}
 
-			auto table = c.CreateDescriptorTable({ &layout, space, 0, label });
+			auto table = c.CreateDescriptorTable({ &layout, space, 0, programName });
 
 			if (!table)
 			{
-				throw std::runtime_error(label + " descriptor table could not be created");
+				throw std::runtime_error(label() + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			list.BindDescriptorTable(space, static_cast<S::DescriptorTable&>(c.Retain(std::move(table))));
 		}
 
@@ -576,7 +591,7 @@ namespace Engine
 		{
 			if (ranges.empty())
 			{
-				throw std::invalid_argument(label + ": the program declares no push constants");
+				throw std::invalid_argument(label() + ": the program declares no push constants");
 			}
 
 			list.PushConstants(ranges.front().Stages, 0, constants);
@@ -585,12 +600,84 @@ namespace Engine
 
 	void RenderFeatureDraw::Draw(std::uint32_t vertexCount, std::uint32_t instanceCount, std::uint32_t firstVertex, std::uint32_t firstInstance)
 	{
+		if (!pipeline.Pipeline)
+		{
+			return; // Being made on a worker: skipped this frame.
+		}
+
 		Bind();
 		context.Commands().Commands().Draw(vertexCount, instanceCount, firstVertex, firstInstance);
 	}
 
+	RenderFeatureDraw& RenderFeatureDraw::IndexBuffer(R::GraphBuffer buffer, S::IndexType type)
+	{
+		indices = buffer;
+		indexType = type;
+		return *this;
+	}
+
+	void RenderFeatureDraw::BindIndices()
+	{
+		if (!indices)
+		{
+			throw std::invalid_argument("Feature " + programName + ": an indexed draw needs IndexBuffer(...)");
+		}
+
+		auto& c = context.Commands();
+		const auto range = c.GetRange(*indices);
+		c.Commands().BindIndexBuffer(*range.Buffer, range.Offset, indexType);
+	}
+
+	void RenderFeatureDraw::DrawIndexed(
+		std::uint32_t indexCount, std::uint32_t instanceCount, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance)
+	{
+		if (!pipeline.Pipeline)
+		{
+			return;
+		}
+
+		Bind();
+		BindIndices();
+		context.Commands().Commands().DrawIndexed(indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+	}
+
+	void RenderFeatureDraw::DrawIndexedIndirect(R::GraphBuffer arguments, std::uint64_t offset, std::uint32_t drawCount, std::uint32_t stride)
+	{
+		if (!pipeline.Pipeline)
+		{
+			return;
+		}
+
+		Bind();
+		BindIndices();
+		auto& c = context.Commands();
+		const auto range = c.GetRange(arguments);
+		c.Commands().DrawIndexedIndirect(*range.Buffer, range.Offset + offset, drawCount, stride);
+	}
+
+	void RenderFeatureDraw::DrawIndexedIndirectCount(R::GraphBuffer arguments, std::uint64_t offset, R::GraphBuffer count,
+		std::uint64_t countOffset, std::uint32_t maxDrawCount, std::uint32_t stride)
+	{
+		if (!pipeline.Pipeline)
+		{
+			return;
+		}
+
+		Bind();
+		BindIndices();
+		auto& c = context.Commands();
+		const auto range = c.GetRange(arguments);
+		const auto counter = c.GetRange(count);
+		c.Commands().DrawIndexedIndirectCount(*range.Buffer, range.Offset + offset, *counter.Buffer, counter.Offset + countOffset, maxDrawCount, stride);
+	}
+
 	void RenderFeatureDraw::DrawIndirect(R::GraphBuffer arguments, std::uint64_t offset, std::uint32_t drawCount, std::uint32_t stride)
 	{
+		if (!pipeline.Pipeline)
+		{
+			return;
+		}
+
 		Bind();
 		auto& c = context.Commands();
 		const auto range = c.GetRange(arguments);
@@ -600,6 +687,11 @@ namespace Engine
 	void RenderFeatureDraw::DrawIndirectCount(R::GraphBuffer arguments, std::uint64_t offset, R::GraphBuffer count, std::uint64_t countOffset,
 		std::uint32_t maxDrawCount, std::uint32_t stride)
 	{
+		if (!pipeline.Pipeline)
+		{
+			return;
+		}
+
 		Bind();
 		auto& c = context.Commands();
 		const auto range = c.GetRange(arguments);

@@ -1,4 +1,10 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
+#include "Engine/Systems/Renderer/Runtime/PipelineCheck.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <future>
+#include <string_view>
 
 namespace Engine
 {
@@ -14,10 +20,11 @@ namespace Engine
 			});
 	}
 
-	RenderFeatureGeometryPipeline FrameRenderer::Impl::GetGeometryPipeline(
-		std::string_view name, RenderGeometryPass pass, bool prepassed, const RenderGeometryState& state, S::SampleCount samples)
+	RenderFeatureGeometryPipeline FrameRenderer::Impl::GetGeometryPipeline(std::string_view name, RenderGeometryPass pass, bool prepassed,
+		const RenderGeometryState& state, S::SampleCount samples, R::ForwardPlusOutputs outputs, bool defer)
 	{
 		const bool shadow = pass == RenderGeometryPass::Shadow;
+		std::scoped_lock lock(geometryMutex);
 		auto& program = geometryPrograms[{ std::string(name), shadow }];
 
 		if (!program)
@@ -38,20 +45,105 @@ namespace Engine
 		};
 		const float depthBias = bias(state.DepthBias);
 		const float slopeBias = bias(state.SlopeDepthBias);
-		auto& pipeline = geometryPipelines[{ std::string(name), static_cast<std::uint32_t>(pass), prepassed,
-			static_cast<std::uint32_t>(state.Cull), static_cast<std::uint32_t>(sampleCount), coverage, depthBias, slopeBias }];
+		// Only the colour passes have output sets; depth and shadow passes share one pipeline.
+		const bool colorPass = pass == RenderGeometryPass::Opaque || pass == RenderGeometryPass::Transparent ||
+			pass == RenderGeometryPass::BeforeSceneCopy;
+		const auto outputSet = colorPass ? outputs : R::ForwardPlusOutputs::All;
+		const decltype(geometryPipelines)::key_type key{ std::string(name), static_cast<std::uint32_t>(pass), prepassed,
+			static_cast<std::uint32_t>(state.Cull), static_cast<std::uint32_t>(sampleCount), coverage, depthBias, slopeBias,
+			static_cast<std::uint32_t>(outputSet) };
+		auto& pipeline = geometryPipelines[key];
 
-		if (!pipeline)
+		// Keep what the workers finished for this program (rethrowing a failure to its draw, as
+		// making it here would).
+		for (auto it = pendingPipelines.begin(); it != pendingPipelines.end();)
 		{
-			pipeline = CreateGeometryPipeline(name, *program, pass, prepassed, state.Cull, sampleCount, coverage, depthBias, slopeBias);
+			const bool needed = it->first == key && !defer;
+
+			if (std::get<0>(it->first) != name || (!needed && it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+			{
+				++it;
+				continue;
+			}
+
+			const auto program = std::get<0>(it->first);
+			auto future = std::move(it->second);
+			auto made = it->first;
+			it = pendingPipelines.erase(it);
+
+			if (--pendingPipelineCounts[program] == 0)
+			{
+				pendingPipelineCounts.erase(program);
+			}
+
+			geometryPipelines[made] = future.get();
+		}
+
+		if (!pipeline && defer)
+		{
+			// Made on a worker: the draw skips until it is there (RenderSettings::DeferFeaturePipelines).
+			const auto* source = program.get();
+			pendingPipelines.emplace(key,
+				std::async(std::launch::async,
+					[this, source, key]
+					{
+						return CreateGeometryPipeline(std::get<0>(key), *source, static_cast<RenderGeometryPass>(std::get<1>(key)),
+							std::get<2>(key), static_cast<S::CullMode>(std::get<3>(key)), static_cast<S::SampleCount>(std::get<4>(key)),
+							std::get<5>(key), std::get<6>(key), std::get<7>(key), static_cast<R::ForwardPlusOutputs>(std::get<8>(key)));
+					}));
+			++pendingPipelineCounts[std::string(name)];
+		}
+		else if (!pipeline)
+		{
+			pipeline =
+				CreateGeometryPipeline(name, *program, pass, prepassed, state.Cull, sampleCount, coverage, depthBias, slopeBias, outputSet);
+		}
+
+		// A program with pipelines still being made skips all its deferred draws, so its depth
+		// prepass and opaque draws appear in the same frame.
+		if (defer && pendingPipelineCounts.contains(std::string(name)))
+		{
+			return { nullptr, program.get() };
 		}
 
 		return { pipeline.get(), program.get() };
 	}
 
+	void FrameRenderer::Impl::FinishPendingPipelines()
+	{
+		std::scoped_lock lock(geometryMutex);
+
+		for (auto& [key, future] : pendingPipelines)
+		{
+			try
+			{
+				geometryPipelines[key] = future.get();
+			}
+			catch (const std::exception&)
+			{
+				// The draw that needs it makes it again (and reports the failure) next time.
+			}
+		}
+
+		pendingPipelines.clear();
+		pendingPipelineCounts.clear();
+	}
+
+	void FrameRenderer::Impl::DeferredDraws(std::vector<R::ExternalGeometryDraws>& draws, const RenderSettings& settings) const
+	{
+		// SWIM_DEFER_PIPELINES=off waits for every pipeline (diagnostics: compare the two).
+		const char* value = std::getenv("SWIM_DEFER_PIPELINES");
+		const bool allowed = !value || std::string_view(value) != "off";
+
+		for (auto& entry : draws)
+		{
+			entry.DeferPrograms = settings.DeferFeaturePipelines && allowed;
+		}
+	}
+
 	std::unique_ptr<S::GraphicsPipeline> FrameRenderer::Impl::CreateGeometryPipeline(std::string_view name,
 		const RuntimeGraphicsProgram& program, RenderGeometryPass pass, bool prepassed, S::CullMode cull, S::SampleCount samples,
-		bool alphaToCoverage, float depthBias, float slopeBias)
+		bool alphaToCoverage, float depthBias, float slopeBias, R::ForwardPlusOutputs outputs)
 	{
 		auto& p = *program.Program;
 		auto& l = *program.Layout;
@@ -69,9 +161,21 @@ namespace Engine
 		case RenderGeometryPass::Transparent:
 			desc = R::ForwardPlusRenderer::PipelineDesc(R::ForwardPlusBin::Transparent, p, l);
 			break;
+		case RenderGeometryPass::BeforeSceneCopy:
+			// Blended like transparent, but writing depth: the copy's depth stops at this
+			// geometry, so a surface in front measures what lies between (water) up to it.
+			desc = R::ForwardPlusRenderer::PipelineDesc(R::ForwardPlusBin::Transparent, p, l);
+			desc.DepthStencil.DepthWrite = true;
+			break;
 		default:
 			desc = R::ShadowRenderer::PipelineDesc(p, l);
 			break;
+		}
+
+		if (outputs != R::ForwardPlusOutputs::All)
+		{
+			desc = R::ForwardPlusRenderer::LeanPipelineDesc(desc,
+				pass == RenderGeometryPass::Opaque ? R::ForwardPlusOpaqueTargetCount(outputs) : R::ForwardPlusTransparentTargetCount(outputs));
 		}
 
 		desc.Raster.Cull = cull;
@@ -94,6 +198,11 @@ namespace Engine
 	// Before recording a frame; after is the last submission (the old programs' last use).
 	void FrameRenderer::Impl::ApplyPrograms(S::TimelinePoint after)
 	{
+		if (!pendingPrograms.empty())
+		{
+			FinishPendingPipelines(); // The workers read the programs about to be replaced.
+		}
+
 		auto pending = std::move(pendingPrograms);
 		pendingPrograms.clear();
 
@@ -147,7 +256,7 @@ namespace Engine
 						{
 							freshPipelines[key] = CreateGeometryPipeline(name, *program->second, pass, std::get<2>(key),
 								static_cast<S::CullMode>(std::get<3>(key)), static_cast<S::SampleCount>(std::get<4>(key)), std::get<5>(key),
-								std::get<6>(key), std::get<7>(key));
+								std::get<6>(key), std::get<7>(key), static_cast<R::ForwardPlusOutputs>(std::get<8>(key)));
 						}
 					}
 
@@ -203,12 +312,14 @@ namespace Engine
 
 	void FrameRenderer::ReplaceProgram(RuntimeShaderDesc desc, std::function<void(std::string_view error)> done)
 	{
+		PipelineCheck::Check("FrameRenderer::ReplaceProgram");
 		impl->pendingPrograms.push_back({ std::move(desc), std::move(done) });
 	}
 
 	void FrameRenderer::SetConstantsOverride(
 		std::function<void(std::string_view, const RuntimeComputeProgram&, std::span<std::byte>)> callback)
 	{
+		PipelineCheck::Check("FrameRenderer::SetConstantsOverride");
 		impl->overrideConstants = std::move(callback);
 	}
 

@@ -263,3 +263,101 @@ SWIM_TEST("Render.GpuScene", "RecordRunsAndValueTypes")
 	SWIM_CHECK(RenderBounds::FromMinMax({ 1, 0, 0 }, { 0, 0, 0 }) == RenderBounds::Infinite());
 	SWIM_CHECK_THROWS(GpuScene(*std::make_unique<Testing::MockDevice>(), { 0, "Empty" }), std::invalid_argument);
 }
+
+SWIM_TEST("Render.GpuScene", "StaticObjectsThatKeepChangingLeaveTheStaticLayerUntilTheySettle")
+{
+	Testing::GpuSceneFixture fixture;
+	auto& scene = *fixture.scene;
+	double now = 100.0;
+	scene.SetClock(
+		[&now]
+		{
+			return now;
+		});
+	const auto isStatic = [&](RenderObjectHandle object)
+	{
+		return HasAny(static_cast<RenderObjectFlags>(scene.GetInstance(object)->Flags), RenderObjectFlags::Static);
+	};
+	auto desc = MakeObject(1);
+	desc.Flags = RenderObjectFlags::Visible | RenderObjectFlags::Static;
+	const auto prop = scene.Create(desc);
+	scene.SetTransform(prop, RenderAffine::Translation(1, 0, 0)); // Placed in its first frame: still static.
+	SWIM_CHECK(isStatic(prop));
+	fixture.Upload();
+	const auto placed = scene.GetStaticGeneration();
+
+	// Moving every frame: one change as it leaves the layer, then none while it moves.
+	for (int i = 0; i < 10; ++i)
+	{
+		scene.SetTransform(prop, RenderAffine::Translation(2.0f + float(i), 0, 0));
+		fixture.Upload();
+		now += 0.1;
+	}
+
+	SWIM_CHECK(!isStatic(prop));
+	SWIM_CHECK_EQUAL(scene.GetStaticGeneration(), placed + 1);
+
+	// Still for the settle time: it rejoins (one more change).
+	now += Swim::Render::GpuScene::SettleSeconds + 0.01;
+	fixture.Upload();
+	SWIM_CHECK(isStatic(prop));
+	SWIM_CHECK_EQUAL(scene.GetStaticGeneration(), placed + 2);
+
+	// Destroying an unsettled object leaves the layer alone.
+	scene.SetTransform(prop, RenderAffine::Translation(50, 0, 0));
+	fixture.Upload();
+	const auto moved = scene.GetStaticGeneration();
+	SWIM_CHECK(!isStatic(prop));
+	scene.Destroy(prop);
+	fixture.Upload();
+	SWIM_CHECK_EQUAL(scene.GetStaticGeneration(), moved);
+}
+
+SWIM_TEST("Render.GpuScene", "RestlessStaticObjectsWaitLongerBeforeRejoining")
+{
+	Testing::GpuSceneFixture fixture;
+	auto& scene = *fixture.scene;
+	double now = 0.0;
+	scene.SetClock(
+		[&now]
+		{
+			return now;
+		});
+	auto desc = MakeObject(1);
+	desc.Flags = RenderObjectFlags::Visible | RenderObjectFlags::Static;
+	const auto prop = scene.Create(desc);
+	fixture.Upload();
+	const auto isStatic = [&]
+	{
+		return HasAny(static_cast<RenderObjectFlags>(scene.GetInstance(prop)->Flags), RenderObjectFlags::Static);
+	};
+
+	// Leaves and rejoins twice, then leaves a third time: restless.
+	for (int round = 0; round < 3; ++round)
+	{
+		scene.SetTransform(prop, RenderAffine::Translation(float(round + 1), 0, 0));
+		fixture.Upload();
+		SWIM_CHECK(!isStatic());
+
+		if (round < 2)
+		{
+			now += Swim::Render::GpuScene::SettleSeconds + 0.01;
+			fixture.Upload();
+			SWIM_CHECK(isStatic());
+		}
+	}
+
+	now += Swim::Render::GpuScene::SettleSeconds + 0.01;
+	fixture.Upload();
+	SWIM_CHECK(!isStatic()); // Restless: the short wait is not enough.
+	now += Swim::Render::GpuScene::RestlessSeconds;
+	fixture.Upload();
+	SWIM_CHECK(isStatic());
+
+	// Asking for no static flag ends it at once.
+	scene.SetTransform(prop, RenderAffine::Translation(9, 0, 0));
+	scene.SetFlags(prop, RenderObjectFlags::Visible);
+	now += Swim::Render::GpuScene::RestlessSeconds + 1.0;
+	fixture.Upload();
+	SWIM_CHECK(!isStatic());
+}

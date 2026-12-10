@@ -42,6 +42,9 @@ namespace Engine
 		{
 			value = std::isfinite(value) ? std::clamp(value, low, high) : fallback;
 		};
+		RecordingLists = std::clamp(RecordingLists, 1u, 16u);
+		GpuTimingInterval = std::min(GpuTimingInterval, 1000u);
+		clampFinite(RecordingListMilliseconds, 0.0f, 100.0f, 0.25f);
 		clampFinite(Sharpening, 0.0f, 1.0f, 0.0f);
 		clampFinite(Blur.Strength, 0.0f, 1.0f, 0.0f);
 		Blur.RegionCount = std::min<std::uint32_t>(Blur.RegionCount, static_cast<std::uint32_t>(Blur.Regions.size()));

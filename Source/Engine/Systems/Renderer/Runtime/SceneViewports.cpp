@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/Runtime/SceneViewports.h"
+#include "Engine/Logging/Log.h"
 #include "Engine/Systems/Renderer/Geometry/GeometryHeap.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderCommandContext.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphExecutor.h"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -143,6 +145,23 @@ namespace Engine
 		bool ReadbackSubmitted = false;
 		std::vector<std::uint8_t> Pixels;
 		bool PixelsReady = false;
+		// Owner side while staging: draws and a readback request to apply, a destroy already
+		// staged, and what the last finished frame left (idle, finished readback pixels).
+		std::vector<SceneViewportScene> Staged;
+		std::optional<std::size_t> StagedReadback; // After this many staged draws.
+		bool DestroyStaged = false;
+		bool PublishedIdle = true;
+		std::vector<std::uint8_t> OwnerPixels;
+		bool OwnerReady = false;
+	};
+
+	struct SceneViewports::PendingCreate
+	{
+		SceneViewportHandle Handle;
+		SceneViewportDesc Desc;
+		std::vector<SceneViewportScene> Draws;
+		std::optional<std::size_t> ReadbackAfter;
+		bool Cancelled = false; // Destroyed before it was made: the generation is still used up.
 	};
 
 	struct SceneViewports::Retired
@@ -247,7 +266,20 @@ namespace Engine
 		}
 
 		auto& viewport = *viewports[handle.Index];
-		return viewport.Texture && viewport.Generation == handle.Generation ? &viewport : nullptr;
+		return viewport.Texture && !viewport.DestroyStaged && viewport.Generation == handle.Generation ? &viewport : nullptr;
+	}
+
+	SceneViewports::PendingCreate* SceneViewports::FindPending(SceneViewportHandle handle)
+	{
+		for (auto& pending : pendingCreates)
+		{
+			if (pending.Handle == handle && !pending.Cancelled)
+			{
+				return &pending;
+			}
+		}
+
+		return nullptr;
 	}
 
 	const SceneViewports::Viewport* SceneViewports::Find(SceneViewportHandle handle) const
@@ -255,13 +287,37 @@ namespace Engine
 		return const_cast<SceneViewports*>(this)->Find(handle);
 	}
 
-	SceneViewportHandle SceneViewports::Create(const SceneViewportDesc& desc)
+	namespace
 	{
-		if (desc.Width == 0 || desc.Height == 0 || desc.Width > 8192 || desc.Height > 8192)
+
+		void CheckExtent(const SceneViewportDesc& desc)
 		{
-			throw std::invalid_argument(desc.DebugName + ": a scene viewport needs 1 .. 8192 pixels a side");
+			if (desc.Width == 0 || desc.Height == 0 || desc.Width > 8192 || desc.Height > 8192)
+			{
+				throw std::invalid_argument(desc.DebugName + ": a scene viewport needs 1 .. 8192 pixels a side");
+			}
 		}
 
+		// The whole texture for an empty region; throws for one outside it.
+		void FitRegion(const SceneViewportDesc& desc, SceneViewportScene& scene)
+		{
+			auto& region = scene.Region;
+
+			if (region[2] == 0 || region[3] == 0)
+			{
+				region = { 0, 0, desc.Width, desc.Height };
+			}
+			else if (std::uint64_t(region[0]) + region[2] > desc.Width || std::uint64_t(region[1]) + region[3] > desc.Height)
+			{
+				throw std::invalid_argument(desc.DebugName + ": the region lies outside the texture");
+			}
+		}
+
+	} // namespace
+
+	std::unique_ptr<SceneViewports::Viewport> SceneViewports::MakeViewport(const SceneViewportDesc& desc)
+	{
+		CheckExtent(desc);
 		auto viewport = std::make_unique<Viewport>();
 		viewport->Desc = desc;
 		S::TextureDesc textureDesc;
@@ -294,6 +350,42 @@ namespace Engine
 		}
 
 		viewport->Handle = *handle;
+		return viewport;
+	}
+
+	SceneViewportHandle SceneViewports::Create(const SceneViewportDesc& desc)
+	{
+		CheckExtent(desc);
+
+		if (staging)
+		{
+			// The handle now; the texture when staging ends. A slot is free when it holds no
+			// texture and no other staged create took it.
+			const auto taken = [&](std::uint32_t index)
+			{
+				return std::any_of(pendingCreates.begin(), pendingCreates.end(),
+					[&](const PendingCreate& pending) { return pending.Handle.Index == index; });
+			};
+			std::uint32_t index = 0;
+
+			while (index < viewports.size() && (viewports[index]->Texture || taken(index)))
+			{
+				++index;
+			}
+
+			while (index >= viewports.size() && taken(index))
+			{
+				++index;
+			}
+
+			const std::uint32_t generation = index < viewports.size() ? viewports[index]->Generation + 1 : 1;
+			auto& pending = pendingCreates.emplace_back();
+			pending.Handle = { index, generation };
+			pending.Desc = desc;
+			return pending.Handle;
+		}
+
+		auto viewport = MakeViewport(desc);
 
 		for (std::uint32_t index = 0; index < viewports.size(); ++index)
 		{
@@ -312,6 +404,15 @@ namespace Engine
 
 	bool SceneViewports::Destroy(SceneViewportHandle handle, S::TimelinePoint lastUse)
 	{
+		if (staging)
+		{
+			if (auto* pending = FindPending(handle))
+			{
+				pending->Cancelled = true;
+				return true;
+			}
+		}
+
 		auto* viewport = Find(handle);
 
 		if (!viewport)
@@ -319,6 +420,21 @@ namespace Engine
 			return false;
 		}
 
+		if (staging)
+		{
+			// The frame in flight may still draw it: destroyed when staging ends.
+			viewport->DestroyStaged = true;
+			stagedDestroys.emplace_back(handle, lastUse);
+			return true;
+		}
+
+		DestroyNow(*viewport, lastUse);
+		return true;
+	}
+
+	void SceneViewports::DestroyNow(Viewport& target, S::TimelinePoint lastUse)
+	{
+		auto* viewport = &target;
 		const bool pending = !lastUse.Semaphore;
 
 		if (!pending)
@@ -331,16 +447,30 @@ namespace Engine
 		viewport->Queue.clear();
 		viewport->Recorded = 0;
 		viewport->Initialized = false;
-		return true;
+		viewport->Staged.clear();
+		viewport->StagedReadback.reset();
+		viewport->DestroyStaged = false;
+		viewport->ReadbackAfter.reset();
+		viewport->Pixels.clear();
+		viewport->PixelsReady = false;
+		viewport->OwnerPixels.clear();
+		viewport->OwnerReady = false;
 	}
 
 	bool SceneViewports::IsValid(SceneViewportHandle handle) const
 	{
-		return Find(handle) != nullptr;
+		return Find(handle) != nullptr || const_cast<SceneViewports*>(this)->FindPending(handle) != nullptr;
 	}
 
 	void SceneViewports::Draw(SceneViewportHandle handle, SceneViewportScene scene)
 	{
+		if (auto* pending = staging ? FindPending(handle) : nullptr)
+		{
+			FitRegion(pending->Desc, scene);
+			pending->Draws.push_back(std::move(scene));
+			return;
+		}
+
 		auto* viewport = Find(handle);
 
 		if (!viewport)
@@ -348,18 +478,8 @@ namespace Engine
 			throw std::invalid_argument("Scene viewport: invalid handle");
 		}
 
-		auto& region = scene.Region;
-
-		if (region[2] == 0 || region[3] == 0)
-		{
-			region = { 0, 0, viewport->Desc.Width, viewport->Desc.Height };
-		}
-		else if (std::uint64_t(region[0]) + region[2] > viewport->Desc.Width || std::uint64_t(region[1]) + region[3] > viewport->Desc.Height)
-		{
-			throw std::invalid_argument(viewport->Desc.DebugName + ": the region lies outside the texture");
-		}
-
-		viewport->Queue.push_back(std::move(scene));
+		FitRegion(viewport->Desc, scene);
+		(staging ? viewport->Staged : viewport->Queue).push_back(std::move(scene));
 	}
 
 	SceneViewportImage SceneViewports::GetImage(SceneViewportHandle handle) const
@@ -378,16 +498,37 @@ namespace Engine
 	bool SceneViewports::IsIdle(SceneViewportHandle handle) const
 	{
 		const auto* viewport = Find(handle);
-		return viewport && viewport->Queue.empty();
+
+		if (!viewport)
+		{
+			return false;
+		}
+
+		return staging ? viewport->PublishedIdle && viewport->Staged.empty() : viewport->Queue.empty();
 	}
 
 	void SceneViewports::RequestReadback(SceneViewportHandle handle)
 	{
+		if (auto* pending = staging ? FindPending(handle) : nullptr)
+		{
+			pending->ReadbackAfter = pending->Draws.size();
+			return;
+		}
+
 		auto* viewport = Find(handle);
 
 		if (!viewport)
 		{
 			throw std::invalid_argument("Scene viewport: invalid handle");
+		}
+
+		viewport->OwnerPixels.clear();
+		viewport->OwnerReady = false;
+
+		if (staging)
+		{
+			viewport->StagedReadback = viewport->Staged.size();
+			return;
 		}
 
 		viewport->ReadbackAfter = viewport->Queue.size();
@@ -398,14 +539,27 @@ namespace Engine
 	{
 		auto* viewport = Find(handle);
 
-		if (!viewport || !viewport->PixelsReady)
+		if (!viewport)
 		{
 			return false;
 		}
 
-		rgba = std::move(viewport->Pixels);
-		viewport->Pixels = {};
-		viewport->PixelsReady = false;
+		if (!staging && viewport->PixelsReady)
+		{
+			rgba = std::move(viewport->Pixels);
+			viewport->Pixels = {};
+			viewport->PixelsReady = false;
+			return true;
+		}
+
+		if (!viewport->OwnerReady)
+		{
+			return false;
+		}
+
+		rgba = std::move(viewport->OwnerPixels);
+		viewport->OwnerPixels = {};
+		viewport->OwnerReady = false;
 		return true;
 	}
 
@@ -445,6 +599,11 @@ namespace Engine
 	}
 
 	SceneViewportStats SceneViewports::GetStats() const
+	{
+		return staging ? publishedStats : CountStats();
+	}
+
+	SceneViewportStats SceneViewports::CountStats() const
 	{
 		SceneViewportStats stats;
 
@@ -724,7 +883,7 @@ namespace Engine
 
 				const std::array<S::DescriptorWrite, 3> writes{ BufferWrite(c, DrawsBinding, pass.Draws),
 					BufferWrite(c, VerticesBinding, pass.Pages(page)), BufferWrite(c, OverlaysBinding, pass.Overlays) };
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				vertexTable = &static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 				list.BindDescriptorTable(0, *vertexTable);
 				boundPage = page;
@@ -983,7 +1142,7 @@ namespace Engine
 				// The mesh bindings are unused in overlay mode; the records fill them.
 				const std::array<S::DescriptorWrite, 3> writes{ BufferWrite(c, DrawsBinding, buffer),
 					BufferWrite(c, VerticesBinding, buffer), BufferWrite(c, OverlaysBinding, buffer) };
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				list.BindDescriptorTable(0, static_cast<S::DescriptorTable&>(c.Retain(std::move(table))));
 				list.SetViewport({ 0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f });
 				list.SetScissor({ 0, 0, width, height });
@@ -1028,6 +1187,18 @@ namespace Engine
 
 	void SceneViewports::RetireAfter(const S::TimelinePoint& completion)
 	{
+		if (staging)
+		{
+			// The bindless table is the owner's: released when staging ends.
+			stagedCompletion = completion;
+			return;
+		}
+
+		RetireNow(completion);
+	}
+
+	void SceneViewports::RetireNow(const S::TimelinePoint& completion)
+	{
 		for (auto& entry : retired)
 		{
 			if (entry->Pending)
@@ -1057,6 +1228,11 @@ namespace Engine
 
 	void SceneViewports::Collect()
 	{
+		if (staging)
+		{
+			return;
+		}
+
 		std::erase_if(retired,
 			[](const std::unique_ptr<Retired>& entry)
 			{
@@ -1065,8 +1241,118 @@ namespace Engine
 			});
 	}
 
+	void SceneViewports::SetStaging(bool value)
+	{
+		if (value == staging)
+		{
+			return;
+		}
+
+		if (value)
+		{
+			Publish();
+			staging = true;
+			return;
+		}
+
+		staging = false;
+		ApplyStaged();
+	}
+
+	void SceneViewports::Publish()
+	{
+		for (auto& viewport : viewports)
+		{
+			viewport->PublishedIdle = viewport->Queue.empty();
+		}
+
+		publishedStats = CountStats();
+	}
+
+	void SceneViewports::ApplyStaged()
+	{
+		if (stagedCompletion)
+		{
+			RetireNow(*stagedCompletion);
+			stagedCompletion.reset();
+		}
+
+		for (auto& viewport : viewports)
+		{
+			if (viewport->StagedReadback)
+			{
+				// Asked again meanwhile: what the frame read back is stale.
+				viewport->Pixels.clear();
+				viewport->PixelsReady = false;
+				viewport->ReadbackAfter = viewport->Queue.size() + *viewport->StagedReadback;
+				viewport->StagedReadback.reset();
+			}
+			else if (viewport->PixelsReady)
+			{
+				viewport->OwnerPixels = std::move(viewport->Pixels);
+				viewport->Pixels = {};
+				viewport->OwnerReady = true;
+				viewport->PixelsReady = false;
+			}
+
+			std::move(viewport->Staged.begin(), viewport->Staged.end(), std::back_inserter(viewport->Queue));
+			viewport->Staged.clear();
+		}
+
+		for (const auto& [handle, lastUse] : stagedDestroys)
+		{
+			auto& viewport = *viewports[handle.Index];
+
+			if (viewport.Texture && viewport.Generation == handle.Generation)
+			{
+				DestroyNow(viewport, lastUse);
+			}
+		}
+
+		stagedDestroys.clear();
+		auto creates = std::move(pendingCreates);
+		pendingCreates.clear();
+
+		for (auto& pending : creates)
+		{
+			while (viewports.size() <= pending.Handle.Index)
+			{
+				viewports.push_back(std::make_unique<Viewport>());
+			}
+
+			auto& slot = viewports[pending.Handle.Index];
+			slot->Generation = pending.Handle.Generation; // Used up even when it fails or was cancelled.
+
+			if (pending.Cancelled)
+			{
+				continue;
+			}
+
+			try
+			{
+				auto viewport = MakeViewport(pending.Desc);
+				viewport->Generation = pending.Handle.Generation;
+				viewport->Queue = std::move(pending.Draws);
+				viewport->ReadbackAfter = pending.ReadbackAfter;
+				slot = std::move(viewport);
+			}
+			catch (const std::exception& error)
+			{
+				Logging::Write(Logging::Level::Error, std::string("[Render] Scene viewport created during a frame failed: ") + error.what());
+			}
+		}
+
+		Publish();
+	}
+
 	void SceneViewports::Drain()
 	{
+		if (staging)
+		{
+			staging = false;
+			ApplyStaged();
+		}
+
 		for (const auto& entry : retired)
 		{
 			if (entry->Pending)

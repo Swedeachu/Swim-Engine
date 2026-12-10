@@ -2,8 +2,11 @@
 #include "Engine/Systems/Renderer/RenderGraph/Internal/GraphValidation.h"
 #include "Engine/Systems/Renderer/RenderGraph/Internal/GraphHazard.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdio>
 #include <numeric>
-#include <queue>
+#include <string>
 #include <span>
 
 namespace Swim::Render
@@ -11,9 +14,17 @@ namespace Swim::Render
 
 	namespace
 	{
+		std::atomic<bool> waveGrouping{ true };
+
+		bool WaveGrouping()
+		{
+			return waveGrouping.load(std::memory_order_relaxed);
+		}
+
 		bool SameTransition(const GraphBarrier& a, const GraphBarrier& b)
 		{
-			return a.Resource == b.Resource && a.Before == b.Before && a.After == b.After;
+			return a.Resource == b.Resource && a.Before == b.Before && a.After == b.After && a.BeforeStages == b.BeforeStages &&
+				a.AfterStages == b.AfterStages;
 		}
 
 		// Per-subresource barriers merged into ranges: mips of a layer, then layers with the same
@@ -154,9 +165,63 @@ namespace Swim::Render
 			  public:
 				GraphShapeBuilder(const GraphDefinition& definitionValue, GraphShape& resultValue)
 					: definition(definitionValue), result(resultValue), passCount(static_cast<std::uint32_t>(definition.Passes.size())),
-					  resourceCount(static_cast<std::uint32_t>(definition.Resources.size())), inputs(passCount), live(passCount, false)
+					  resourceCount(static_cast<std::uint32_t>(definition.Resources.size())), inputs(passCount), live(passCount, false),
+					  whole(resourceCount, false)
 				{
 					result.Dependencies.resize(passCount);
+
+					// Imported textures that every use takes whole (a texture array of thousands of
+					// layers and mips, read by several passes) are tracked as one cell: the same
+					// dependencies and barriers (one full-range barrier, as coalescing would make),
+					// without walking every subresource of every use. Imports never share an
+					// allocation slot, so their state tracking stays per resource.
+					for (std::uint32_t r = 0; r < resourceCount; ++r)
+					{
+						const auto& resource = definition.Resources[r];
+						whole[r] = resource.Kind == GraphKind::Texture && !resource.Poolable() && CellCount(resource) > 1;
+					}
+
+					for (const auto& pass : definition.Passes)
+					{
+						for (const auto& use : pass.Uses)
+						{
+							const auto& resource = definition.Resources[use.Resource];
+
+							if (whole[use.Resource] &&
+								(use.Range.BaseMipLevel != 0 || use.Range.MipLevelCount != resource.Texture.MipLevels ||
+									use.Range.BaseArrayLayer != 0 || use.Range.ArrayLayerCount != resource.Texture.ArrayLayers))
+							{
+								whole[use.Resource] = false;
+							}
+						}
+					}
+				}
+
+				Rhi::ShaderStageMask PassStages(std::uint32_t p) const
+				{
+					const auto& pass = definition.Passes[p];
+					const auto attachments = Rhi::ResourceState::ColorAttachment | Rhi::ResourceState::DepthStencilRead |
+						Rhi::ResourceState::DepthStencilWrite;
+					const bool draws = std::any_of(pass.Uses.begin(), pass.Uses.end(),
+						[&](const GraphUse& use)
+						{
+							return Rhi::HasAny(use.State, attachments);
+						});
+					return GraphPassShaderStages(pass.Type, draws);
+				}
+
+				std::uint32_t Cells(std::uint32_t r) const { return whole[r] ? 1u : CellCount(definition.Resources[r]); }
+
+				template <typename Visit> void ForEachCellOf(std::uint32_t r, const Rhi::TextureSubresourceRange& range, Visit&& visit) const
+				{
+					if (whole[r])
+					{
+						visit(0u);
+					}
+					else
+					{
+						ForEachCell(definition.Resources[r], range, visit);
+					}
 				}
 
 				// Every pass's dependencies (data, ordering and explicit) and the passes kept for
@@ -166,9 +231,9 @@ namespace Swim::Render
 					auto& edges = result.Dependencies;
 					std::vector<std::vector<GraphHazard>> hazards;
 
-					for (const auto& r : definition.Resources)
+					for (std::uint32_t r = 0; r < resourceCount; ++r)
 					{
-						hazards.emplace_back(CellCount(r));
+						hazards.emplace_back(Cells(r));
 					}
 
 					const auto add = [](auto& list, std::uint32_t value)
@@ -201,7 +266,7 @@ namespace Swim::Render
 
 							// Neighbouring cells usually share a writer: skip repeated lookups.
 							auto lastWriter = unused;
-							ForEachCell(r, use.Range,
+							ForEachCellOf(use.Resource, use.Range,
 								[&](std::uint32_t cell)
 								{
 									auto& hazard = hazards[use.Resource][cell];
@@ -265,11 +330,16 @@ namespace Swim::Render
 				void SortPasses()
 				{
 					const auto& edges = result.Dependencies;
-					// Validate the complete DAG, including dead passes, before culling. A min-heap
-					// makes otherwise independent passes deterministic in declaration order.
+					// Validate the complete DAG, including dead passes, before culling. Passes go in
+					// waves: every pass whose dependencies are all in earlier waves, in declaration
+					// order. Independent passes end up side by side, so their barriers can go out
+					// as one batch (HoistBarriers) and the GPU overlaps their work instead of
+					// draining between each dependent pair.
 					std::vector<std::vector<std::uint32_t>> successors(passCount);
 					std::vector<std::uint32_t> indegree(passCount);
-					std::priority_queue<std::uint32_t, std::vector<std::uint32_t>, std::greater<>> ready;
+					std::vector<std::uint32_t> ready;
+					std::vector<std::uint32_t> next;
+					waves.assign(passCount, 0);
 
 					for (std::uint32_t p = 0; p < passCount; ++p)
 					{
@@ -282,23 +352,116 @@ namespace Swim::Render
 
 						if (!indegree[p])
 						{
-							ready.push(p);
+							ready.push_back(p);
 						}
 					}
 
-					while (!ready.empty())
+					// What each pass runs on: switching between draws, dispatches and copies drains
+					// the GPU, so a wave's passes (independent of each other) go grouped by kind,
+					// starting with the kind the previous wave ended on.
+					enum class Work : std::uint8_t
 					{
-						const auto p = ready.top();
-						ready.pop();
-						order.push_back(p);
+						Other, // Nothing that says (joins whichever group comes first).
+						Raster,
+						Compute,
+						Copy,
+					};
+					const auto workOf = [&](std::uint32_t p)
+					{
+						using State = Rhi::ResourceState;
+						constexpr auto raster = static_cast<std::uint32_t>(State::ColorAttachment) | static_cast<std::uint32_t>(State::DepthStencilRead) |
+							static_cast<std::uint32_t>(State::DepthStencilWrite) | static_cast<std::uint32_t>(State::IndirectArgument) |
+							static_cast<std::uint32_t>(State::VertexBuffer) | static_cast<std::uint32_t>(State::IndexBuffer);
+						constexpr auto copy = static_cast<std::uint32_t>(State::CopySource) | static_cast<std::uint32_t>(State::CopyDestination);
+						bool copies = false;
+						bool writes = false;
+						bool others = false;
 
-						for (auto next : successors[p])
+						for (const auto& use : definition.Passes[p].Uses)
 						{
-							if (!--indegree[next])
+							const auto state = static_cast<std::uint32_t>(use.State);
+
+							if (state & raster)
 							{
-								ready.push(next);
+								return Work::Raster;
+							}
+
+							copies = copies || (state & copy) != 0;
+							writes = writes || (state & static_cast<std::uint32_t>(State::ShaderWrite)) != 0;
+							others = others || (state & ~copy) != 0;
+						}
+
+						return writes ? Work::Compute : (copies && !others ? Work::Copy : Work::Other);
+					};
+					std::vector<Work> work(passCount);
+
+					for (std::uint32_t p = 0; p < passCount; ++p)
+					{
+						work[p] = workOf(p);
+					}
+
+					Work last = Work::Other;
+
+					for (std::uint32_t wave = 0; !ready.empty(); ++wave)
+					{
+						std::sort(ready.begin(), ready.end());
+						// Kinds in order of first appearance, the previous wave's last kind first.
+						std::array<Work, 4> kinds{};
+						std::size_t kindCount = 0;
+						const auto addKind = [&](Work kind)
+						{
+							if (kind != Work::Other && std::find(kinds.begin(), kinds.begin() + kindCount, kind) == kinds.begin() + kindCount)
+							{
+								kinds[kindCount++] = kind;
+							}
+						};
+						addKind(last);
+
+						for (const auto p : ready)
+						{
+							addKind(work[p]);
+						}
+
+						if (kindCount > 1 && WaveGrouping())
+						{
+							const auto rank = [&](std::uint32_t p)
+							{
+								// Kindless passes go with the first group.
+								return work[p] == Work::Other ? std::size_t(0)
+															  : static_cast<std::size_t>(std::find(kinds.begin(), kinds.begin() + kindCount, work[p]) - kinds.begin());
+							};
+							std::stable_sort(ready.begin(), ready.end(),
+								[&](std::uint32_t a, std::uint32_t b)
+								{
+									return rank(a) < rank(b);
+								});
+						}
+
+						for (auto it = ready.rbegin(); it != ready.rend(); ++it)
+						{
+							if (work[*it] != Work::Other)
+							{
+								last = work[*it];
+								break;
 							}
 						}
+
+						for (const auto p : ready)
+						{
+							order.push_back(p);
+							waves[p] = wave;
+
+							for (auto successor : successors[p])
+							{
+								if (!--indegree[successor])
+								{
+									next.push_back(successor);
+								}
+							}
+						}
+
+						ready.swap(next);
+						next.clear();
 					}
 
 					if (order.size() != passCount)
@@ -400,7 +563,13 @@ namespace Swim::Render
 							return result.Lifetimes[a].First < result.Lifetimes[b].First;
 						});
 
-					std::vector<std::uint32_t> slotLast;
+					// Slots are reused from one wave to a later one, never inside a wave: two
+					// resources aliased within a wave would split its barrier batch (HoistBarriers).
+					const auto waveAt = [&](std::uint32_t position)
+					{
+						return position < result.Schedule.size() ? waves[result.Schedule[position].Pass] : ~0u;
+					};
+					std::vector<std::uint32_t> slotLast; // The wave of the slot's last use.
 
 					for (auto r : resources)
 					{
@@ -415,7 +584,7 @@ namespace Swim::Render
 						{
 							const auto& candidate = definition.Resources[result.Allocations[slot]];
 
-							if (candidate.Poolable() && definition.Resources[r].Poolable() && slotLast[slot] < life.First &&
+							if (candidate.Poolable() && definition.Resources[r].Poolable() && slotLast[slot] < waveAt(life.First) &&
 								Compatible(candidate, definition.Resources[r]))
 							{
 								life.Allocation = slot;
@@ -430,7 +599,7 @@ namespace Swim::Render
 							slotLast.push_back(0);
 						}
 
-						slotLast[life.Allocation] = life.Last;
+						slotLast[life.Allocation] = waveAt(life.Last);
 					}
 				}
 
@@ -438,45 +607,91 @@ namespace Swim::Render
 				{
 					std::vector<std::vector<Rhi::ResourceState>> states;
 					std::vector<std::vector<bool>> writeHazards;
+					// The shaders that used each cell since its last barrier (the next barrier's source).
+					std::vector<std::vector<Rhi::ShaderStageMask>> used;
+					// Each cell's last barrier (schedule position, index in its list; position ~0u: none),
+					// widened when a later read in the same state comes from other shaders.
+					std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> lastBarrier;
 
 					for (auto r : result.Allocations)
 					{
-						states.emplace_back(CellCount(definition.Resources[r]), definition.Resources[r].Initial);
+						states.emplace_back(Cells(r), definition.Resources[r].Initial);
 						// The external producer may have written even when the import state is a
-						// read state. A first-use barrier provides conservative visibility.
-						writeHazards.emplace_back(CellCount(definition.Resources[r]), true);
+						// read state. A first-use barrier provides conservative visibility, unless
+						// only graphs write it (their final barriers left it visible everywhere).
+						writeHazards.emplace_back(Cells(r), !definition.Resources[r].GraphWritesOnly);
+						used.emplace_back(Cells(r), Rhi::ShaderStageMask::All);
+						lastBarrier.emplace_back(Cells(r), std::pair{ ~0u, 0u });
 					}
 
-					const auto transition = [&](std::uint32_t r, std::uint32_t cell, Rhi::ResourceState after, bool writes, auto& barriers)
+					// position: the pass's place in the schedule (~0u: the final barriers).
+					const auto transition = [&](std::uint32_t r, std::uint32_t cell, Rhi::ResourceState after, bool writes,
+												Rhi::ShaderStageMask stages, std::uint32_t position, auto& barriers)
 					{
 						const auto slot = result.Lifetimes[r].Allocation;
 						auto& before = states[slot][cell];
+						auto& usedStages = used[slot][cell];
+						auto& last = lastBarrier[slot][cell];
+						const bool hazard = before != after || writeHazards[slot][cell] || writes;
 
-						if (before != after || writeHazards[slot][cell] || writes)
+						// A read in the same state by shaders the last barrier did not name (a graphics read
+						// after a compute one): that barrier makes the contents visible to them too.
+						if (!hazard && position != ~0u && last.first != ~0u)
+						{
+							auto& earlier = result.Schedule[last.first].Barriers[last.second];
+							earlier.AfterStages = earlier.AfterStages | stages;
+							usedStages = usedStages | stages;
+							before = after;
+							writeHazards[slot][cell] = writes;
+							return;
+						}
+
+						// A graph-written import leaves this graph visible to every stage: the next
+						// graph's first use has no barrier of its own.
+						if (!hazard && position == ~0u && last.first != ~0u && definition.Resources[r].GraphWritesOnly)
+						{
+							auto& earlier = result.Schedule[last.first].Barriers[last.second];
+							earlier.AfterStages = Rhi::ShaderStageMask::All;
+						}
+
+						if (hazard)
 						{
 							Rhi::TextureSubresourceRange range{ 0, 1, 0, 1 };
 
-							if (definition.Resources[r].Kind == GraphKind::Texture)
+							if (whole[r])
+							{
+								range = { 0, definition.Resources[r].Texture.MipLevels, 0, definition.Resources[r].Texture.ArrayLayers };
+							}
+							else if (definition.Resources[r].Kind == GraphKind::Texture)
 							{
 								range = { cell % definition.Resources[r].Texture.MipLevels, 1,
 									cell / definition.Resources[r].Texture.MipLevels, 1 };
 							}
 
-							barriers.push_back({ r, before, after, range });
+							last = { position, static_cast<std::uint32_t>(barriers.size()) };
+							barriers.push_back({ r, before, after, range, usedStages, stages });
+							usedStages = stages;
+						}
+						else
+						{
+							usedStages = usedStages | stages;
 						}
 
 						before = after;
 						writeHazards[slot][cell] = writes;
 					};
 
-					for (auto& scheduled : result.Schedule)
+					for (std::uint32_t position = 0; position < result.Schedule.size(); ++position)
 					{
+						auto& scheduled = result.Schedule[position];
+						const auto stages = PassStages(scheduled.Pass);
+
 						for (const auto& use : definition.Passes[scheduled.Pass].Uses)
 						{
-							ForEachCell(definition.Resources[use.Resource], use.Range,
+							ForEachCellOf(use.Resource, use.Range,
 								[&](std::uint32_t cell)
 								{
-									transition(use.Resource, cell, use.State, use.Access != GraphAccess::Read, scheduled.Barriers);
+									transition(use.Resource, cell, use.State, use.Access != GraphAccess::Read, stages, position, scheduled.Barriers);
 								});
 						}
 					}
@@ -498,11 +713,13 @@ namespace Swim::Render
 								"An initially undefined imported resource needs an explicit export state: " + resource.Name);
 						}
 
-						for (std::uint32_t cell = 0; cell < CellCount(resource); ++cell)
+						for (std::uint32_t cell = 0; cell < Cells(r); ++cell)
 						{
-							transition(r, cell, final, false, result.FinalBarriers);
+							transition(r, cell, final, false, Rhi::ShaderStageMask::All, ~0u, result.FinalBarriers);
 						}
 					}
+
+					HoistBarriers();
 
 					for (auto& scheduled : result.Schedule)
 					{
@@ -512,6 +729,73 @@ namespace Swim::Render
 					CoalesceBarriers(definition, result.FinalBarriers);
 				}
 
+				// Each run of scheduled passes from one wave takes all its barriers before its first
+				// pass: one barrier command, then the run's work back to back with nothing between
+				// to drain the GPU. A pass whose allocation slots meet an earlier pass of the run in
+				// another way than the same read of the same resource (an aliased resource, a
+				// different state, a write) starts a new run, so every barrier still sees the state
+				// it was recorded against.
+				void HoistBarriers()
+				{
+					struct SlotUse
+					{
+						std::uint32_t Slot;
+						std::uint32_t Resource;
+						Rhi::ResourceState State;
+						bool Writes;
+					};
+
+					std::vector<SlotUse> run;
+					std::size_t first = 0;
+
+					for (std::size_t position = 0; position < result.Schedule.size(); ++position)
+					{
+						const auto pass = result.Schedule[position].Pass;
+						// Async compute passes keep their own barriers (the executor may record them on
+						// another queue, Internal/GraphAsyncPlan.h): none joins a run, nor starts one.
+						bool fits = position > first && waves[pass] == waves[result.Schedule[first].Pass] && !definition.Passes[pass].Async &&
+							!definition.Passes[result.Schedule[first].Pass].Async;
+
+						for (const auto& use : definition.Passes[pass].Uses)
+						{
+							if (!fits)
+							{
+								break;
+							}
+
+							const SlotUse mine{ result.Lifetimes[use.Resource].Allocation, use.Resource, use.State, use.Access != GraphAccess::Read };
+
+							for (const auto& other : run)
+							{
+								if (other.Slot == mine.Slot &&
+									(other.Resource != mine.Resource || other.State != mine.State || other.Writes || mine.Writes))
+								{
+									fits = false;
+									break;
+								}
+							}
+						}
+
+						if (!fits)
+						{
+							first = position;
+							run.clear();
+						}
+						else
+						{
+							auto& from = result.Schedule[position].Barriers;
+							auto& to = result.Schedule[first].Barriers;
+							to.insert(to.end(), from.begin(), from.end());
+							from.clear();
+						}
+
+						for (const auto& use : definition.Passes[pass].Uses)
+						{
+							run.push_back({ result.Lifetimes[use.Resource].Allocation, use.Resource, use.State, use.Access != GraphAccess::Read });
+						}
+					}
+				}
+
 			  private:
 				const GraphDefinition& definition;
 				GraphShape& result;
@@ -519,7 +803,9 @@ namespace Swim::Render
 				const std::uint32_t resourceCount;
 				std::vector<std::vector<std::uint32_t>> inputs; // Data producers and explicit prerequisites.
 				std::vector<bool> live;
+				std::vector<bool> whole; // Tracked as one cell (see the constructor).
 				std::vector<std::uint32_t> order; // Every pass, topologically.
+				std::vector<std::uint32_t> waves; // Per pass: its wave in order (SortPasses).
 			};
 		} // namespace
 	} // namespace Internal
@@ -548,7 +834,7 @@ namespace Swim::Render
 
 		for (const auto& r : definition.Resources)
 		{
-			key.push_back(u(r.Kind) | u(r.Staging) << 8 | u(r.Imported != nullptr) << 16 | u(r.Exported) << 17);
+			key.push_back(u(r.Kind) | u(r.Staging) << 8 | u(r.Imported != nullptr) << 16 | u(r.Exported) << 17 | u(r.GraphWritesOnly) << 18);
 			key.push_back(u(r.Initial) | u(r.Final) << 32);
 
 			if (r.Kind == GraphKind::Buffer)
@@ -570,7 +856,7 @@ namespace Swim::Render
 
 		for (const auto& pass : definition.Passes)
 		{
-			key.push_back(u(pass.Type) | u(pass.SideEffect) << 8 | u(pass.Uses.size()) << 16 | u(pass.Dependencies.size()) << 40);
+			key.push_back(u(pass.Type) | u(pass.SideEffect) << 8 | u(pass.Async) << 9 | u(pass.Uses.size()) << 16 | u(pass.Dependencies.size()) << 40);
 
 			for (const auto& use : pass.Uses)
 			{
@@ -587,6 +873,77 @@ namespace Swim::Render
 		}
 	}
 
+	std::string Internal::DescribeGraphShapeKeyDifference(const GraphDefinition& definition, const std::vector<std::uint64_t>& key,
+		const std::vector<std::uint64_t>& previous)
+	{
+		std::size_t first = 0;
+
+		while (first < key.size() && first < previous.size() && key[first] == previous[first])
+		{
+			++first;
+		}
+
+		if (first == key.size() && first == previous.size())
+		{
+			return "same key";
+		}
+
+		if (first < 2)
+		{
+			return "resource or pass count: " + std::to_string(definition.Resources.size()) + " resources, " +
+				std::to_string(definition.Passes.size()) + " passes (was " + (previous.size() > 0 ? std::to_string(previous[0]) : "?") + ", " +
+				(previous.size() > 1 ? std::to_string(previous[1]) : "?") + ")";
+		}
+
+		std::size_t at = 2;
+		// The differing word, now and in the cached key (a resource declared in another order
+		// shows up as its kind or states word changing).
+		const auto values = [&]
+		{
+			char text[96];
+			std::snprintf(text, sizeof(text), ": now 0x%llx, was 0x%llx", static_cast<unsigned long long>(key[first]),
+				first < previous.size() ? static_cast<unsigned long long>(previous[first]) : 0ull);
+			return std::string(text);
+		};
+
+		for (std::size_t i = 0; i < definition.Resources.size(); ++i)
+		{
+			const auto& r = definition.Resources[i];
+			const std::size_t width = r.Kind == GraphKind::Buffer ? 4 : 6;
+			at += width;
+
+			if (first < at)
+			{
+				static constexpr const char* bufferFields[] = { "kind/staging/import/export", "initial/final state", "pooled size",
+					"usage/memory" };
+				static constexpr const char* textureFields[] = { "kind/staging/import/export", "initial/final state", "width/height",
+					"depth/format", "usage/dimension/samples", "mips/layers" };
+				const auto field = first - (at - width);
+				return std::string(r.Kind == GraphKind::Buffer ? "buffer" : "texture") + " " + std::to_string(i) + " '" + r.Name + "' " +
+					(r.Kind == GraphKind::Buffer ? bufferFields[field] : textureFields[field]) + values();
+			}
+		}
+
+		for (std::size_t i = 0; i < definition.Passes.size(); ++i)
+		{
+			const auto& pass = definition.Passes[i];
+			const std::size_t begin = at;
+			at += 1 + 4 * pass.Uses.size() + pass.Dependencies.size();
+
+			if (first < at)
+			{
+				const auto offset = first - begin;
+				const std::string what = offset == 0 ? "type/use count/dependency count"
+					: offset <= 4 * pass.Uses.size() ? "use " + std::to_string((offset - 1) / 4) +
+							std::string(((offset - 1) % 4) == 0 ? " resource/access" : ((offset - 1) % 4) == 1 ? " state" : " range")
+													 : std::string("dependency");
+				return "pass " + std::to_string(i) + " '" + pass.Name + "' " + what + values();
+			}
+		}
+
+		return "key length " + std::to_string(key.size()) + " (was " + std::to_string(previous.size()) + ")";
+	}
+
 	CompiledRenderGraph RenderGraph::Compile() const
 	{
 		CompiledRenderGraph result;
@@ -595,18 +952,44 @@ namespace Swim::Render
 		return result;
 	}
 
+	Rhi::ShaderStageMask GraphPassShaderStages(Rhi::QueueType type, bool attachments)
+	{
+		switch (type)
+		{
+		case Rhi::QueueType::Compute:
+			return Rhi::ShaderStageMask::Compute;
+		case Rhi::QueueType::Transfer:
+			return Rhi::ShaderStageMask::None;
+		default:
+			return attachments ? Rhi::ShaderStageMask::AllGraphics : Rhi::ShaderStageMask::All;
+		}
+	}
+
+	void SetRenderGraphWaveGrouping(bool group)
+	{
+		waveGrouping.store(group, std::memory_order_relaxed);
+	}
+
 	CompiledRenderGraph RenderGraph::Compile(RenderGraphCompileCache& cache)
 	{
 		auto& key = cache.scratch;
 		key.clear();
 		Internal::AppendGraphShapeKey(definition, key);
+		key.push_back(WaveGrouping() ? 1u : 0u); // The pass order depends on it.
 		CompiledRenderGraph result;
+		std::uint64_t hash = 0xcbf29ce484222325ull;
+
+		for (const auto word : key)
+		{
+			hash = (hash ^ word) * 0x100000001b3ull;
+			hash ^= hash >> 29;
+		}
 
 		auto& entries = cache.entries;
 		const auto found = std::find_if(entries.rbegin(), entries.rend(),
 			[&](const RenderGraphCompileCache::Entry& entry)
 			{
-				return entry.Key == key;
+				return entry.Hash == hash && entry.Key == key;
 			});
 
 		if (found != entries.rend())
@@ -620,12 +1003,27 @@ namespace Swim::Render
 			result.shape = Internal::BuildGraphShape(definition);
 			++cache.misses;
 
+			if (cache.explainMisses)
+			{
+				// Against the most recent cached shape with the same resource and pass counts, when
+				// there is one: that names what changed, not just that the pass set differs.
+				const auto similar = std::find_if(entries.rbegin(), entries.rend(),
+					[&](const RenderGraphCompileCache::Entry& entry)
+					{
+						return entry.Key.size() >= 2 && entry.Key[0] == key[0] && entry.Key[1] == key[1];
+					});
+				cache.lastMissReason = entries.empty()		  ? std::string("first graph")
+					: similar != entries.rend() ? Internal::DescribeGraphShapeKeyDifference(definition, key, similar->Key)
+												: "a pass and resource count not cached yet (" + std::to_string(entries.size()) + " shapes cached): " +
+							  Internal::DescribeGraphShapeKeyDifference(definition, key, entries.back().Key);
+			}
+
 			if (entries.size() >= RenderGraphCompileCache::Capacity)
 			{
 				entries.erase(entries.begin());
 			}
 
-			entries.push_back({ std::move(key), result.shape });
+			entries.push_back({ hash, std::move(key), result.shape });
 			key = {};
 		}
 

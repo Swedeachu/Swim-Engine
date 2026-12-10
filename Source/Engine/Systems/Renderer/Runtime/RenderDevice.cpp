@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "Engine/Platform/Window.h"
+#include "Engine/Logging/Log.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanRhiBackend.h"
 
 #if defined(SWIM_RHI_D3D12)
@@ -202,7 +203,9 @@ namespace Engine
 	{
 		Swim::Rhi::GraphicsSystemDesc systemDesc;
 		systemDesc.Validation = desc.Validation ? Swim::Rhi::ValidationMode::IfAvailable : Swim::Rhi::ValidationMode::Disabled;
+		systemDesc.Checks.Synchronization = desc.Validation && desc.SyncValidation;
 		systemDesc.EchoDiagnostics = true;
+		systemDesc.HighPriorityGraphicsQueue = desc.HighPriority;
 		const auto displayLuid = DisplayAdapterLuid(window);
 
 		// The requested API, then Vulkan when that one is not built in or fails to start.
@@ -233,6 +236,14 @@ namespace Engine
 				}
 
 				adapterInfo = &adapter.GetInfo();
+
+				if (Engine::Logging::GetDebugLevel() >= 2)
+				{
+					Engine::Logging::Write(Engine::Logging::Level::Debug,
+						std::string("[Render] graphics queue priority: ") +
+							(api == Swim::Rhi::GraphicsApi::Vulkan ? Swim::RhiVulkan::GetGrantedQueuePriority()
+																	: (desc.HighPriority ? "high requested (D3D12)" : "normal")));
+				}
 				break;
 			}
 			catch (const std::exception& error)

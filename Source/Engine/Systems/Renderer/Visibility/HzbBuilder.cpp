@@ -84,25 +84,37 @@ namespace Swim::Render
 
 		const std::uint32_t farthestIsMax = convention == DepthConvention::Forward ? 1u : 0u;
 
-		// Mips are reduced in pairs: one dispatch writes mip and mip + 1 (HzbReduce.slang).
-		for (std::uint32_t mip = 0; mip < hzb.MipCount; mip += 2)
+		// Mips are reduced in runs of up to four: one dispatch writes mips mip .. mip + run - 1
+		// (HzbReduce.slang), each group keeping its tile in groupshared memory between them.
+		constexpr std::uint32_t perDispatch = HzbBindings::MipsPerDispatch;
+
+		for (std::uint32_t mip = 0; mip < hzb.MipCount; mip += perDispatch)
 		{
-			const bool paired = mip + 1 < hzb.MipCount;
+			const std::uint32_t run = std::min(perDispatch, hzb.MipCount - mip);
 			const auto source = mip == 0 ? depth : hzb.Pyramid;
 			const Rhi::TextureSubresourceRange sourceRange{ mip == 0 ? 0u : mip - 1, 1, 0, 1 };
-			const Rhi::TextureSubresourceRange destinationRange{ mip, paired ? 2u : 1u, 0, 1 };
+			const Rhi::TextureSubresourceRange destinationRange{ mip, run, 0, 1 };
 			const auto sourceExtent = mip == 0 ? HzbExtent{ hzb.Width, hzb.Height } : mips[mip - 1];
-			const std::array<std::uint32_t, 7> constants{ sourceExtent.Width, sourceExtent.Height, mips[mip].Width, mips[mip].Height,
-				farthestIsMax, paired ? mips[mip + 1].Width : 0u, paired ? mips[mip + 1].Height : 0u };
+			std::array<std::uint32_t, 12> constants{ sourceExtent.Width, sourceExtent.Height, farthestIsMax, run };
+
+			for (std::uint32_t i = 0; i < run; ++i)
+			{
+				constants[4 + i] = mips[mip + i].Width;
+				constants[8 + i] = mips[mip + i].Height;
+			}
+
 			Rhi::TextureViewDesc sourceView;
 			sourceView.PixelFormat = mip == 0 ? depthDesc.PixelFormat : Rhi::Format::R32Float;
 			sourceView.BaseMipLevel = sourceRange.BaseMipLevel;
 			sourceView.Aspect = mip == 0 && depthFormat ? Rhi::TextureAspect::Depth : Rhi::TextureAspect::Automatic;
-			Rhi::TextureViewDesc destinationView;
-			destinationView.PixelFormat = Rhi::Format::R32Float;
-			destinationView.BaseMipLevel = mip;
-			Rhi::TextureViewDesc nextView = destinationView; // Unpaired: bound but not written.
-			nextView.BaseMipLevel = paired ? mip + 1 : mip;
+			// One single-mip view per written mip; past the run, bound to its last mip but not written.
+			std::array<Rhi::TextureViewDesc, perDispatch> destinationViews{};
+
+			for (std::uint32_t i = 0; i < perDispatch; ++i)
+			{
+				destinationViews[i].PixelFormat = Rhi::Format::R32Float;
+				destinationViews[i].BaseMipLevel = mip + std::min(i, run - 1);
+			}
 			hzb.Passes.push_back(graph.AddPass(
 				name + " mip " + std::to_string(mip), Rhi::QueueType::Compute,
 				[&](RenderGraphBuilder& b)
@@ -127,21 +139,26 @@ namespace Swim::Render
 						throw std::runtime_error(label + " descriptor table could not be created");
 					}
 
-					std::array<Rhi::DescriptorWrite, 3> writes{};
+					constexpr std::array<std::uint32_t, perDispatch> bindings{ HzbBindings::Destination, HzbBindings::Next,
+						HzbBindings::Next2, HzbBindings::Next3 };
+					std::array<Rhi::DescriptorWrite, 1 + perDispatch> writes{};
 					writes[0].Binding = HzbBindings::Source;
 					writes[0].TextureResource = &c.CreateView(source, sourceView);
-					writes[1].Binding = HzbBindings::Destination;
-					writes[1].TextureResource = &c.CreateView(pyramid, destinationView);
-					writes[2].Binding = HzbBindings::Next;
-					writes[2].TextureResource = &c.CreateView(pyramid, nextView);
-					table->Write(writes);
+
+					for (std::uint32_t i = 0; i < perDispatch; ++i)
+					{
+						writes[1 + i].Binding = bindings[i];
+						writes[1 + i].TextureResource = &c.CreateView(pyramid, destinationViews[i]);
+					}
+
+					table->WriteIfChanged(writes);
 					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 					auto& list = c.Commands();
 					list.BindComputePipeline(*pipeline);
 					list.BindDescriptorTable(space, retained);
 					list.PushConstants(Rhi::ShaderStageMask::Compute, 0, std::as_bytes(std::span(constants)));
 					constexpr auto group = HzbBindings::ThreadGroupSize;
-					list.Dispatch((constants[2] + group - 1) / group, (constants[3] + group - 1) / group, 1);
+					list.Dispatch((constants[4] + group - 1) / group, (constants[8] + group - 1) / group, 1);
 				}));
 		}
 

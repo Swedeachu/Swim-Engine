@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -19,6 +21,7 @@
 #include <sstream>
 #include <streambuf>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -138,6 +141,99 @@ namespace Engine::Logging
 		std::shared_ptr<spdlog::sinks::basic_file_sink_mt> logFileSink;
 		bool cerrWasUnitBuffered = false;
 		bool initialized = false;
+
+		// Writes queued lines on its own thread (WriteDeferred). Started on first use.
+		class DeferredWriter
+		{
+
+		public:
+
+			~DeferredWriter()
+			{
+				Stop();
+			}
+
+			void Push(Level level, std::string text)
+			{
+				{
+					std::lock_guard<std::mutex> lock(mutex);
+
+					if (!thread.joinable())
+					{
+						stopping = false;
+						thread = std::thread([this] { Run(); });
+					}
+
+					if (queue.size() >= MaxQueued)
+					{
+						queue.pop_front();
+					}
+
+					queue.emplace_back(level, std::move(text));
+				}
+
+				wake.notify_one();
+			}
+
+			// Writes what is queued, then ends the thread. Call without holding stateMutex.
+			void Stop()
+			{
+				{
+					std::lock_guard<std::mutex> lock(mutex);
+
+					if (!thread.joinable())
+					{
+						return;
+					}
+
+					stopping = true;
+				}
+
+				wake.notify_one();
+				thread.join();
+			}
+
+		private:
+
+			static constexpr std::size_t MaxQueued = 64;
+
+			void Run()
+			{
+				std::unique_lock<std::mutex> lock(mutex);
+
+				while (true)
+				{
+					wake.wait(lock, [this] { return stopping || !queue.empty(); });
+
+					while (!queue.empty())
+					{
+						auto entry = std::move(queue.front());
+						queue.pop_front();
+						lock.unlock();
+						Write(entry.first, entry.second);
+						lock.lock();
+					}
+
+					if (stopping)
+					{
+						return;
+					}
+				}
+			}
+
+			std::mutex mutex;
+			std::condition_variable wake;
+			std::deque<std::pair<Level, std::string>> queue;
+			std::thread thread;
+			bool stopping = false;
+
+		};
+
+		DeferredWriter& Deferred()
+		{
+			static DeferredWriter writer;
+			return writer;
+		}
 
 		std::atomic<int>& DebugLevelValue() noexcept
 		{
@@ -408,6 +504,17 @@ namespace Engine::Logging
 		}
 	}
 
+	void WriteDeferred(Level level, std::string text) noexcept
+	{
+		try
+		{
+			Deferred().Push(level, std::move(text));
+		}
+		catch (...)
+		{
+		}
+	}
+
 	void Flush()
 	{
 		std::lock_guard<std::mutex> lock(stateMutex);
@@ -428,6 +535,7 @@ namespace Engine::Logging
 
 	void Shutdown()
 	{
+		Deferred().Stop(); // Its thread writes through stateMutex.
 		std::lock_guard<std::mutex> lock(stateMutex);
 
 		if (!initialized)

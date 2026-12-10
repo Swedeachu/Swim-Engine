@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphBuilder.h"
 
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace Swim::Render
@@ -13,6 +14,16 @@ namespace Swim::Render
 	// reuses its schedule, barriers and allocations instead of compiling again, and lets the
 	// executor keep its transient allocations and descriptor tables. A resize, a settings
 	// toggle or a feature added or removed changes the shape and compiles once.
+	// Within each scheduling wave, group the independent passes by the work they run (draws,
+	// dispatches, copies), so the GPU switches between them less often. On by default (quiet
+	// alternated A/B runs: lower GPU and renderer CPU time); off keeps declaration order
+	// (cvar render_wave_grouping).
+	void SetRenderGraphWaveGrouping(bool group);
+
+	// Barriers name the shaders on each side (GraphBarrier::BeforeStages, AfterStages): on by
+	// default; off records every barrier with all stages (A/B measurements: render_barrier_stages).
+	void SetRenderGraphStageBarriers(bool stages);
+
 	class RenderGraphCompileCache
 	{
 
@@ -22,23 +33,34 @@ namespace Swim::Render
 
 		std::uint64_t GetMisses() const { return misses; }
 
+		// Diagnostics, off by default: on each miss, note the first resource or pass that differs
+		// from the most recently used shape (what makes a frame's graph compile again).
+		void SetExplainMisses(bool explain) { explainMisses = explain; }
+
+		// Empty until a miss is explained; cleared by the next miss.
+		const std::string& GetLastMissReason() const { return lastMissReason; }
+
 	  private:
 
 		friend class RenderGraph;
 
-		// Recent shapes, most recently used last: frames alternate between a few graphs (an
-		// upload present on some frames), and each keeps its compiled shape.
+		// Recent shapes, most recently used last: frames alternate between graphs (uploads,
+		// moves and streaming passes present on some frames and not others, several of them
+		// independently), and each keeps its compiled shape.
 		struct Entry
 		{
+			std::uint64_t Hash = 0;
 			std::vector<std::uint64_t> Key;
 			std::shared_ptr<const Internal::GraphShape> Shape;
 		};
 
-		static constexpr std::size_t Capacity = 8;
+		static constexpr std::size_t Capacity = 256; // Lookups compare a hash first; a miss costs a full compile.
 		std::vector<Entry> entries;
 		std::vector<std::uint64_t> scratch;
 		std::uint64_t hits = 0;
 		std::uint64_t misses = 0;
+		bool explainMisses = false;
+		std::string lastMissReason;
 
 	};
 
@@ -91,6 +113,13 @@ namespace Swim::Render
 
 		void Export(GraphTexture resource, Rhi::ResourceState final);
 
+		// An import that only render graph passes write (no other command list, and the CPU only
+		// through mapped memory before submission): the graph that wrote it last left it visible
+		// to every stage, so a first use in its import state needs no barrier.
+		void ImportWrittenByGraphsOnly(GraphBuffer resource);
+
+		void ImportWrittenByGraphsOnly(GraphTexture resource);
+
 		GraphPass AddPass(std::string_view name, Rhi::QueueType type, const std::function<void(RenderGraphBuilder&)>& setup,
 			std::function<void(RenderCommandContext&)> execute);
 
@@ -120,6 +149,8 @@ namespace Swim::Render
 	  private:
 
 		void ExportResource(std::uint64_t graph, std::uint32_t index, GraphKind kind, Rhi::ResourceState final);
+
+		void MarkGraphWritesOnly(std::uint64_t graph, std::uint32_t index, GraphKind kind);
 
 		Internal::GraphDefinition definition;
 		std::uint64_t id = 0; // definition.Id, kept when Compile moves the definition out.

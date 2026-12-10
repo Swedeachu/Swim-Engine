@@ -58,6 +58,15 @@ namespace Swim::Render
 		view.LodHysteresis = desc.LodHysteresis;
 		view.Flags = desc.Flags;
 
+		if (std::isfinite(desc.MinRadiusRatio) && desc.MinRadiusRatio > 0.0f)
+		{
+			view.MinSizeSquared = desc.MinRadiusRatio * desc.MinRadiusRatio;
+		}
+		else if (std::isfinite(desc.MinWorldRadius) && desc.MinWorldRadius > 0.0f)
+		{
+			view.MinSizeSquared = -desc.MinWorldRadius * desc.MinWorldRadius;
+		}
+
 		if (desc.Depth == DepthConvention::Forward)
 		{
 			view.Flags |= std::uint32_t(GpuViewFlags::ForwardDepth);

@@ -621,6 +621,8 @@ namespace
 			schema.Bindings.push_back({ HzbBindings::Source, Rhi::DescriptorType::SampledTexture, 1, Rhi::ShaderStageMask::Compute });
 			schema.Bindings.push_back({ HzbBindings::Destination, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
 			schema.Bindings.push_back({ HzbBindings::Next, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
+			schema.Bindings.push_back({ HzbBindings::Next2, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
+			schema.Bindings.push_back({ HzbBindings::Next3, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
 			layout.program.Interface.DescriptorSchemas = { schema };
 		}
 
@@ -667,7 +669,7 @@ namespace
 
 } // namespace
 
-SWIM_TEST("Render.Hzb", "BuilderRecordsOneGraphReductionPerMipPair")
+SWIM_TEST("Render.Hzb", "BuilderRecordsOneGraphReductionPerRunOfFourMips")
 {
 	HzbWorld world;
 	SWIM_CHECK_THROWS(HzbBuilder(HzbBuilderDesc{}), std::invalid_argument);
@@ -678,7 +680,7 @@ SWIM_TEST("Render.Hzb", "BuilderRecordsOneGraphReductionPerMipPair")
 	SWIM_CHECK_EQUAL(hzb.Width, 13u);
 	SWIM_CHECK_EQUAL(hzb.Height, 9u);
 	SWIM_CHECK_EQUAL(hzb.MipCount, 4u);
-	SWIM_CHECK_EQUAL(hzb.Passes.size(), 2u);
+	SWIM_CHECK_EQUAL(hzb.Passes.size(), 1u);
 	SWIM_CHECK(hzb.Convention == DepthConvention::ReverseZ);
 	const auto& pyramid = graph.GetDesc(hzb.Pyramid);
 	SWIM_CHECK(pyramid.PixelFormat == Rhi::Format::R32Float);
@@ -687,31 +689,29 @@ SWIM_TEST("Render.Hzb", "BuilderRecordsOneGraphReductionPerMipPair")
 	world.executor->Execute(graph.Compile());
 	world.executor->Wait();
 
-	// One dispatch per pair of mips, 8x8 groups over the first; constants name all three sizes.
+	// One dispatch for all four mips, 16x16 groups over the first; constants name every size.
 	const auto dispatches = world.Commands("Dispatch");
-	SWIM_REQUIRE_EQUAL(dispatches.size(), 2u);
+	SWIM_REQUIRE_EQUAL(dispatches.size(), 1u);
 	SWIM_CHECK(dispatches[0].SourceOffset == 1 && dispatches[0].DestinationOffset == 1 && dispatches[0].Size == 1);
 	const auto constants = world.Commands("PushConstants");
-	SWIM_REQUIRE_EQUAL(constants.size(), 2u);
-	const std::array<std::array<std::uint32_t, 7>, 2> expected{ { { 13, 9, 7, 5, 0, 4, 3 }, { 4, 3, 2, 2, 0, 1, 1 } } };
+	SWIM_REQUIRE_EQUAL(constants.size(), 1u);
+	const std::array<std::uint32_t, 12> expected{ 13, 9, 0, 4, 7, 4, 2, 1, 5, 3, 2, 1 };
+	std::array<std::uint32_t, 12> values{};
+	SWIM_REQUIRE_EQUAL(constants[0].Data.size(), sizeof(values));
+	std::memcpy(values.data(), constants[0].Data.data(), sizeof(values));
+	SWIM_CHECK(values == expected);
 
-	for (std::size_t pass = 0; pass < 2; ++pass)
-	{
-		std::array<std::uint32_t, 7> values{};
-		SWIM_REQUIRE_EQUAL(constants[pass].Data.size(), sizeof(values));
-		std::memcpy(values.data(), constants[pass].Data.data(), sizeof(values));
-		SWIM_CHECK(values == expected[pass]);
-	}
-
-	// The last pass reads mip 1 and writes mips 2 and 3 through single-mip views.
+	// The pass reads the depth and writes mips 0..3 through single-mip views.
 	const auto* table = world.device.LastDescriptorTable;
 	SWIM_REQUIRE(table != nullptr);
 	const auto* source = static_cast<const Rhi::TextureView*>(table->Element(HzbBindings::Source, 0));
 	const auto* destination = static_cast<const Rhi::TextureView*>(table->Element(HzbBindings::Destination, 0));
 	const auto* next = static_cast<const Rhi::TextureView*>(table->Element(HzbBindings::Next, 0));
-	SWIM_CHECK_EQUAL(source->GetDesc().BaseMipLevel, 1u);
-	SWIM_CHECK_EQUAL(destination->GetDesc().BaseMipLevel, 2u);
-	SWIM_CHECK_EQUAL(next->GetDesc().BaseMipLevel, 3u);
+	const auto* last = static_cast<const Rhi::TextureView*>(table->Element(HzbBindings::Next3, 0));
+	SWIM_CHECK_EQUAL(source->GetDesc().BaseMipLevel, 0u);
+	SWIM_CHECK_EQUAL(destination->GetDesc().BaseMipLevel, 0u);
+	SWIM_CHECK_EQUAL(next->GetDesc().BaseMipLevel, 1u);
+	SWIM_CHECK_EQUAL(last->GetDesc().BaseMipLevel, 3u);
 	SWIM_CHECK(destination->GetDesc().PixelFormat == Rhi::Format::R32Float);
 
 	// Forward depth keeps the maximum.
@@ -723,7 +723,7 @@ SWIM_TEST("Render.Hzb", "BuilderRecordsOneGraphReductionPerMipPair")
 	world.executor->Wait();
 	const auto forwardConstants = world.Commands("PushConstants");
 	std::uint32_t mode = 0;
-	std::memcpy(&mode, forwardConstants.back().Data.data() + 16, sizeof(mode));
+	std::memcpy(&mode, forwardConstants.back().Data.data() + 8, sizeof(mode));
 	SWIM_CHECK_EQUAL(mode, 1u);
 
 	// Rejected sources: 1x1, color formats other than R32Float, unsampled.

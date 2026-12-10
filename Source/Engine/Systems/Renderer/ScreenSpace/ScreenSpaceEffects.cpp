@@ -61,7 +61,7 @@ namespace Swim::Render
 				throw std::runtime_error(label + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 			auto& list = c.Commands();
 			list.BindComputePipeline(*program.Pipeline);
@@ -177,6 +177,18 @@ namespace Swim::Render
 			resources.Output = frame.Color;
 			resources.Passthrough = true;
 			return resources;
+		}
+
+		if (frame.Output)
+		{
+			const auto outputDesc = graph.GetDesc(*frame.Output);
+			const auto usage = OutputDesc(1, 1).Usage;
+
+			if (!IsPlain2D(outputDesc) || !r.SameSize(outputDesc) || outputDesc.PixelFormat != Rhi::Format::RGBA16Float ||
+				Rhi::EnumAnd(outputDesc.Usage, usage) != usage)
+			{
+				throw std::invalid_argument(name + " output must be a color-sized RGBA16Float texture with OutputDesc's usage");
+			}
 		}
 
 		r.Temporal = frame.ReflectionTemporal.has_value() && frame.Velocity.has_value() && (r.Ssr || r.Probes || r.Planar) &&
@@ -769,7 +781,8 @@ namespace Swim::Render
 		auto outputDesc = OutputDesc(width, height);
 		const std::string outputName = name + " output";
 		outputDesc.DebugName = outputName;
-		output = graph.CreateTexture(outputDesc);
+		// The caller's texture when the composite is the last pass (no temporal filter follows).
+		output = frame.Output && !r.Temporal ? *frame.Output : graph.CreateTexture(outputDesc);
 		resources.Output = output;
 		const auto color = frame.Color;
 		const auto indirect = frame.Indirect;
@@ -826,6 +839,13 @@ namespace Swim::Render
 				cubeView.ArrayLayerCount = probeLayers;
 				completed[B::ProbeCubes].Binding = B::ProbeCubes;
 				completed[B::ProbeCubes].TextureResource = &c.CreateView(probeCubes, cubeView);
+				Rhi::TextureViewDesc faceView;
+				faceView.Dimension = Rhi::TextureViewDimension::Texture2DArray;
+				faceView.PixelFormat = Rhi::Format::RGBA16Float;
+				faceView.MipLevelCount = 1;
+				faceView.ArrayLayerCount = probeLayers;
+				completed[B::ProbeFaces].Binding = B::ProbeFaces;
+				completed[B::ProbeFaces].TextureResource = &c.CreateView(probeCubes, faceView);
 				completed[B::ProbeSampler].Binding = B::ProbeSampler;
 				completed[B::ProbeSampler].SamplerResource = probeSampler;
 				Rhi::TextureViewDesc planarView;
@@ -854,7 +874,7 @@ namespace Swim::Render
 		auto filteredDesc = OutputDesc(width, height);
 		const std::string filteredName = name + " output (reflections filtered)";
 		filteredDesc.DebugName = filteredName;
-		const auto filtered = graph.CreateTexture(filteredDesc);
+		const auto filtered = frame.Output ? *frame.Output : graph.CreateTexture(filteredDesc);
 		const auto velocity = *frame.Velocity;
 		const auto history = t.Previous.value_or(reflectionTerm); // Not read without a previous frame.
 		const auto next = t.Next;

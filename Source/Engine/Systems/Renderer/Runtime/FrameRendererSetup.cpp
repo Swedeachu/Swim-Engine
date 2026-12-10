@@ -43,6 +43,7 @@ namespace Engine
 		LoadComputePrograms();
 		CreateDrawPipelines();
 		CreateSharedResources();
+		this->jobs = jobs;
 		CreateResidency(assets, io, jobs);
 		CreateScenePasses();
 		CreateEffects();
@@ -125,6 +126,27 @@ namespace Engine
 		forwardPrepassedPipeline = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::PrepassedPipelineDesc(
 											   *forwardPrepassed.Program, *forwardPrepassed.Layout)),
 			"Forward+ prepassed opaque");
+
+		for (std::uint32_t i = 0; i < 2; ++i)
+		{
+			const auto targets = R::ForwardPlusOpaqueTargetCount(i == 0 ? R::ForwardPlusOutputs::ColorAndNormal : R::ForwardPlusOutputs::Color);
+			forwardOpaqueLeanPipelines[i] = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::LeanPipelineDesc(
+														R::ForwardPlusRenderer::PipelineDesc(
+															R::ForwardPlusBin::Opaque, *forwardOpaque.Program, *forwardOpaque.Layout),
+														targets)),
+				"lean Forward+ opaque");
+			forwardPrepassedLeanPipelines[i] = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::LeanPipelineDesc(
+														   R::ForwardPlusRenderer::PrepassedPipelineDesc(
+															   *forwardPrepassed.Program, *forwardPrepassed.Layout),
+														   targets)),
+				"lean Forward+ prepassed opaque");
+		}
+
+		forwardTransparentLeanPipeline = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::LeanPipelineDesc(
+													 R::ForwardPlusRenderer::PipelineDesc(
+														 R::ForwardPlusBin::Transparent, *forwardTransparent.Program, *forwardTransparent.Layout),
+													 1)),
+			"lean Forward+ transparent");
 		shadowDepthPipeline = Require(
 			device.CreateGraphicsPipeline(R::ShadowRenderer::PipelineDesc(*shadowDepth.Program, *shadowDepth.Layout)), "shadow depth");
 		shadowMaskedPipeline = Require(
@@ -197,14 +219,18 @@ namespace Engine
 		}
 		{
 			// The sky pass writes the colour target and clears depth (the opaque pass clears the
-			// other Forward+ targets: ForwardPlusTargets::ClearAuxiliary).
+			// other Forward+ targets: ForwardPlusTargets::ClearAuxiliary), or after the main
+			// view's opaque pass loads both and fills the background.
 			static const std::array<S::Format, 1> formats{ R::ForwardPlusRenderer::ColorFormat };
 			S::GraphicsPipelineDesc skyDesc{};
 			skyDesc.Program = skyBackground.Program.get();
 			skyDesc.Layout = skyBackground.Layout.get();
 			skyDesc.ColorFormats = formats;
 			skyDesc.DepthStencilFormat = R::CanonicalDepthFormat;
-			skyDesc.DepthStencil.DepthTest = false;
+			// At the far plane (reverse-Z 0), tested against the depth without writing it: over a
+			// freshly cleared depth it covers everything, after the opaque pass only the background.
+			skyDesc.DepthStencil.DepthTest = true;
+			skyDesc.DepthStencil.DepthCompare = S::CompareOp::GreaterEqual;
 			skyDesc.DepthStencil.DepthWrite = false;
 			skyDesc.Raster.Cull = S::CullMode::None;
 			skyDesc.DebugName = "Sky background";
@@ -245,6 +271,22 @@ namespace Engine
 			point.DebugName = "Point material sampler";
 			pointRepeat = Require(device.CreateSampler(point), "point material sampler");
 
+			// Opt-in pixel art (MaterialDesc::PixelArt, PixelArtSampling.slang): the shader picks
+			// the point sampler when magnifying and this one (trilinear, 16x anisotropic) when
+			// minifying, by the uv derivatives, the same on every backend.
+			S::SamplerDesc minified{};
+			minified.EnableAnisotropy = true;
+			minified.MaxAnisotropy = 16.0f;
+			minified.MaxLod = 4.0f;
+			minified.DebugName = "Pixel-art minification sampler";
+			pixelArtMinified = device.CreateSampler(minified);
+
+			if (!pixelArtMinified)
+			{
+				minified.EnableAnisotropy = false;
+				pixelArtMinified = Require(device.CreateSampler(minified), "pixel-art minification sampler");
+			}
+
 			S::SamplerDesc clamp{};
 			clamp.AddressU = clamp.AddressV = clamp.AddressW = S::SamplerAddressMode::ClampToEdge;
 			clamp.DebugName = "Linear clamp";
@@ -264,6 +306,7 @@ namespace Engine
 		bindless = std::make_unique<R::BindlessResourceTable>(device, bindlessDesc);
 		materialSampler = bindless->GetIndex(bindless->RegisterSampler(*linearRepeat));
 		pointMaterialSampler = bindless->GetIndex(bindless->RegisterSampler(*pointRepeat));
+		pixelArtMinifiedSampler = bindless->GetIndex(bindless->RegisterSampler(*pixelArtMinified));
 	}
 
 	void FrameRenderer::Impl::CreateResidency(Swim::Assets::AssetSystem& assets, Swim::IO::AsyncIoService& io, Swim::Jobs::JobSystem* jobs)
@@ -289,7 +332,8 @@ namespace Engine
 		materialTemplate = R::CreateStandardMaterialTemplate();
 		materialTable = std::make_unique<R::GpuMaterialTable>(
 			device, R::GpuMaterialTableDesc{ materialTemplate, desc.MaxMaterials, "Runtime materials" });
-		materials = std::make_unique<MaterialLibrary>(*materialTable, materialTemplate, *residency, materialSampler, pointMaterialSampler);
+		materials = std::make_unique<MaterialLibrary>(*materialTable, materialTemplate, *residency, materialSampler, pointMaterialSampler,
+			pixelArtMinifiedSampler);
 		meshes = std::make_unique<MeshLibrary>(assets, *residency, *geometry);
 		materials->SetTextureResolver(
 			[library = meshes.get()](MeshLibrary::TextureHandle texture)
@@ -331,6 +375,14 @@ namespace Engine
 		forwardDesc.DepthPrepass = { forwardDepthPipeline.get(), forwardDepth.Layout.get() };
 		forwardDesc.OpaquePrepassed = { forwardPrepassedPipeline.get(), forwardPrepassed.Layout.get() };
 
+		for (std::uint32_t i = 0; i < 2; ++i)
+		{
+			forwardDesc.OpaqueLean[i] = { forwardOpaqueLeanPipelines[i].get(), forwardOpaque.Layout.get() };
+			forwardDesc.OpaquePrepassedLean[i] = { forwardPrepassedLeanPipelines[i].get(), forwardPrepassed.Layout.get() };
+		}
+
+		forwardDesc.TransparentLean = { forwardTransparentLeanPipeline.get(), forwardTransparent.Layout.get() };
+
 		if (shaders.Contains("ForwardBackDepth"))
 		{
 			forwardBackDepth = LoadDrawProgram("ForwardBackDepth", &bindlessSpace);
@@ -368,6 +420,15 @@ namespace Engine
 				Require(device.CreateGraphicsPipeline(R::ShadowRenderer::ClearPipelineDesc(*shadowClear.Program, *shadowClear.Layout)),
 					"shadow clear");
 			shadowDesc.Clear = { shadowClearPipeline.get(), shadowClear.Layout.get() };
+		}
+
+		if (shaders.Contains("ShadowRestore"))
+		{
+			shadowRestore = LoadDrawProgram("ShadowRestore", nullptr);
+			shadowRestorePipeline = Require(
+				device.CreateGraphicsPipeline(R::ShadowRenderer::RestorePipelineDesc(*shadowRestore.Program, *shadowRestore.Layout)),
+				"shadow restore");
+			shadowDesc.Restore = { shadowRestorePipeline.get(), shadowRestore.Layout.get() };
 		}
 
 		shadowDesc.DrawPath = drawPath;
@@ -715,6 +776,12 @@ namespace Engine
 	{
 		auto& I = *impl;
 
+		if (renderInFlight)
+		{
+			I.stagedGlint = [this, view] { SetGlintTexture(view); };
+			return;
+		}
+
 		if (I.glintTexture)
 		{
 			I.bindless->Release(*I.glintTexture, lastCompletion);
@@ -731,6 +798,12 @@ namespace Engine
 
 	void FrameRenderer::SetGlintTexture(Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> texture)
 	{
+		if (renderInFlight)
+		{
+			impl->stagedGlint = [this, texture] { SetGlintTexture(texture); };
+			return;
+		}
+
 		SetGlintTexture(static_cast<Swim::Rhi::TextureView*>(nullptr));
 
 		if (texture.IsValid())
@@ -757,11 +830,23 @@ namespace Engine
 
 	void FrameRenderer::SetOverlay(SceneOverlay overlay)
 	{
+		if (renderInFlight)
+		{
+			impl->stagedOverlay = [this, staged = std::make_shared<SceneOverlay>(std::move(overlay))] { impl->overlay = std::move(*staged); };
+			return;
+		}
+
 		impl->overlay = std::move(overlay);
 	}
 
 	void FrameRenderer::ClearOverlay()
 	{
+		if (renderInFlight)
+		{
+			impl->stagedOverlay = [this] { impl->overlay.Clear(); };
+			return;
+		}
+
 		impl->overlay.Clear();
 	}
 

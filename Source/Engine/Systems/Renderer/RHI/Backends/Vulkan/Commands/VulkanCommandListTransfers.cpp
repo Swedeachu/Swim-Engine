@@ -21,8 +21,8 @@ namespace Swim::RhiVulkan
 		GetState()->Dispatch.vkCmdPipelineBarrier2(commandBuffer, &dependency);
 	}
 
-	VkBufferMemoryBarrier2 VulkanCommandList::MakeBufferBarrier(
-		Rhi::Buffer& buffer, Rhi::ResourceState before, Rhi::ResourceState after) const
+	VkBufferMemoryBarrier2 VulkanCommandList::MakeBufferBarrier(Rhi::Buffer& buffer, Rhi::ResourceState before, Rhi::ResourceState after,
+		Rhi::ShaderStageMask beforeStages, Rhi::ShaderStageMask afterStages) const
 	{
 		// Buffers remain on one family; barriers do not transfer queue ownership.
 		if (poolState->FamilyIndex != GetState()->QueueFamilies.Graphics)
@@ -43,8 +43,8 @@ namespace Swim::RhiVulkan
 			throw std::invalid_argument("Cannot transition a Vulkan buffer to Undefined");
 		}
 
-		const auto source = GetBufferState(buffer.GetDesc(), before);
-		const auto destination = GetBufferState(buffer.GetDesc(), after);
+		const auto source = GetBufferState(buffer.GetDesc(), before, BarrierStages(beforeStages));
+		const auto destination = GetBufferState(buffer.GetDesc(), after, BarrierStages(afterStages));
 		VkBufferMemoryBarrier2 barrier{};
 		barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
 		barrier.srcStageMask = source.Stages;

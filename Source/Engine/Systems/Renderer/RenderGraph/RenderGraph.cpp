@@ -87,7 +87,8 @@ namespace Swim::Render
 		{
 			if (r.Imported == &buffer)
 			{
-				throw std::invalid_argument("Import an RHI object only once; reuse its graph handle");
+				throw std::invalid_argument("Import an RHI object only once; reuse its graph handle (buffer '" +
+					std::string(buffer.GetDesc().DebugName) + "')");
 			}
 		}
 
@@ -121,7 +122,8 @@ namespace Swim::Render
 		{
 			if (r.Imported == &texture)
 			{
-				throw std::invalid_argument("Import an RHI object only once; reuse its graph handle");
+				throw std::invalid_argument("Import an RHI object only once; reuse its graph handle (texture '" +
+					std::string(texture.GetDesc().DebugName) + "')");
 			}
 		}
 
@@ -231,6 +233,28 @@ namespace Swim::Render
 
 		definition.Resources[index].Exported = true;
 		definition.Resources[index].Final = final;
+	}
+
+	void RenderGraph::MarkGraphWritesOnly(std::uint64_t graph, std::uint32_t index, GraphKind kind)
+	{
+		const auto& r = Internal::RequireResource(definition, graph, index, kind);
+
+		if (!r.Imported)
+		{
+			throw std::invalid_argument("Only imports can be marked as written by graphs only: " + r.Name);
+		}
+
+		definition.Resources[index].GraphWritesOnly = true;
+	}
+
+	void RenderGraph::ImportWrittenByGraphsOnly(GraphBuffer r)
+	{
+		MarkGraphWritesOnly(r.Graph, r.Index, GraphKind::Buffer);
+	}
+
+	void RenderGraph::ImportWrittenByGraphsOnly(GraphTexture r)
+	{
+		MarkGraphWritesOnly(r.Graph, r.Index, GraphKind::Texture);
 	}
 
 	void RenderGraph::Export(GraphBuffer r, Rhi::ResourceState final)

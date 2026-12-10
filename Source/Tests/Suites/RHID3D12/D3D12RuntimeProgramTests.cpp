@@ -62,7 +62,7 @@ namespace
 		std::cerr << "[D3D12 runtime programs] compute programs loaded: " << loaded << '\n';
 		SWIM_CHECK(loaded > 0);
 		// The shipped path: the same programs from a mounted pack, with no folder.
-		Testing::CheckProgramsLoadFromPack(*device, root, { "ExportConvert", "IndirectCullEarly" });
+		Testing::CheckProgramsLoadFromPack(*device, root, { "ExportConvert", "IndirectCullEarly", "IndirectCullBatchReset", "IndirectCullBatchEarly", "IndirectCullBatchLate" });
 	}
 
 	[[maybe_unused]] const bool registered = []

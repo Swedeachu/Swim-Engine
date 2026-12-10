@@ -46,9 +46,9 @@ namespace Engine
 	{
 		const auto& view = context.View();
 		const auto sun = view.ProjectDirection(view.SunDirection);
-		const float fade = ScreenFade(sun, Settings.EdgeFade) * std::clamp(view.SunDirection[1] * 8.0f + 0.2f, 0.0f, 1.0f);
+		const float fade = ScreenFade(sun, rendered.EdgeFade) * std::clamp(view.SunDirection[1] * 8.0f + 0.2f, 0.0f, 1.0f);
 
-		if (fade <= 0.0f || Settings.Intensity <= 0.0f)
+		if (fade <= 0.0f || rendered.Intensity <= 0.0f)
 		{
 			return;
 		}
@@ -60,15 +60,15 @@ namespace Engine
 		} constants{};
 
 		static_assert(sizeof(Constants) == 128);
-		const std::uint32_t maskWidth = Scaled(view.Width, Settings.MaskScale);
-		const std::uint32_t maskHeight = Scaled(view.Height, Settings.MaskScale);
+		const std::uint32_t maskWidth = Scaled(view.Width, rendered.MaskScale);
+		const std::uint32_t maskHeight = Scaled(view.Height, rendered.MaskScale);
 		constants.Forward = Vec(view.Forward, view.TanHalfFovX);
 		constants.Right = Vec(view.Right, view.TanHalfFovY);
-		constants.Up = Vec(view.Up, std::cos(Settings.ConeDegrees * 3.14159265f / 180.0f));
+		constants.Up = Vec(view.Up, std::cos(rendered.ConeDegrees * 3.14159265f / 180.0f));
 		constants.SunDirection = Vec(view.SunDirection, fade);
-		constants.SunColor = Vec(view.SunColor, Settings.Intensity);
-		constants.SunUv = { sun[0], sun[1], std::clamp(Settings.Density, 0.0f, 2.0f), std::clamp(Settings.Decay, 0.0f, 1.0f) };
-		constants.Params = { Settings.Weight, float(std::clamp(Settings.Samples, 1u, 128u)), Settings.Threshold, 0.0f };
+		constants.SunColor = Vec(view.SunColor, rendered.Intensity);
+		constants.SunUv = { sun[0], sun[1], std::clamp(rendered.Density, 0.0f, 2.0f), std::clamp(rendered.Decay, 0.0f, 1.0f) };
+		constants.Params = { rendered.Weight, float(std::clamp(rendered.Samples, 1u, 128u)), rendered.Threshold, 0.0f };
 		constants.Size[0] = view.Width;
 		constants.Size[1] = view.Height;
 		constants.Size[2] = maskWidth;
@@ -96,9 +96,9 @@ namespace Engine
 	{
 		const auto& view = context.View();
 		const auto sun = view.ProjectDirection(view.SunDirection);
-		const float fade = ScreenFade(sun, Settings.EdgeFade) * std::clamp(view.SunDirection[1] * 8.0f + 0.2f, 0.0f, 1.0f);
+		const float fade = ScreenFade(sun, rendered.EdgeFade) * std::clamp(view.SunDirection[1] * 8.0f + 0.2f, 0.0f, 1.0f);
 
-		if (fade <= 0.0f || Settings.Intensity <= 0.0f)
+		if (fade <= 0.0f || rendered.Intensity <= 0.0f)
 		{
 			return;
 		}
@@ -110,10 +110,10 @@ namespace Engine
 		} constants{};
 
 		constants.SunUv = { sun[0], sun[1], float(view.Width) / float(std::max(view.Height, 1u)), fade };
-		constants.SunColor = Vec(view.SunColor, Settings.Intensity);
-		constants.Ghosts = { float(std::min(Settings.Ghosts, 8u)), Settings.GhostSpacing, Settings.GhostIntensity, Settings.HaloRadius };
-		constants.Glare = { Settings.GlareSize, Settings.Streaks, Settings.StarburstIntensity, Settings.HaloIntensity };
-		constants.Params = { Settings.Threshold, Settings.OcclusionRadius, Settings.ChromaticSpread, view.Time };
+		constants.SunColor = Vec(view.SunColor, rendered.Intensity);
+		constants.Ghosts = { float(std::min(rendered.Ghosts, 8u)), rendered.GhostSpacing, rendered.GhostIntensity, rendered.HaloRadius };
+		constants.Glare = { rendered.GlareSize, rendered.Streaks, rendered.StarburstIntensity, rendered.HaloIntensity };
+		constants.Params = { rendered.Threshold, rendered.OcclusionRadius, rendered.ChromaticSpread, view.Time };
 		constants.Size[0] = view.Width;
 		constants.Size[1] = view.Height;
 		const auto output = context.CreateColorTarget("Lens flare");
@@ -128,8 +128,8 @@ namespace Engine
 
 	bool VolumetricClouds::Visible() const
 	{
-		return (Settings.Coverage > 0.0f && Settings.Density > 0.0f && Settings.TopAltitude > Settings.BottomAltitude) ||
-			Settings.CirrusCoverage > 0.0f;
+		return (rendered.Coverage > 0.0f && rendered.Density > 0.0f && rendered.TopAltitude > rendered.BottomAltitude) ||
+			rendered.CirrusCoverage > 0.0f;
 	}
 
 	void VolumetricClouds::ApplyStyle(CloudStyle style)
@@ -192,30 +192,30 @@ namespace Engine
 		const auto& view = context.View();
 		const auto& settings = context.Settings();
 		const float skyScale = settings.Sky.Intensity * settings.EnvironmentIntensity * radianceScale;
-		const float sunScale = Settings.SunIntensity * radianceScale;
+		const float sunScale = rendered.SunIntensity * radianceScale;
 		Params params{};
 		params.Forward = Vec(view.Forward, view.TanHalfFovX);
 		params.Right = Vec(view.Right, view.TanHalfFovY);
 		params.Up = Vec(view.Up, view.Time);
-		params.Camera = Vec(view.Position, std::clamp(Settings.Coverage, 0.0f, 1.0f));
-		params.SunDirection = Vec(view.SunDirection, Settings.Density);
-		params.SunColor = { view.SunColor[0] * sunScale, view.SunColor[1] * sunScale, view.SunColor[2] * sunScale, Settings.AmbientStrength };
-		params.Layer = { Settings.BottomAltitude, Settings.TopAltitude, Settings.ShapeScale, Settings.DetailScale };
-		params.Wind = Vec(windOffset, Settings.MaxDistance);
+		params.Camera = Vec(view.Position, std::clamp(rendered.Coverage, 0.0f, 1.0f));
+		params.SunDirection = Vec(view.SunDirection, rendered.Density);
+		params.SunColor = { view.SunColor[0] * sunScale, view.SunColor[1] * sunScale, view.SunColor[2] * sunScale, rendered.AmbientStrength };
+		params.Layer = { rendered.BottomAltitude, rendered.TopAltitude, rendered.ShapeScale, rendered.DetailScale };
+		params.Wind = Vec(windOffset, rendered.MaxDistance);
 		params.AmbientTop = { settings.Sky.ZenithColor[0] * skyScale, settings.Sky.ZenithColor[1] * skyScale,
-			settings.Sky.ZenithColor[2] * skyScale, std::clamp(Settings.Anisotropy, -0.95f, 0.95f) };
+			settings.Sky.ZenithColor[2] * skyScale, std::clamp(rendered.Anisotropy, -0.95f, 0.95f) };
 		params.AmbientBottom = { settings.Sky.HorizonColor[0] * skyScale, settings.Sky.HorizonColor[1] * skyScale,
-			settings.Sky.HorizonColor[2] * skyScale, std::clamp(Settings.Powder, 0.0f, 1.0f) };
-		params.Lighting = { Settings.ShadowStepLength, std::clamp(Settings.SilverLining, 0.0f, 1.0f), Settings.DetailErosion,
-			std::clamp(Settings.HorizonFade, 0.0f, 1.0f) };
-		params.Shape = { Settings.WeatherScale, std::clamp(Settings.Towering, 0.0f, 1.0f), Settings.DetailWind,
-			std::clamp(Settings.CoverageVariation, 0.0f, 1.0f) };
-		params.Form = { std::clamp(Settings.Billow, 0.0f, 1.0f), std::clamp(Settings.BaseVariation, 0.0f, 1.0f),
-			std::clamp(Settings.BaseRoundness, 0.0f, 1.0f), std::atan2(Settings.Wind[0], Settings.Wind[2]) };
-		params.Cirrus = { std::clamp(Settings.CirrusCoverage, 0.0f, 1.0f), Settings.CirrusAltitude, Settings.CirrusScale,
-			std::clamp(Settings.CirrusOpacity, 0.0f, 1.0f) };
+			settings.Sky.HorizonColor[2] * skyScale, std::clamp(rendered.Powder, 0.0f, 1.0f) };
+		params.Lighting = { rendered.ShadowStepLength, std::clamp(rendered.SilverLining, 0.0f, 1.0f), rendered.DetailErosion,
+			std::clamp(rendered.HorizonFade, 0.0f, 1.0f) };
+		params.Shape = { rendered.WeatherScale, std::clamp(rendered.Towering, 0.0f, 1.0f), rendered.DetailWind,
+			std::clamp(rendered.CoverageVariation, 0.0f, 1.0f) };
+		params.Form = { std::clamp(rendered.Billow, 0.0f, 1.0f), std::clamp(rendered.BaseVariation, 0.0f, 1.0f),
+			std::clamp(rendered.BaseRoundness, 0.0f, 1.0f), std::atan2(rendered.Wind[0], rendered.Wind[2]) };
+		params.Cirrus = { std::clamp(rendered.CirrusCoverage, 0.0f, 1.0f), rendered.CirrusAltitude, rendered.CirrusScale,
+			std::clamp(rendered.CirrusOpacity, 0.0f, 1.0f) };
 		params.PreviousViewProjection = view.PreviousViewProjection;
-		params.Output[2] = std::clamp(Settings.ShadowSteps, 1u, 16u);
+		params.Output[2] = std::clamp(rendered.ShadowSteps, 1u, 16u);
 		return params;
 	}
 
@@ -223,13 +223,14 @@ namespace Engine
 	{
 		auto& graph = context.Graph();
 
-		if (noiseGraph == graph.GetId() && noiseFrame == context.View().Frame)
+		// One import per graph (ids are unique per graph): every view recorded into it - the
+		// main view, environment and probe faces, whatever their frame numbers - shares it.
+		if (noiseGraph == graph.GetId())
 		{
 			return noise;
 		}
 
 		noiseGraph = graph.GetId();
-		noiseFrame = context.View().Frame;
 		noise.reset();
 		auto* device = context.Device();
 
@@ -291,7 +292,7 @@ namespace Engine
 
 		for (int c = 0; c < 3; ++c)
 		{
-			windOffset[c] = std::fmod(windOffset[c] + Settings.Wind[c] * view.DeltaTime, 1.0e6f);
+			windOffset[c] = std::fmod(windOffset[c] + rendered.Wind[c] * view.DeltaTime, 1.0e6f);
 		}
 
 		const auto textures = Visible() ? ImportNoise(context) : std::nullopt;
@@ -301,19 +302,19 @@ namespace Engine
 			return;
 		}
 
-		const std::uint32_t width = Scaled(view.Width, Settings.ResolutionScale);
-		const std::uint32_t height = Scaled(view.Height, Settings.ResolutionScale);
+		const std::uint32_t width = Scaled(view.Width, rendered.ResolutionScale);
+		const std::uint32_t height = Scaled(view.Height, rendered.ResolutionScale);
 		auto params = MakeParams(context, 1.0f);
 		params.Size[0] = width;
 		params.Size[1] = height;
-		params.Size[2] = std::clamp(Settings.Steps, 4u, 256u);
+		params.Size[2] = std::clamp(rendered.Steps, 4u, 256u);
 		params.Size[3] = view.Temporal ? view.Frame : 0u;
 		params.Output[0] = view.Width;
 		params.Output[1] = view.Height;
 
 		auto& graph = context.Graph();
 		auto* device = context.Device();
-		const bool temporal = Settings.Temporal && view.Temporal && device;
+		const bool temporal = rendered.Temporal && view.Temporal && device;
 
 		if (temporal && (!history[0] || historyWidth != width || historyHeight != height))
 		{
@@ -336,6 +337,7 @@ namespace Engine
 		const auto buffer = graph.CreateUpload(std::as_bytes(std::span(&params, 1)), "Cloud params", Swim::Rhi::BufferUsage::Storage, 16);
 		const auto clouds = context.CreateTexture(Swim::Rhi::Format::RGBA16Float, width, height, "Clouds");
 		context.Compute("VolumetricCloudsMarch")
+			.Async()
 			.Buffer("Params", buffer)
 			.Storage("Clouds", clouds)
 			.Texture("ShapeAtlas", textures->Shape)
@@ -393,7 +395,7 @@ namespace Engine
 
 	bool VolumetricClouds::ContributesToEnvironment() const
 	{
-		return Settings.Environment && Visible();
+		return rendered.Environment && Visible();
 	}
 
 	std::optional<Swim::Render::GraphTexture> VolumetricClouds::RecordEnvironment(RenderFeatureContext& context, std::uint32_t faceSize)
@@ -412,7 +414,7 @@ namespace Engine
 		params.Forward[3] = context.Settings().EnvironmentRotation;
 		params.Size[0] = faceSize;
 		params.Size[1] = faceSize * 6u;
-		params.Size[2] = std::clamp(std::max(Settings.EnvironmentSteps, Settings.Steps), 4u, 256u);
+		params.Size[2] = std::clamp(std::max(rendered.EnvironmentSteps, rendered.Steps), 4u, 256u);
 		params.Size[3] = 0;
 
 		auto& graph = context.Graph();

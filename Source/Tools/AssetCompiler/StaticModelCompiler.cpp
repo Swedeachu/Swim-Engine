@@ -9,6 +9,7 @@
 #include "Engine/Assets/SkeletonAsset.h"
 #include "Engine/Assets/TextureAsset.h"
 #include "Tools/AssetCompiler/Ktx2TextureCompiler.h"
+#include "Tools/AssetCompiler/MeshLodBuilder.h"
 #include "Tools/AssetCompiler/SassetWriter.h"
 #include "Tools/AssetCompiler/SourceImageTextureCompiler.h"
 
@@ -888,7 +889,14 @@ namespace Swim::AssetCompiler
 					++result.Stats.SkinnedMeshes;
 				}
 
-				meshAsset.Lods.push_back({ 0, static_cast<std::uint32_t>(meshAsset.Primitives.size()), 1.0f });
+				meshAsset.Lods.push_back({ 0, static_cast<std::uint32_t>(meshAsset.Primitives.size()), 0.0f });
+				// Coarser levels where they pay (MeshLodBuilder.h); the GPU picks one per view.
+				MeshLodStats lodStats;
+
+				if (BuildMeshLods(meshAsset, {}, &lodStats))
+				{
+					result.Stats.LodLevels += lodStats.Levels;
+				}
 
 				const std::string path = ChildPath(result.RootLogicalPath, "mesh", meshIndex);
 				const auto handle = ids.Declare<Swim::Assets::MeshAsset>(path);
@@ -1172,7 +1180,7 @@ namespace Swim::AssetCompiler
 		return Swim::Assets::ComputeContentHash(
 			"SwimStaticModelCompiler:v2;sasset=1;fastgltf=0.9.0;draco=1.5.7;meshoptimizer=1.1;"
 			"mesh=float32-interleaved-v1;skin=u16x4-f32x4-sorted-v1;morph=dense-v1;skeleton=parents-first-v1;animation=v1;"
-			"texture=ktx2-or-bc7-mips-v5;basisu=1.60-bc7;bc7=uastc-faster");
+			"lod=simplify-from-finest-v1;texture=ktx2-or-bc7-mips-v5;basisu=1.60-bc7;bc7=uastc-faster");
 	}
 
 	StaticModelCompileResult StaticModelCompiler::Compile(const IntermediateModel& model, std::string_view sourceLogicalPath,

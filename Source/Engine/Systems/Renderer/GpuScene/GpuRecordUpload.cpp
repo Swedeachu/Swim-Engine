@@ -56,4 +56,24 @@ namespace Swim::Render
 			});
 	}
 
+	GraphPass DeclareIdleRowUpload(RenderGraph& graph, const std::string& label, GraphBuffer target)
+	{
+		using S = Rhi::ResourceState;
+		const auto staging = graph.CreateUpload({ 16, Rhi::BufferUsage::TransferSource, 16, label + " staging" },
+			[](std::span<std::byte> bytes)
+			{
+				std::memset(bytes.data(), 0, bytes.size());
+			});
+		return graph.AddPass(
+			label, Rhi::QueueType::Transfer,
+			[&](RenderGraphBuilder& b)
+			{
+				b.Read(staging, S::CopySource);
+				b.ReadWrite(target, S::CopyDestination);
+			},
+			[](RenderCommandContext&)
+			{
+			});
+	}
+
 } // namespace Swim::Render

@@ -3,7 +3,12 @@
 #include "Engine/Systems/Replay/ReplayRecorder.h"
 #include "Tests/Framework/Test.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -300,6 +305,284 @@ SWIM_TEST("Replay.Recording", "RollingKeepsMemoryBoundedAndSavesAPlayableClip")
 	capped.Stop();
 	SWIM_CHECK(capped.GetRollingBytes() == 0 && !capped.IsRecording());
 	SWIM_CHECK(!capped.SaveRolling(file.Path).get().Ok);
+}
+
+namespace
+{
+	// Count static nodes (a streamed world's sections) made on the first frame and kept after,
+	// a few moving ones, a section swapped every 30 frames and one static node changed once.
+	class StaticWorldSource : public IReplayCaptureSource
+	{
+	  public:
+		explicit StaticWorldSource(std::uint32_t count, bool persist = false) : Count(count), UsePersist(persist) {}
+
+		void Capture(ReplayCapture& capture) override
+		{
+			const int f = Frame++;
+			const double t = capture.GetTime();
+
+			if (assets.empty())
+			{
+				for (std::uint32_t k = 0; k <= Count / 1000; ++k)
+				{
+					const std::vector<std::uint8_t> bytes(16, static_cast<std::uint8_t>(k));
+					assets.push_back(capture.Asset(AssetKind::Mesh, "Procedural/section" + std::to_string(k), bytes));
+				}
+			}
+
+			for (std::uint32_t i = 0; i < Count; ++i)
+			{
+				const NodeId id = 100000 + i;
+				const bool gone = f > 0 && i >= 1 && i <= static_cast<std::uint32_t>(f / 30); // Swapped out by now.
+
+				if (gone)
+				{
+					if (UsePersist && f % 30 == 0 && i == static_cast<std::uint32_t>(f / 30))
+					{
+						Remove(capture, id);
+					}
+
+					continue;
+				}
+
+				if (f == 0)
+				{
+					Make(capture, id, i);
+				}
+				else if (f == 45 && i == 5)
+				{
+					Write(capture, id).Pose.Position[1] = 5.0f;
+				}
+				else if (!UsePersist)
+				{
+					capture.Keep(id);
+				}
+			}
+
+			// A new section every 30 frames, kept from then on.
+			for (int k = 1; k <= f / 30; ++k)
+			{
+				const NodeId id = 200000 + k;
+
+				if (f == k * 30)
+				{
+					Make(capture, id, Count + k);
+				}
+				else if (!UsePersist)
+				{
+					capture.Keep(id);
+				}
+			}
+
+			for (NodeId m = 1; m <= 8; ++m)
+			{
+				NodeState& mover = capture.Node(m);
+				mover.Kind = capture.Name("mover");
+				mover.Pose.Position = { static_cast<float>(t * m), 1.0f, 0.0f };
+			}
+		}
+
+		// What frame f holds.
+		static std::map<NodeId, Vec3> Expected(std::uint32_t count, int f, double t)
+		{
+			std::map<NodeId, Vec3> nodes;
+
+			for (std::uint32_t i = 0; i < count; ++i)
+			{
+				if (!(f > 0 && i >= 1 && i <= static_cast<std::uint32_t>(f / 30)))
+				{
+					nodes[100000 + i] = { static_cast<float>(i % 200), i == 5 && f >= 45 ? 5.0f : 0.0f, static_cast<float>(i / 200) };
+				}
+			}
+
+			for (int k = 1; k <= f / 30; ++k)
+			{
+				const std::uint32_t i = count + k;
+				nodes[200000 + k] = { static_cast<float>(i % 200), 0.0f, static_cast<float>(i / 200) };
+			}
+
+			for (NodeId m = 1; m <= 8; ++m)
+			{
+				nodes[m] = { static_cast<float>(t * m), 1.0f, 0.0f };
+			}
+
+			return nodes;
+		}
+
+		std::uint32_t Count;
+		bool UsePersist;
+		int Frame = 0;
+
+	  private:
+		NodeState& Write(ReplayCapture& capture, NodeId id);
+
+		void Remove(ReplayCapture& capture, NodeId id);
+
+		void Make(ReplayCapture& capture, NodeId id, std::uint32_t i)
+		{
+			NodeState& node = Write(capture, id);
+			node.Kind = capture.Name("section");
+			node.Pose.Position = { static_cast<float>(i % 200), 0.0f, static_cast<float>(i / 200) };
+			node.Assets = { assets[std::min<std::size_t>(i / 1000, assets.size() - 1)] };
+		}
+
+		std::vector<AssetId> assets;
+	};
+
+	NodeState& StaticWorldSource::Write(ReplayCapture& capture, NodeId id)
+	{
+		return UsePersist ? capture.Persist(id) : capture.Node(id);
+	}
+
+	void StaticWorldSource::Remove(ReplayCapture& capture, NodeId id)
+	{
+		capture.Remove(id);
+	}
+
+	// Every frame of the file holds what the source made, and seeking lands on it.
+	void CheckStaticWorld(const std::filesystem::path& path, std::uint32_t count, int frames, double step)
+	{
+		ReplayReader reader;
+		SWIM_REQUIRE(reader.Open(path));
+		SWIM_REQUIRE(reader.GetFrameCount() == static_cast<std::size_t>(frames));
+		int keyframes = 0;
+		int mismatched = 0;
+		std::vector<NodeState> state;
+
+		for (int f = 0; f < frames; ++f)
+		{
+			keyframes += reader.IsKeyframe(f) ? 1 : 0;
+			SWIM_REQUIRE(reader.ReadState(f, state));
+			const auto expected = StaticWorldSource::Expected(count, f, f * step);
+			bool same = state.size() == expected.size();
+
+			for (std::size_t n = 0; same && n < state.size(); ++n)
+			{
+				const auto found = expected.find(state[n].Id);
+				same = found != expected.end() && state[n].Pose.Position == found->second && (n == 0 || state[n - 1].Id < state[n].Id);
+			}
+
+			mismatched += same ? 0 : 1;
+		}
+
+		SWIM_CHECK_EQUAL(mismatched, 0);
+		SWIM_CHECK(keyframes >= 3);
+
+		// Seeking back and forth across keyframes.
+		ReplayPlayer player;
+		SWIM_REQUIRE(player.Open(path));
+
+		for (const int f : { frames - 1, 3, 46, 44, 91, 0, 120, 61 })
+		{
+			if (f >= frames)
+			{
+				continue;
+			}
+
+			player.Seek(f * step);
+			const auto expected = StaticWorldSource::Expected(count, f, f * step);
+			SWIM_CHECK_EQUAL(player.GetView().Nodes.size(), expected.size());
+
+			for (const NodeId id : { NodeId{ 100005 }, NodeId{ 100001 }, NodeId{ 200001 }, NodeId{ 3 } })
+			{
+				const NodeState* node = player.FindNode(id);
+				const auto want = expected.find(id);
+				SWIM_CHECK((node != nullptr) == (want != expected.end()));
+
+				if (node && want != expected.end())
+				{
+					SWIM_CHECK(node->Pose.Position == want->second);
+				}
+			}
+		}
+	}
+} // namespace
+
+SWIM_TEST("Replay.Recording", "ManyStaticNodesAndAFewMovingOnesPlayBackIdentically")
+{
+	constexpr std::uint32_t Count = 2000;
+	constexpr int Frames = 150;
+	constexpr double Step = 1.0 / 60.0;
+	ReplayRecorderDesc desc;
+	desc.KeyframeInterval = 0.5;
+
+	for (const bool persist : { false, true })
+	{
+		// Written to a file.
+		TempFile file(persist ? "swim-replay-static-persist.swrp" : "swim-replay-static.swrp");
+		{
+			ReplayRecorder recorder;
+			StaticWorldSource source(Count, persist);
+			SWIM_REQUIRE(recorder.Start(file.Path, desc));
+			recorder.AddSource(source);
+
+			for (int f = 0; f < Frames; ++f)
+			{
+				recorder.Capture(f * Step);
+			}
+
+			SWIM_REQUIRE(recorder.Stop());
+		}
+
+		CheckStaticWorld(file.Path, Count, Frames, Step);
+
+		// Rolling, saved as a clip.
+		TempFile clip(persist ? "swim-replay-static-persist-clip.swrp" : "swim-replay-static-clip.swrp");
+		{
+			ReplayRecorder recorder;
+			StaticWorldSource source(Count, persist);
+			SWIM_REQUIRE(recorder.StartRolling(60.0, desc));
+			recorder.AddSource(source);
+
+			for (int f = 0; f < Frames; ++f)
+			{
+				recorder.Capture(f * Step);
+			}
+
+			SWIM_REQUIRE(recorder.SaveRolling(clip.Path).get().Ok);
+		}
+
+		CheckStaticWorld(clip.Path, Count, Frames, Step);
+	}
+}
+
+SWIM_TEST("Replay.Recording", "KeepingFortyThousandStaticNodesCostsLittlePerFrame")
+{
+	constexpr std::uint32_t Count = 43000;
+	using Clock = std::chrono::steady_clock;
+
+	for (const bool persist : { false, true })
+	{
+		ReplayRecorder recorder;
+		StaticWorldSource source(Count, persist);
+		SWIM_REQUIRE(recorder.StartRolling(60.0));
+		recorder.AddSource(source);
+		recorder.Capture(0.0); // Makes them all (a keyframe).
+		double total = 0.0;
+		double worst = 0.0;
+		constexpr int Frames = 30;
+
+		for (int f = 1; f <= Frames; ++f)
+		{
+			const auto start = Clock::now();
+			recorder.Capture(f / 60.0); // No keyframe within the first 2 s.
+			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+			total += ms;
+			worst = std::max(worst, ms);
+		}
+
+		const auto start = Clock::now();
+		recorder.Capture(2.5); // A keyframe: every node written.
+		const double keyframeMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+		std::printf("[recorder] %u static nodes (%s): %.3f ms a frame (worst %.3f), keyframe %.2f ms\n", Count, persist ? "persist" : "keep",
+			total / Frames, worst, keyframeMs);
+		SWIM_CHECK(recorder.GetStats().Nodes > Count);
+
+		if (persist)
+		{
+			SWIM_CHECK(total / Frames < 2.0); // Loose: the point is that unchanged persistent nodes cost nothing.
+		}
+	}
 }
 
 SWIM_TEST("Replay.Recording", "KeyframesDeltasAndAssetsRoundTrip")

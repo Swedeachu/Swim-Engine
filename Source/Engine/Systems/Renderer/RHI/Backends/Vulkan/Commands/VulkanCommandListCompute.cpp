@@ -37,6 +37,7 @@ namespace Swim::RhiVulkan
 
 	void VulkanCommandList::BindComputePipeline(Rhi::ComputePipeline& pipeline)
 	{
+		NoteBoundStages(Rhi::ShaderStageMask::Compute);
 		RequireRecording(true);
 		RequireComputeQueue();
 		auto& native = RequireResource<VulkanComputePipeline>(pipeline, GetState());

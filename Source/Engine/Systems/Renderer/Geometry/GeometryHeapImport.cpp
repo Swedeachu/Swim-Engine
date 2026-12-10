@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/Geometry/GeometryHeap.h"
+#include "Engine/Systems/Renderer/GpuScene/GpuRecordUpload.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderCommandContext.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 
@@ -141,11 +142,14 @@ namespace Swim::Render
 				// Unused page bytes are never read, so every page (new ones too) is
 				// imported as initialized in its resting state; buffers have no layout.
 				resources.Pages[p] = graph.ImportBuffer(*pages[p].Buffer, GetRestingState(pages[p].Stream));
+				graph.ImportWrittenByGraphsOnly(resources.Pages[p]); // Uploads and deform passes, all in graphs.
 			}
 		}
 
 		resources.Metadata = graph.ImportBuffer(*metadataBuffer, S::ShaderRead);
 		resources.Submeshes = graph.ImportBuffer(*submeshBuffer, S::ShaderRead);
+		graph.ImportWrittenByGraphsOnly(resources.Metadata);
+		graph.ImportWrittenByGraphsOnly(resources.Submeshes);
 
 		std::map<std::uint32_t, PageUpload> uploads;
 		const auto stage = [&](const Internal::GeometryAllocation& allocation, const Internal::GeometryPayload& bytes)
@@ -187,16 +191,25 @@ namespace Swim::Render
 
 		try
 		{
+			// Idle tables still declare their upload: the graph keeps one shape with or without edits.
 			if (!rows.empty())
 			{
 				resources.UploadPasses.push_back(
 					RecordRowUpload(graph, name + " upload metadata", resources.Metadata, metadata, rows, resources.RecordedBytes));
+			}
+			else
+			{
+				DeclareIdleRowUpload(graph, name + " upload metadata", resources.Metadata);
 			}
 
 			if (!submeshRowIds.empty())
 			{
 				resources.UploadPasses.push_back(RecordRowUpload(
 					graph, name + " upload submeshes", resources.Submeshes, submeshRows, submeshRowIds, resources.RecordedBytes));
+			}
+			else
+			{
+				DeclareIdleRowUpload(graph, name + " upload submeshes", resources.Submeshes);
 			}
 		}
 		catch (...)

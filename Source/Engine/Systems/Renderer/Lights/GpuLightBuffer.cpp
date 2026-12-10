@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/Lights/LightMath.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphTransfers.h"
 
+#include <mutex>
 #include <cstring>
 #include <stdexcept>
 
@@ -102,6 +103,7 @@ namespace Swim::Render
 
 	std::optional<GpuLightHandle> GpuLightBuffer::TryCreate(const LightDesc& desc)
 	{
+		std::lock_guard lock(mutex);
 		const auto record = Lights::EncodeLight(desc);
 		const bool directional = desc.Type == LightType::Directional;
 
@@ -133,6 +135,7 @@ namespace Swim::Render
 
 	GpuLightHandle GpuLightBuffer::Create(const LightDesc& desc)
 	{
+		std::lock_guard lock(mutex);
 		if (auto handle = TryCreate(desc))
 		{
 			return *handle;
@@ -143,6 +146,7 @@ namespace Swim::Render
 
 	bool GpuLightBuffer::Update(GpuLightHandle light, const LightDesc& desc)
 	{
+		std::lock_guard lock(mutex);
 		auto* slot = Resolve(light);
 
 		if (!slot)
@@ -175,6 +179,7 @@ namespace Swim::Render
 
 	bool GpuLightBuffer::Release(GpuLightHandle light)
 	{
+		std::lock_guard lock(mutex);
 		auto* slot = Resolve(light);
 
 		if (!slot)
@@ -191,23 +196,27 @@ namespace Swim::Render
 
 	bool GpuLightBuffer::IsValid(GpuLightHandle light) const
 	{
+		std::lock_guard lock(mutex);
 		return Resolve(light) != nullptr;
 	}
 
 	const LightDesc* GpuLightBuffer::Find(GpuLightHandle light) const
 	{
+		std::lock_guard lock(mutex);
 		const auto* slot = Resolve(light);
 		return slot ? &slot->Desc : nullptr;
 	}
 
 	std::optional<std::uint32_t> GpuLightBuffer::GetRow(GpuLightHandle light) const
 	{
+		std::lock_guard lock(mutex);
 		const auto* slot = Resolve(light);
 		return slot ? std::optional(slot->Row) : std::nullopt;
 	}
 
 	GpuLightGraphResources GpuLightBuffer::Import(RenderGraph& graph)
 	{
+		std::lock_guard lock(mutex);
 		if (pending)
 		{
 			throw std::logic_error(name + " has an import awaiting CommitUploads/AbortUploads");
@@ -216,6 +225,9 @@ namespace Swim::Render
 		GpuLightGraphResources resources;
 		resources.Lights = graph.ImportBuffer(*buffer, Rhi::ResourceState::ShaderRead);
 		resources.Header = graph.ImportBuffer(*headerBuffer, Rhi::ResourceState::ShaderRead);
+		// Only their upload passes write them.
+		graph.ImportWrittenByGraphsOnly(resources.Lights);
+		graph.ImportWrittenByGraphsOnly(resources.Header);
 		resources.DirectionalCount = header.DirectionalCount;
 		resources.LocalCount = header.LocalCount;
 		resources.FirstLocalRow = header.FirstLocalRow;
@@ -243,6 +255,10 @@ namespace Swim::Render
 				lastBytes = snapshot->size();
 				resources.UploadPass = RecordRowRunsUpload(
 					graph, name + " upload", resources.Lights, sizeof(GpuLightRecord), std::move(runs), std::move(snapshot));
+			}
+			else
+			{
+				DeclareIdleRowUpload(graph, name + " upload", resources.Lights); // Same graph shape as an upload frame.
 			}
 
 			if (uploadHeader)
@@ -275,6 +291,7 @@ namespace Swim::Render
 
 	void GpuLightBuffer::CommitUploads()
 	{
+		std::lock_guard lock(mutex);
 		recorded.clear();
 		recordedHeader = false;
 		pending = false;
@@ -282,6 +299,7 @@ namespace Swim::Render
 
 	void GpuLightBuffer::AbortUploads()
 	{
+		std::lock_guard lock(mutex);
 		for (auto row : recorded)
 		{
 			dirty.Mark(row);
@@ -293,6 +311,7 @@ namespace Swim::Render
 
 	GpuLightBufferStats GpuLightBuffer::GetStats() const
 	{
+		std::lock_guard lock(mutex);
 		GpuLightBufferStats stats;
 		stats.DirectionalCapacity = directionalCapacity;
 		stats.LocalCapacity = localCapacity;

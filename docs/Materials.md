@@ -59,6 +59,12 @@ Texture and sampler parameters hold `BindlessResourceTable` indices. They start 
 
 `StandardMaterialProbe.slang` exists only so the tests can reflect it.
 
+## Pixel-art sampling (opt-in)
+
+`MaterialDesc::PointSampled` keeps nearest texel filtering at every distance (mips still blend). `MaterialDesc::PixelArt` samples nearest texels at every distance and blends only between mips, with explicit gradients (`PixelArtSample` in Materials/PixelArtSampling.slang). `MaterialDesc::PixelArtSmooth` (with PixelArt) opts into the softer variant, `PixelArtSampleSmooth`: nearest texels when magnified and trilinear 16x anisotropic filtering when minified, chosen per pixel from the uv derivatives so Vulkan and D3D12 look the same (D3D12 has no anisotropic filter that keeps nearest magnification). It sets `StandardMaterialFlagPixelArtSmooth` as well. Such a material sets `StandardMaterialFlagPixelArt`, and its `MaterialSampler` packs the point sampler index (low 16 bits) with the minification sampler index (high 16 bits). Read sampler indices with `StandardMaterialSamplerIndex` / `StandardMaterialMinifiedSamplerIndex`. Feature programs that include ForwardFrame.slang sample their own textures with `PixelArtSample(texture, ForwardPixelArtPoint(packed), ForwardPixelArtMinified(packed), uv, ddx(uv), ddy(uv))`, where `packed` comes from `MaterialLibrary::GetPixelArtSamplers()`. Existing materials are unchanged.
+
+Merged quads (one face covering several repeats of a tile, as greedy meshing makes) must take their gradients from the unwrapped coordinate. The wrapped one jumps at every wrap, and the hardware then picks the smallest mip along each cell border, which shows as thin seams. `PixelArtSampleTiled` (an array layer or texture per tile, with Repeat samplers) and `PixelArtSampleAtlasTile` (a rectangle in an atlas: frac inside the tile, gradients scaled to the tile) do this. Atlas tiles still need padding, or a mip count no higher than log2 of the tile size, so that coarse mips don't mix neighbouring tiles. Arrays avoid the problem. For cut-outs, `TextureArrayDesc::AlphaCoverageCutoff` (or `LayerData::AlphaMips`) generates gamma-correct, per-layer mips that keep mip 0's alpha-test coverage, so glass and leaves don't thin out with distance.
+
 ## GPU material table (item 59)
 
 `GpuMaterialTable(device, { Template, Capacity, DebugName })` owns one device-local buffer of `Capacity` records in the template's layout.

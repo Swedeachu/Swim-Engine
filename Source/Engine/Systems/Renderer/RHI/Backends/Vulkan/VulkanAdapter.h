@@ -4,6 +4,7 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanAdapterInfo.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanFormatUtils.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanNativeHandle.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanQueuePriority.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanDevice.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanQueue.h"
 #include "Engine/Systems/Renderer/RHI/RhiContracts.h"
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -39,6 +41,12 @@ namespace Swim::RhiVulkan
 			VkPhysicalDeviceFeatures blockCompression{};
 			blockCompression.textureCompressionBC = VK_TRUE;
 			info.Capabilities.BcTextureCompression = this->physicalDevice.enable_features_if_present(blockCompression);
+			// Anisotropic filtering: enabled when present (samplers fall back to plain filtering).
+			VkPhysicalDeviceFeatures anisotropy{};
+			anisotropy.samplerAnisotropy = VK_TRUE;
+			info.Capabilities.SamplerAnisotropy = this->physicalDevice.enable_features_if_present(anisotropy);
+			info.Capabilities.MaxSamplerAnisotropy =
+				info.Capabilities.SamplerAnisotropy ? std::max(this->physicalDevice.properties.limits.maxSamplerAnisotropy, 1.0f) : 1.0f;
 			VkPhysicalDeviceFeatures extendedStorage{};
 			extendedStorage.shaderStorageImageExtendedFormats = VK_TRUE;
 			info.Capabilities.StorageImageExtendedFormats = this->physicalDevice.enable_features_if_present(extendedStorage);
@@ -122,7 +130,12 @@ namespace Swim::RhiVulkan
 				builder.add_pNext(&statisticsFeatures);
 			}
 
-			auto deviceResult = builder.build();
+			std::optional<vkb::Result<vkb::Device>> built;
+			{
+				const QueuePriorityRequest priority(instance->HighPriorityGraphicsQueue);
+				built.emplace(builder.build());
+			}
+			auto deviceResult = std::move(*built);
 
 			if (!deviceResult)
 			{
@@ -157,6 +170,7 @@ namespace Swim::RhiVulkan
 			allocatorInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 			deviceState->MemoryBudgetEnabled = info.Capabilities.MemoryBudget;
 			deviceState->BindlessDescriptorsEnabled = info.Capabilities.BindlessDescriptors;
+			deviceState->SamplerAnisotropyEnabled = info.Capabilities.SamplerAnisotropy;
 			deviceState->DescriptorIndexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
 			VkPhysicalDeviceProperties2 indexingProperties{};
 			indexingProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;

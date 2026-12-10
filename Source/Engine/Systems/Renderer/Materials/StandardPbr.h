@@ -70,6 +70,13 @@ namespace Swim::Render::StandardPbr
 
 	inline constexpr std::uint32_t FlagAlphaMask = 1u << 0;
 	inline constexpr std::uint32_t FlagDoubleSided = 1u << 1;
+	// MaterialSampler holds two bindless sampler indices: the point one (low 16 bits) and the
+	// minification one (high 16 bits). Pixel art samples nearest texels at every distance and
+	// blends only between mips (PixelArtSample)...
+	inline constexpr std::uint32_t FlagPixelArt = 1u << 3;
+	// ...unless this is also set: then minified texels use the trilinear anisotropic sampler,
+	// chosen by the uv derivatives (PixelArtSampleSmooth).
+	inline constexpr std::uint32_t FlagPixelArtSmooth = 1u << 4;
 	// glTF alphaMode BLEND: the pixel is blended over what is behind it with its
 	// alpha (Clustered Forward+ draws these in the sorted transparent pass, item 67).
 	inline constexpr std::uint32_t FlagAlphaBlend = 1u << 2;

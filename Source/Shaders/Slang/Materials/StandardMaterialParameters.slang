@@ -8,6 +8,11 @@
 static const uint StandardMaterialFlagAlphaMask = 1u << 0;
 static const uint StandardMaterialFlagDoubleSided = 1u << 1;
 static const uint StandardMaterialFlagAlphaBlend = 1u << 2; // Drawn by the sorted transparent Forward+ pass.
+// Pixel art (PixelArtSampling.slang): MaterialSampler packs the point sampler (low 16 bits) and
+// the minification sampler (high 16 bits). Read sampler indices through the helpers below.
+static const uint StandardMaterialFlagPixelArt = 1u << 3;
+// With StandardMaterialFlagPixelArt: smooth minification (PixelArtSampleSmooth) instead of nearest texels.
+static const uint StandardMaterialFlagPixelArtSmooth = 1u << 4;
 
 struct StandardMaterialParameters
 {
@@ -55,6 +60,18 @@ StandardMaterialParameters StandardMaterialFromRows(float4 rows[5])
 	material.Flags = asuint(rows[4].z);
 	material.GlintIntensity = rows[4].w;
 	return material;
+}
+
+// The sampler for ordinary (implicit-derivative) sampling: the point one of a pixel-art pair.
+uint StandardMaterialSamplerIndex(StandardMaterialParameters material)
+{
+	return (material.Flags & StandardMaterialFlagPixelArt) != 0 ? (material.MaterialSampler & 0xFFFFu) : material.MaterialSampler;
+}
+
+// The minification sampler of a pixel-art pair, otherwise the material sampler.
+uint StandardMaterialMinifiedSamplerIndex(StandardMaterialParameters material)
+{
+	return (material.Flags & StandardMaterialFlagPixelArt) != 0 ? (material.MaterialSampler >> 16) : material.MaterialSampler;
 }
 
 #endif

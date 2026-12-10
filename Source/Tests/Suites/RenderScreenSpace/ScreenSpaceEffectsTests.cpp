@@ -71,7 +71,8 @@ namespace
 					{ ScreenSpaceCompositeBindings::ObjectId, T::SampledTexture },
 					{ ScreenSpaceCompositeBindings::ReflectionTermOut, T::StorageTexture },
 					{ ScreenSpaceCompositeBindings::PlanarAtlas, T::SampledTexture },
-					{ ScreenSpaceCompositeBindings::PlanarRecords, T::ReadOnlyStorageBuffer } });
+					{ ScreenSpaceCompositeBindings::PlanarRecords, T::ReadOnlyStorageBuffer },
+					{ ScreenSpaceCompositeBindings::ProbeFaces, T::SampledTexture } });
 			using R = ScreenSpaceReflectionBindings;
 			schema(reflectionLayout,
 				{ { R::Depth, T::SampledTexture }, { R::Normal, T::SampledTexture }, { R::Color, T::SampledTexture },

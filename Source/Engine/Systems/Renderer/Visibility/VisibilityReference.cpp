@@ -91,7 +91,7 @@ namespace Swim::Render
 
 			const auto sphere = VisibilityMath::WorldSphere(instance, inputs.Transforms[instance.TransformIndex]);
 
-			if (!overlay && !VisibilityMath::InsideFrustum(inputs.View, sphere))
+			if (!overlay && (!VisibilityMath::InsideFrustum(inputs.View, sphere) || VisibilityMath::TooSmall(inputs.View, sphere)))
 			{
 				++stats.FrustumCulled;
 

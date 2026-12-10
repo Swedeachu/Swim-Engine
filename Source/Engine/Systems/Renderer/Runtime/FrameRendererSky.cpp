@@ -25,6 +25,32 @@ namespace Engine
 		}
 
 		auto& I = *impl;
+
+		if (renderInFlight)
+		{
+			// The frame in flight may be uploading the faces: the latest set is applied after it.
+			auto staged = std::make_shared<std::vector<std::byte>>(faceBytes * 6);
+
+			for (std::size_t i = 0; i < faces.size(); ++i)
+			{
+				std::memcpy(staged->data() + i * faceBytes, faces[i].data(), faceBytes);
+			}
+
+			I.stagedSky = [this, size, faceBytes, staged]
+			{
+				std::array<std::span<const std::byte>, 6> spans;
+
+				for (std::size_t i = 0; i < spans.size(); ++i)
+				{
+					spans[i] = std::span<const std::byte>(staged->data() + i * faceBytes, faceBytes);
+				}
+
+				SetSkyCubemap(size, spans);
+			};
+			I.stagedSkyOn = true;
+			return;
+		}
+
 		I.skyCubeFaces.resize(faceBytes * 6);
 
 		for (std::size_t i = 0; i < faces.size(); ++i)
@@ -44,6 +70,14 @@ namespace Engine
 	void FrameRenderer::ClearSkyCubemap()
 	{
 		auto& I = *impl;
+
+		if (renderInFlight)
+		{
+			I.stagedSky = [this] { ClearSkyCubemap(); };
+			I.stagedSkyOn = false;
+			return;
+		}
+
 		I.skyCubeFaces.clear();
 		I.skyCubeFaces.shrink_to_fit();
 		I.skyCube.reset();
@@ -53,7 +87,7 @@ namespace Engine
 
 	bool FrameRenderer::HasSkyCubemap() const
 	{
-		return !impl->skyCubeFaces.empty();
+		return impl->stagedSkyOn.value_or(!impl->skyCubeFaces.empty());
 	}
 
 	R::GraphTexture FrameRenderer::Impl::ImportSkyCube(R::RenderGraph& graph)
@@ -168,7 +202,10 @@ namespace Engine
 			skyDesc.Layout = skyCubeProgram.Layout.get();
 			skyDesc.ColorFormats = formats;
 			skyDesc.DepthStencilFormat = R::CanonicalDepthFormat;
-			skyDesc.DepthStencil.DepthTest = false;
+			// At the far plane (reverse-Z 0), tested against the depth without writing it: over a
+			// freshly cleared depth it covers everything, after the opaque pass only the background.
+			skyDesc.DepthStencil.DepthTest = true;
+			skyDesc.DepthStencil.DepthCompare = S::CompareOp::GreaterEqual;
 			skyDesc.DepthStencil.DepthWrite = false;
 			skyDesc.Raster.Cull = S::CullMode::None;
 			skyDesc.Samples = samples;

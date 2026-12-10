@@ -12,6 +12,7 @@
 #include "Engine/Systems/Renderer/RHI/RhiVertexInput.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -136,6 +137,8 @@ namespace Swim::Rhi
 		float MinLod = 0.0f;
 		float MaxLod = 1000.0f;
 		float MaxAnisotropy = 1.0f;
+		// Vulkan keeps MagFilter with anisotropy; D3D12 has no anisotropic filter with nearest
+		// magnification, so there a Nearest MagFilter keeps the plain filters and drops anisotropy.
 		bool EnableAnisotropy = false;
 		bool EnableComparison = false;
 		CompareOp Comparison = CompareOp::Always;
@@ -445,7 +448,7 @@ namespace Swim::Rhi
 
 	  public:
 
-		RhiObject() = default;
+		RhiObject() : creationId(NextCreationId()) {}
 
 		virtual ~RhiObject() = default;
 
@@ -454,6 +457,20 @@ namespace Swim::Rhi
 		RhiObject& operator=(const RhiObject&) = delete;
 
 		virtual std::uintptr_t GetNativeHandle() const = 0;
+
+		// Unique per object for the process's lifetime (1, 2, ... in creation order, never
+		// reused): unlike an address, it tells a new object from a destroyed one it replaced.
+		std::uint64_t GetCreationId() const { return creationId; }
+
+	  private:
+
+		static std::uint64_t NextCreationId()
+		{
+			static std::atomic<std::uint64_t> next{ 1 };
+			return next.fetch_add(1, std::memory_order_relaxed);
+		}
+
+		const std::uint64_t creationId;
 
 	};
 
@@ -580,14 +597,94 @@ namespace Swim::Rhi
 		// single-sampled 2D view of one mip/layer. Images must be in the storage state
 		// (ShaderRead | ShaderWrite) at dispatch; writing a descriptor does not transition or
 		// initialize its image.
-		virtual void Write(std::span<const DescriptorWrite> writes) = 0;
+		void Write(std::span<const DescriptorWrite> writes);
+
+		// Write, unless it repeats this table's previous write exactly (the same bindings,
+		// elements, offsets, ranges and resources by creation ID): writing it again would
+		// change nothing, so a reused table that still holds those descriptors costs no update.
+		// Skipped writes are not validated again. True when it wrote.
+		bool WriteIfChanged(std::span<const DescriptorWrite> writes);
+
+		// Writes that updated descriptors, and WriteIfChanged calls skipped as repeats.
+		std::uint64_t GetWriteCount() const { return writeCount; }
+
+		std::uint64_t GetSkippedWriteCount() const { return skippedWrites; }
 
 		// Once the GPU has finished every use of this table: makes all its bindings writable
 		// again, so it can be rewritten and bound anew instead of replaced. False when the
 		// backend cannot (use a new table).
 		virtual bool ReopenForWrites() { return false; }
 
+	  protected:
+
+		// The backend's descriptor update (see Write).
+		virtual void WriteDescriptors(std::span<const DescriptorWrite> writes) = 0;
+
+	  private:
+
+		struct WriteKey
+		{
+			std::uint32_t Binding = 0;
+			std::uint32_t ArrayIndex = 0;
+			std::uint64_t BufferId = 0;
+			std::uint64_t TextureId = 0;
+			std::uint64_t SamplerId = 0;
+			std::uint64_t BufferOffset = 0;
+			std::uint64_t BufferRange = 0;
+
+			bool operator==(const WriteKey&) const = default;
+		};
+
+		static WriteKey Key(const DescriptorWrite& write)
+		{
+			return { write.Binding, write.ArrayIndex, write.BufferResource ? write.BufferResource->GetCreationId() : 0,
+				write.TextureResource ? write.TextureResource->GetCreationId() : 0, write.SamplerResource ? write.SamplerResource->GetCreationId() : 0,
+				write.BufferOffset, write.BufferRange };
+		}
+
+		std::vector<WriteKey> lastWrites; // The previous Write, valid when lastValid.
+		bool lastValid = false;
+		std::uint64_t writeCount = 0;
+		std::uint64_t skippedWrites = 0;
+
 	};
+
+	inline bool DescriptorTable::WriteIfChanged(std::span<const DescriptorWrite> writes)
+	{
+		if (lastValid && lastWrites.size() == writes.size() && !writes.empty())
+		{
+			bool same = true;
+
+			for (std::size_t i = 0; i < writes.size() && same; ++i)
+			{
+				same = lastWrites[i] == Key(writes[i]);
+			}
+
+			if (same)
+			{
+				++skippedWrites;
+				return false;
+			}
+		}
+
+		Write(writes);
+		return true;
+	}
+
+	inline void DescriptorTable::Write(std::span<const DescriptorWrite> writes)
+	{
+		lastValid = false;
+		WriteDescriptors(writes); // May throw: the table then holds no known write.
+		lastWrites.resize(writes.size());
+
+		for (std::size_t i = 0; i < writes.size(); ++i)
+		{
+			lastWrites[i] = Key(writes[i]);
+		}
+
+		lastValid = true;
+		++writeCount;
+	}
 
 	class Semaphore : public RhiObject
 	{
@@ -659,11 +756,16 @@ namespace Swim::Rhi
 		// Dependent storage passes require an explicit barrier even without a state change.
 		virtual void Transition(Texture& texture, ResourceState before, ResourceState after, const TextureSubresourceRange& range = {}) = 0;
 
+		// BeforeStages and AfterStages narrow the shader states (ShaderRead, ShaderWrite,
+		// UniformBuffer) to the shaders that used them before and will use them after:
+		// AllGraphics for draws, Compute for dispatches. All (the default) keeps every stage.
 		struct BufferBarrier
 		{
 			Buffer* Resource = nullptr;
 			ResourceState Before = ResourceState::Undefined;
 			ResourceState After = ResourceState::Undefined;
+			ShaderStageMask BeforeStages = ShaderStageMask::All;
+			ShaderStageMask AfterStages = ShaderStageMask::All;
 		};
 
 		struct TextureBarrier
@@ -672,10 +774,13 @@ namespace Swim::Rhi
 			ResourceState Before = ResourceState::Undefined;
 			ResourceState After = ResourceState::Undefined;
 			TextureSubresourceRange Range{};
+			ShaderStageMask BeforeStages = ShaderStageMask::All;
+			ShaderStageMask AfterStages = ShaderStageMask::All;
 		};
 
 		// Several transitions as one dependency (backends may record them as a single barrier
-		// command). Same rules as Transition for each.
+		// command). Same rules as Transition for each; backends that ignore the stage masks
+		// keep every stage.
 		virtual void Transitions(std::span<const BufferBarrier> buffers, std::span<const TextureBarrier> textures)
 		{
 			for (const auto& barrier : buffers)
@@ -711,6 +816,15 @@ namespace Swim::Rhi
 		virtual void BindGraphicsPipeline(GraphicsPipeline& pipeline) = 0;
 
 		virtual void BindComputePipeline(ComputePipeline& pipeline) = 0;
+
+		// The kinds of pipeline bound since the last call (AllGraphics, Compute or both),
+		// then none. The render graph checks each pass against the stages its barriers name.
+		ShaderStageMask TakeBoundStages()
+		{
+			const auto stages = boundStages;
+			boundStages = ShaderStageMask::None;
+			return stages;
+		}
 
 		virtual void BindDescriptorTable(std::uint32_t space, DescriptorTable& table) = 0;
 
@@ -790,6 +904,15 @@ namespace Swim::Rhi
 		virtual void ResetQueries(QueryPool& pool, std::uint32_t first, std::uint32_t count) = 0;
 
 		virtual void WriteTimestamp(QueryPool& pool, std::uint32_t index, TimestampStage stage = TimestampStage::End) = 0;
+
+	  protected:
+
+		// Backends call this from BindGraphicsPipeline (AllGraphics) and BindComputePipeline (Compute).
+		void NoteBoundStages(ShaderStageMask stages) { boundStages = boundStages | stages; }
+
+	  private:
+
+		ShaderStageMask boundStages = ShaderStageMask::None;
 
 	};
 

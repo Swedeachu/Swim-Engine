@@ -33,6 +33,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		std::string_view GetName() const override { return "Lens flare"; }
 
 		bool IsCinematic() const override { return true; }
@@ -42,6 +46,10 @@ namespace Engine
 		int GetOrder() const override { return 20; }
 
 		void Record(RenderFeatureContext& context) override;
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 

@@ -1,10 +1,13 @@
 #pragma once
+
 #include "Engine/Systems/Renderer/PostProcess/PostProcessBindings.h"
 #include "Engine/Systems/Renderer/PostProcess/PostProcessGraphResources.h"
 #include "Engine/Systems/Renderer/PostProcess/PostProcessSettings.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 
+#include <array>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Swim::Render
@@ -63,7 +66,11 @@ namespace Swim::Render
 		PostProcessGraphResources Record(RenderGraph& graph, const PostProcessFrame& frame);
 
 		// The next frame snaps the exposure instead of adapting (camera cuts, level loads).
-		void ResetExposureHistory() { historyValid = false; }
+		void ResetExposureHistory()
+		{
+			historyValid = false;
+			manualWritten.reset();
+		}
 
 		Rhi::Buffer& GetExposureStateBuffer() const { return *exposureState; }
 
@@ -74,6 +81,12 @@ namespace Swim::Render
 		PostProcessorDesc desc;
 		std::unique_ptr<Rhi::Buffer> exposureState;
 		bool historyValid = false;
+		// Manual exposure is a pure function of these settings: while they stay the same the
+		// persistent state already holds the result, and the exposure pass is skipped.
+		std::optional<std::array<float, 4>> manualWritten;
+		// The 1x1 black bloom stand-in for frames without bloom: uploaded once, then imported.
+		std::unique_ptr<Rhi::Texture> bloomStandIn;
+		bool bloomStandInReady = false;
 
 	};
 

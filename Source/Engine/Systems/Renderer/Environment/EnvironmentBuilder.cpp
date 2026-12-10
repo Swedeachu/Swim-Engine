@@ -42,8 +42,19 @@ namespace Swim::Render
 				throw std::runtime_error(label + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			return static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
+		}
+
+		// The six faces of one mip as a 2D array (EnvironmentDownsample / EnvironmentPrefilter).
+		Rhi::TextureViewDesc FacesView(std::uint32_t mip)
+		{
+			Rhi::TextureViewDesc view;
+			view.Dimension = Rhi::TextureViewDimension::Texture2DArray;
+			view.PixelFormat = EnvironmentFormat;
+			view.BaseMipLevel = mip;
+			view.ArrayLayerCount = Environment::CubeFaceCount;
+			return view;
 		}
 
 		Rhi::TextureViewDesc FaceView(std::uint32_t mip, std::uint32_t face)
@@ -288,18 +299,15 @@ namespace Swim::Render
 					auto& list = c.Commands();
 					list.BindComputePipeline(*program.Pipeline);
 
-					for (std::uint32_t face = 0; face < Environment::CubeFaceCount; ++face)
-					{
-						std::array<Rhi::DescriptorWrite, 2> writes{};
-						writes[0].Binding = EnvironmentDownsampleBindings::Source;
-						writes[0].TextureResource = &c.CreateView(cube, FaceView(mip - 1, face));
-						writes[1].Binding = EnvironmentDownsampleBindings::Destination;
-						writes[1].TextureResource = &c.CreateView(cube, FaceView(mip, face));
-						list.BindDescriptorTable(program.Space, CreateTable(c, program, label, writes));
-						Push(list, constants);
-						constexpr auto group = EnvironmentDownsampleBindings::ThreadGroupSize;
-						list.Dispatch(Groups(size, group), Groups(size, group), 1);
-					}
+					std::array<Rhi::DescriptorWrite, 2> writes{};
+					writes[0].Binding = EnvironmentDownsampleBindings::Source;
+					writes[0].TextureResource = &c.CreateView(cube, FacesView(mip - 1));
+					writes[1].Binding = EnvironmentDownsampleBindings::Destination;
+					writes[1].TextureResource = &c.CreateView(cube, FacesView(mip));
+					list.BindDescriptorTable(program.Space, CreateTable(c, program, label, writes));
+					Push(list, constants);
+					constexpr auto group = EnvironmentDownsampleBindings::ThreadGroupSize;
+					list.Dispatch(Groups(size, group), Groups(size, group), Environment::CubeFaceCount);
 
 				}));
 		}
@@ -374,7 +382,7 @@ namespace Swim::Render
 			resources.Irradiance = graph.CreateBuffer(bufferDesc);
 		}
 
-		// Prefilter: one pass per destination mip, one dispatch per face.
+		// Prefilter: one pass and one dispatch per destination mip (z = face).
 		Rhi::TextureViewDesc cubeView;
 		cubeView.Dimension = Rhi::TextureViewDimension::TextureCube;
 		cubeView.PixelFormat = EnvironmentFormat;
@@ -384,13 +392,8 @@ namespace Swim::Render
 		for (std::uint32_t mip = 0; mip < map.PrefilteredMipCount; ++mip)
 		{
 			const std::uint32_t size = std::max(map.PrefilteredSize >> mip, 1u);
-			std::array<EnvironmentPrefilterConstants, Environment::CubeFaceCount> constants{};
-
-			for (std::uint32_t face = 0; face < Environment::CubeFaceCount; ++face)
-			{
-				constants[face] = { face, size, Environment::PrefilterMipRoughness(mip, map.PrefilteredMipCount), map.PrefilterSampleCount,
-					map.SourceSize, sourceDesc.MipLevels, {} };
-			}
+			const EnvironmentPrefilterConstants constants{ 0, size, Environment::PrefilterMipRoughness(mip, map.PrefilteredMipCount),
+				map.PrefilterSampleCount, map.SourceSize, sourceDesc.MipLevels, {} };
 
 			const std::string label = desc.DebugName + " prefilter mip " + std::to_string(mip);
 			resources.Passes.push_back(graph.AddPass(
@@ -407,20 +410,17 @@ namespace Swim::Render
 					list.BindComputePipeline(*program.Pipeline);
 					auto& sourceView = c.CreateView(source, cubeView);
 
-					for (std::uint32_t face = 0; face < Environment::CubeFaceCount; ++face)
-					{
-						std::array<Rhi::DescriptorWrite, 3> writes{};
-						writes[0].Binding = EnvironmentPrefilterBindings::Source;
-						writes[0].TextureResource = &sourceView;
-						writes[1].Binding = EnvironmentPrefilterBindings::Sampler;
-						writes[1].SamplerResource = sampler;
-						writes[2].Binding = EnvironmentPrefilterBindings::Destination;
-						writes[2].TextureResource = &c.CreateView(destination, FaceView(mip, face));
-						list.BindDescriptorTable(program.Space, CreateTable(c, program, label, writes));
-						Push(list, constants[face]);
-						constexpr auto group = EnvironmentPrefilterBindings::ThreadGroupSize;
-						list.Dispatch(Groups(size, group), Groups(size, group), 1);
-					}
+					std::array<Rhi::DescriptorWrite, 3> writes{};
+					writes[0].Binding = EnvironmentPrefilterBindings::Source;
+					writes[0].TextureResource = &sourceView;
+					writes[1].Binding = EnvironmentPrefilterBindings::Sampler;
+					writes[1].SamplerResource = sampler;
+					writes[2].Binding = EnvironmentPrefilterBindings::Destination;
+					writes[2].TextureResource = &c.CreateView(destination, FacesView(mip));
+					list.BindDescriptorTable(program.Space, CreateTable(c, program, label, writes));
+					Push(list, constants);
+					constexpr auto group = EnvironmentPrefilterBindings::ThreadGroupSize;
+					list.Dispatch(Groups(size, group), Groups(size, group), Environment::CubeFaceCount);
 
 				}));
 		}

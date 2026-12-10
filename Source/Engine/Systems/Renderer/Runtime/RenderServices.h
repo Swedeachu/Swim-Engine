@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 namespace Engine
 {
 
@@ -28,6 +30,23 @@ namespace Engine
 		RenderToggles* Toggles = nullptr;	  // Profiling switches (every pass, feature and scene part).
 		FrameProfiler* Profiler = nullptr;	  // Per-frame CPU zones and GPU passes (the `profile` command).
 		const FramePacingStats* Pacing = nullptr; // Present mode, frame cap and latency (FramePacing).
+
+		// Runs a change to the renderer (meshes, materials, features, settings) where it is
+		// safe: at once, or with EngineConfig::PipelinedRendering while a frame renders on
+		// its thread, after that frame (still before the next one is extracted).
+		std::function<void(std::function<void()>)> Defer;
+
+		void DeferRender(std::function<void()> change) const
+		{
+			if (Defer)
+			{
+				Defer(std::move(change));
+			}
+			else
+			{
+				change();
+			}
+		}
 
 		bool HasRenderer() const { return Renderer && Meshes && Materials && Settings; }
 	};

@@ -29,6 +29,9 @@ namespace Swim::Render
 		// capacity (unused slots draw zero instances). Costs one staged clear of the
 		// command buffer per phase; see VisibilityDraws.h.
 		bool ZeroUnusedCommands = false;
+		// The scene holds no live object: no clear or cull runs, and the results are persistent
+		// zeroed buffers (no draws, zero counters). Not for the late phase.
+		bool Empty = false;
 	};
 
 } // namespace Swim::Render

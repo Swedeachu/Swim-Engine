@@ -28,6 +28,10 @@ struct GpuViewRecord
 	float LodHysteresis;
 	uint Flags;
 	uint ExcludedObjectId; // GpuViewRecord::ExcludedObjectId: ObjectId + 1 culled from this view (0: none).
+	float MinSizeSquared;  // GpuViewRecord::MinSizeSquared: > 0 ratio squared, < 0 minus radius squared, 0 off.
+	uint Reserved0; // Scalars, not a uint3: a uint3 would align to 16 and break the 208-byte stride.
+	uint Reserved1;
+	uint Reserved2;
 };
 
 struct DrawIndexedIndirectCommand

@@ -1,5 +1,7 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
 
+#include <algorithm>
+
 namespace Engine
 {
 
@@ -32,15 +34,35 @@ namespace Engine
 		double total = 0.0;
 		double previousEnd = 0.0;
 		bool haveEnds = true;
+		bool anyEnds = false;
+
+		bool sampled = false;
 
 		for (const auto& timing : timings)
 		{
-			haveEnds = haveEnds && timing.EndOffsetNanoseconds.has_value();
+			// Async compute passes run on another clock: they have a duration but no end offset
+			// (RenderGraph.md), and do not decide how the graphics passes are attributed.
+			haveEnds = haveEnds && (timing.EndOffsetNanoseconds.has_value() || timing.Nanoseconds.has_value());
+			anyEnds = anyEnds || timing.EndOffsetNanoseconds.has_value();
+			sampled = sampled || timing.Nanoseconds.has_value() || timing.EndOffsetNanoseconds.has_value();
+		}
+
+		if (!sampled && !timings.empty())
+		{
+			// A frame between timestamp samples (RenderSettings::GpuTimingInterval): the GPU
+			// figures stay those of the last sampled frame.
+			stats.Passes = static_cast<std::uint32_t>(timings.size());
+			return;
 		}
 
 		for (const auto& timing : timings)
 		{
-			if (haveEnds)
+			if (haveEnds && anyEnds && !timing.EndOffsetNanoseconds)
+			{
+				// Overlapped with the graphics passes: listed, not added to the frame's total.
+				passes.push_back({ timing.Name, *timing.Nanoseconds * 1.0e-6 });
+			}
+			else if (haveEnds && anyEnds)
 			{
 				const double end = *timing.EndOffsetNanoseconds * 1.0e-6;
 				const double ms = std::max(end - previousEnd, 0.0);
@@ -193,20 +215,31 @@ namespace Engine
 		stats.Width = width;
 		stats.Height = height;
 		stats.RenderObjects = sceneStats.LiveObjects;
-		stats.Materials = materials->GetCount();
+		stats.Materials = frameMaterials;
 		stats.DirectionalLights = lightStats.DirectionalLights;
 		stats.LocalLights = lightStats.LocalLights;
 		stats.SkinnedInstances = skinning->GetStats().Instances;
-		if (frameIndex % 32 == 0)
+		stats.ResidentMeshes = residentMeshes;
+		const auto heap = geometry->GetStats();
+		stats.GeometryVertexBytes = heap.Vertex.AllocatedBytes;
+		stats.GeometryIndexBytes = heap.Index.AllocatedBytes;
+		stats.ResidentTextures = residentTextures;
+		stats.PendingAssets = (frameRequestedMeshes - std::min(stats.ResidentMeshes, frameRequestedMeshes)) +
+			(frameRequestedTextures - std::min(stats.ResidentTextures, frameRequestedTextures));
+	}
+
+	void FrameRenderer::Impl::ExtractLibraries()
+	{
+		framePageSlots = meshes->CollectPageSlots();
+		frameMaterials = materials->GetCount();
+		frameRequestedMeshes = meshes->GetRequestedMeshCount();
+		frameRequestedTextures = meshes->GetRequestedTextureCount();
+
+		if (libraryExtractions++ % 32 == 0)
 		{
 			residentMeshes = meshes->GetResidentMeshCount();
 			residentTextures = meshes->GetResidentTextureCount();
 		}
-
-		stats.ResidentMeshes = residentMeshes;
-		stats.ResidentTextures = residentTextures;
-		stats.PendingAssets =
-			(meshes->GetRequestedMeshCount() - stats.ResidentMeshes) + (meshes->GetRequestedTextureCount() - stats.ResidentTextures);
 	}
 
 } // namespace Engine

@@ -58,9 +58,9 @@ namespace Engine
 		};
 		services.Device = &device;
 		services.GetGeometryPipeline = [this](std::string_view name, RenderGeometryPass pass, bool prepassed,
-										   const RenderGeometryState& state, S::SampleCount samples)
+										   const RenderGeometryState& state, S::SampleCount samples, R::ForwardPlusOutputs outputs, bool defer)
 		{
-			return GetGeometryPipeline(name, pass, prepassed, state, samples);
+			return GetGeometryPipeline(name, pass, prepassed, state, samples, outputs, defer);
 		};
 		services.OverrideConstants = overrideConstants;
 		return services;
@@ -100,10 +100,12 @@ namespace Engine
 				draws.Passes = passes;
 				draws.Buffers = std::move(resources.Buffers);
 				draws.IndirectBuffers = std::move(resources.IndirectBuffers);
+				draws.IndexBuffers = std::move(resources.IndexBuffers);
 				draws.Textures = std::move(resources.Textures);
 				draws.SceneCopy = resources.SceneCopy;
 				draws.StaticShadow = resources.StaticShadow;
 				draws.ShadowGeneration = resources.ShadowGeneration;
+				draws.ShadowBounds = resources.ShadowBounds;
 				draws.InPortals = feature->DrawsInPortals();
 				draws.Draw = [feature, shared, passes](R::ExternalDrawContext& draw)
 				{
@@ -196,6 +198,8 @@ namespace Engine
 
 				PrepareFeatureGeometry(in, geometry);
 				shadowFrame.External = geometry.Draws;
+				I.DeferredDraws(shadowFrame.External, settings);
+				I.FinishShadowRects(*plan, shadowFrame, geometry.Draws);
 				I.NoteStaticShadowDraws(geometry.Draws);
 
 				out.Shadows = I.shadows->Record(graph, shadowFrame);
@@ -251,11 +255,17 @@ namespace Engine
 		visibilityFrame.IndexPages = in.IndexPages;
 		visibilityFrame.ReadStats = false;
 		visibilityFrame.ZeroUnusedCommands = R::NeedsZeroedCommands(drawPath);
+		visibilityFrame.Empty = scene->GetStats().LiveObjects == 0; // Nothing to cull: zeroed results.
 		// Two-phase Hi-Z occlusion: the early phase here, the late one once the early set's depth
 		// is down (RecordForward), and a Single cull for the transparent bin.
-		out.TwoPhase = settings.Occlusion && !in.MsaaTargets && forward->SupportsTwoPhaseOcclusion(in.Graph, in.Targets);
+		// With no engine objects there is nothing to occlude: one cull, no HZB or late passes.
+		out.TwoPhase = settings.Occlusion && !in.MsaaTargets && scene->GetStats().LiveObjects > 0 &&
+			forward->SupportsTwoPhaseOcclusion(in.Graph, in.Targets);
 
-		if (out.TwoPhase)
+		// Blended materials exist (the rows already hold this frame's imports): else no transparent cull.
+		out.EngineTransparent = materialTable->CountRowsWithFlags("Flags", R::StandardPbr::FlagAlphaBlend) > 0;
+
+		if (out.TwoPhase && out.EngineTransparent && settings.Transparent)
 		{
 			auto transparentFrame = visibilityFrame;
 			out.TransparentVisible = transparentVisibility->Record(in.Graph, in.Scene, in.Geometry, transparentFrame);
@@ -274,7 +284,7 @@ namespace Engine
 				out.LateVisible = visibility->Record(g, in.Scene, in.Geometry, visibilityFrame);
 				return &*out.LateVisible;
 			};
-			out.Forward.TransparentVisibility = &*out.TransparentVisible;
+			out.Forward.TransparentVisibility = out.TransparentVisible ? &*out.TransparentVisible : nullptr;
 		}
 		else
 		{
@@ -296,7 +306,7 @@ namespace Engine
 		R::ClusterView clusterView;
 		clusterView.View = camera.View;
 		clusterView.Projection = camera.Projection;
-		out.Clusters = clusters->Record(in.Graph, in.Lights, grid, clusterView);
+		out.Clusters = (in.Lights.LocalCount == 0 ? clusters->RecordEmpty(in.Graph, in.Lights, grid, clusterView) : clusters->Record(in.Graph, in.Lights, grid, clusterView));
 	}
 
 	std::optional<R::ForwardPlusGraphResources> FrameRenderer::Impl::RecordForward(
@@ -346,12 +356,18 @@ namespace Engine
 
 		forwardFrame.View.OverlayNear = std::max(settings.Overlay.Near, 1.0e-4f);
 		forwardFrame.Transparent = settings.Transparent;
-		forwardFrame.DeferLocalLights = settings.DeferredLocalLights;
+		forwardFrame.EngineTransparent = out.EngineTransparent;
+		// With no local lights the deferred pass would add nothing (the forward loop over an empty
+		// cluster gives the same result without the extra target and compute pass).
+		forwardFrame.DeferLocalLights = settings.DeferredLocalLights && I.lights->GetStats().LocalLights > 0;
 		forwardFrame.External = geometry.Draws;
+		I.DeferredDraws(forwardFrame.External, settings);
 
-		if (std::any_of(in.Features.begin(), in.Features.end(), OccludesGeometry))
+		// RenderSettings::Occlusion off: features cull against the frustum only (no feature HZB,
+		// no late cull; IndirectCuller draws every item in the frustum early).
+		if (settings.Occlusion && std::any_of(in.Features.begin(), in.Features.end(), OccludesGeometry))
 		{
-			forwardFrame.BeforeOpaque = [this, &in](R::RenderGraph& g, std::optional<R::GraphTexture> depth)
+			forwardFrame.BeforeOpaque = [this, &in, &out](R::RenderGraph& g, std::optional<R::GraphTexture> depth)
 			{
 				const auto& viewProjection = in.ViewProjection;
 				const auto width = in.Width;
@@ -363,7 +379,24 @@ namespace Engine
 				occlusion.Width = width;
 				occlusion.Height = height;
 
-				if (depth)
+				// A multisampled prepass with an older shader set (no MsaaDepthFarthest): no HZB,
+				// nothing occluded.
+				if (depth && g.GetDesc(*depth).Samples != S::SampleCount::X1 && !shaders.Contains("MsaaDepthFarthest"))
+				{
+					depth.reset();
+				}
+
+				if (depth && out.SceneHzb)
+				{
+					// The scene's two-phase occlusion built a pyramid from this depth already (before
+					// the late prepass, so it misses only the few late-visible objects: still
+					// conservative). Features test against it instead of building a second one.
+					occlusion.Pyramid = out.SceneHzb->Pyramid;
+					occlusion.Width = out.SceneHzb->Width;
+					occlusion.Height = out.SceneHzb->Height;
+					occlusion.MipCount = out.SceneHzb->MipCount;
+				}
+				else if (depth)
 				{
 					if (!hzbBuilder)
 					{
@@ -380,7 +413,25 @@ namespace Engine
 						hzbBuilder = std::make_unique<R::HzbBuilder>(hzbDesc);
 					}
 
-					const auto hzb = hzbBuilder->Record(g, *depth);
+					auto source = *depth;
+
+					// A multisampled prepass: first one sample per pixel, the farthest, so the
+					// pyramid stays conservative and features still cull (MsaaDepthFarthest.slang).
+					if (g.GetDesc(source).Samples != S::SampleCount::X1)
+					{
+						const auto extent = g.GetDesc(source).Extent;
+						RenderFeatureContext reduce(g, RenderFeatureStage::BeforeTemporal, featureView, in.Settings, {}, {}, FeatureServices());
+						const auto single = reduce.CreateTexture(S::Format::R32Float, extent.Width, extent.Height, "MSAA occlusion depth");
+						const std::array<std::uint32_t, 2> constants{ extent.Width, extent.Height };
+						reduce.Compute("MsaaDepthFarthest")
+							.Texture("Depth", source)
+							.Storage("Output", single)
+							.Constants(constants)
+							.Dispatch(extent.Width, extent.Height);
+						source = single;
+					}
+
+					const auto hzb = hzbBuilder->Record(g, source);
 					occlusion.Pyramid = hzb.Pyramid;
 					occlusion.Width = hzb.Width;
 					occlusion.Height = hzb.Height;
@@ -443,16 +494,68 @@ namespace Engine
 			};
 		}
 
+		const bool layers = std::any_of(in.Features.begin(), in.Features.end(),
+			[](const std::shared_ptr<RenderFeature>& feature)
+			{
+				return feature && feature->Enabled && feature->GetStage() == RenderFeatureStage::BeforeTransparent;
+			});
+
+		if (layers)
+		{
+			forwardFrame.BeforeTransparentLayers = [this, &in](R::RenderGraph& g, R::GraphTexture color, R::GraphTexture)
+			{
+				const auto result = RunFeatures(in, RenderFeatureStage::BeforeTransparent, color);
+
+				if (result.Index != color.Index || result.Graph != color.Graph)
+				{
+					// The transparent pass draws into the scene colour: the features' result goes back into it.
+					const auto& desc = g.GetDesc(color);
+					g.AddPass(
+						"Before-transparent features copy", S::QueueType::Graphics,
+						[&](R::RenderGraphBuilder& b)
+						{
+							b.Read(result, S::ResourceState::CopySource);
+							b.ReadWrite(color, S::ResourceState::CopyDestination);
+						},
+						[result, color, width = desc.Extent.Width, height = desc.Extent.Height](R::RenderCommandContext& c)
+						{
+							S::TextureCopyRegion region{};
+							region.Extent = { width, height, 1 };
+							c.Commands().CopyTexture(c.Get(result), c.Get(color), region);
+						});
+				}
+			};
+		}
+
 		RecordPortals(in, out);
+
+		// The main view's sky goes behind the opaque scene (the targets clear to
+		// SkyClearOnly): shaded only where no geometry is. Set on the frame recorded here only,
+		// as probes, mirrors and portals copy out.Forward and draw their own sky first.
+		auto mainFrame = forwardFrame;
+
+		if (settings.SkyAfterOpaque)
+		{
+			mainFrame.AfterOpaque = [this, &in](R::RenderGraph& g, R::GraphTexture color, R::GraphTexture depth)
+			{
+				const auto& camera = in.Input.Camera;
+				const auto [right, up] = SkyRays(camera);
+				R::ForwardPlusTargets set = in.MsaaTargets ? *in.MsaaTargets : in.Targets;
+				set.Color = color;
+				set.Depth = depth;
+				RecordSky(g, in.Settings, set, right, up, camera.Forward, in.Width, in.Height, "Sky background", true);
+			};
+		}
 
 		if (in.MsaaTargets)
 		{
 			// Multisampled: the opaque geometry into the multisampled targets, the resolve, then
 			// the back depth and the transparent layers at one sample over the resolved result.
-			auto opaqueFrame = forwardFrame;
+			auto opaqueFrame = mainFrame;
 			opaqueFrame.Transparent = false;
 			opaqueFrame.DeferLocalLights = false;
 			opaqueFrame.BeforeTransparent = {};
+			opaqueFrame.BeforeTransparentLayers = {};
 			I.msaaPasses.at(static_cast<std::uint32_t>(in.MsaaTargets->Samples)).Forward->Record(in.Graph, opaqueFrame, *in.MsaaTargets);
 			I.RecordMsaaResolve(in.Graph, *in.MsaaTargets, in.Targets, in.Width, in.Height);
 			auto layerFrame = forwardFrame;
@@ -461,7 +564,7 @@ namespace Engine
 			return forward->Record(in.Graph, layerFrame, in.Targets);
 		}
 
-		return forward->Record(in.Graph, forwardFrame, in.Targets);
+		return forward->Record(in.Graph, mainFrame, in.Targets);
 	}
 
 } // namespace Engine

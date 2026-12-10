@@ -129,7 +129,22 @@ namespace Swim::RhiD3D12
 	{
 		D3D12_COMMAND_QUEUE_DESC desc{};
 		desc.Type = ToCommandListType(type);
-		Check(state->Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue", state.get());
+
+		if (type == Rhi::QueueType::Graphics && state->HighPriorityGraphicsQueue)
+		{
+			desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+		}
+
+		// A priority the driver refuses falls back to a normal queue.
+		if (desc.Priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL && FAILED(state->Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))))
+		{
+			desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+		}
+
+		if (!queue)
+		{
+			Check(state->Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue", state.get());
+		}
 		SetDebugName(queue.Get(),
 			type == Rhi::QueueType::Graphics	  ? "Swim direct queue"
 				: type == Rhi::QueueType::Compute ? "Swim compute queue"

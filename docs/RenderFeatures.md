@@ -40,7 +40,8 @@ clouds->Enabled = false;          // Or switch it off.
 
 | Stage | Scene color | Typical use |
 | --- | --- | --- |
-| `BeforeTemporal` | Linear HDR (RGBA16Float) after Forward+ and the screen-space effects (particles are drawn over the result afterwards) | Noisy, dithered effects that TAA resolves: volumetric clouds, ray-marched fog |
+| `BeforeTransparent` | Linear HDR after the opaque geometry, before the transparent layers and the scene copy (depth holds opaque geometry only). A new color is copied back into the scene color | Sky effects that glass and water should cover and that water seen from below refracts: volumetric clouds (`VolumetricClouds` runs here) |
+| `BeforeTemporal` | Linear HDR (RGBA16Float) after Forward+ and the screen-space effects (particles are drawn over the result afterwards) | Noisy, dithered effects that TAA resolves: ray-marched fog, underwater |
 | `BeforePostProcess` | Linear HDR after TAA | Light that should be exposed and bloom with the scene: sun shafts, lens flares |
 | `AfterPostProcess` | Display-referred RGBA8Unorm after tone mapping, before the UI | Overlays, vignettes, fades |
 
@@ -103,7 +104,7 @@ class Tint final : public Engine::RenderFeature
 `RenderFeatureContext::Compute` loads the program on first use (cached for the renderer's lifetime) and binds resources by their Slang parameter names:
 
 - `.Texture(name, texture)` for `Texture2D` (depth textures bind their depth aspect);
-- `.Storage(name, texture)` for `RWTexture2D`; the texture format must match the shader's `image_format`;
+- `.Storage(name, texture)` for `RWTexture2D` (or `RWTexture2DArray` with a 2D array view of one mip, for example a cube's six faces written by one dispatch with z as the face); the texture format must match the shader's `image_format`;
 - `.Buffer(name, buffer)` / `.StorageBuffer(name, buffer)` for structured buffers;
 - `.Sampler(name, "LinearClamp" | "LinearRepeat" | "PointClamp")`;
 - `.Constants(value)` for push constants;
@@ -136,6 +137,8 @@ context.Program("Terrain")
 
 Arguments are `Swim::Rhi::DrawIndirectCommand` records (16 bytes). `DepthPrepassed()` is true in the opaque pass when the depth prepass ran and the feature drew into it: the pipeline then tests equal-or-nearer without writing depth, so the opaque program's vertex stage must produce exactly the prepass's depths (the same code, `precise`). In the Shadow pass, `ShadowView()` is the views-buffer row of the tile (pass it to the shader in your push constants) and `ShadowViewProjection()` its matrix. An exception in `PrepareGeometry` or `DrawGeometry` disables the feature with one log line.
 
+**Pipelines are built without stalling the frame.** A program's pipeline for a pass state is built the first time it is drawn. In the main view's passes (and the dynamic shadow layer) that build runs on a worker thread: until it finishes, `context.Program(...)` returns a draw whose calls do nothing, so the feature's geometry is missing for a frame or two instead of the frame waiting 2–11 ms per pipeline. Other passes (the static shadow layer, probe and planar captures) still build in place, so what they bake is complete. `RenderSettings::DeferFeaturePipelines = false` or `SWIM_DEFER_PIPELINES=off` builds everything in place. Finished builds are picked up at the next draw; replacing a program (hot reload) waits for its builds first. Both back ends lock their pipeline caches, so builds on workers are safe.
+
 **4. The shaders.** Descriptor space 0 is the pass's frame and space 1 the bindless textures; the renderer binds both. The feature's own parameters go in space 2 (`[[vk::binding(n, 2)]]`), and every one of them must be bound. Compile one program per pass family from one source with defines:
 
 - forward passes include `ForwardPlus/ForwardFrame.slang`. The vertex stage projects with `ForwardProjectWorld(world, previousWorld)` (jittered position plus the clips for motion vectors). The opaque fragment builds a `StandardPbrSurface`, lights it with `ForwardLightSurface(surface, worldPosition, svPosition.xy)` (or `ForwardLightSurface(view, grid, surface, ...)` when it already holds copies of `Views[0]` and `Grid[0]`: fewer buffer loads) and returns `ForwardOpaqueWrite(lit, surface, objectId, currentClip, previousClip)` (`ForwardNoObject` for geometry that is no scene object); the transparent one returns `ForwardTransparentWrite(lit, alpha)`. The depth-prepass program uses the same vertex stage and a fragment stage that writes nothing (or discards cut-out texels);
@@ -161,6 +164,58 @@ swim_add_runtime_shader(TerrainShadow SOURCE Shaders/Terrain.slang DEFINES TERRA
 3. `DrawGeometry` draws the early set in the depth prepass and the opaque pass as usual, and the late set in the opaque pass with `RenderGeometryState::SkipsPrepass = true` (depth test and writes, as if there were no prepass).
 
 Newly visible objects are drawn in the same frame (a phase later), so nothing pops in. `Game::BoxField` culls its camera view this way (`BoxFieldLateCull` in `BoxFieldCompute.slang`). The engine's own scene objects are still frustum-culled only.
+
+**Culling with `IndirectCuller`.** `Engine::IndirectCuller` (`Features/IndirectCuller.h`) implements both phases for a feature's own items.
+- Each item has a world-space box and a `DrawIndirectCommand`.
+- It culls against the camera (frustum, then the HZB) and against every rendered shadow tile (frustum).
+- Its output is compacted `DrawIndirectCount` lists.
+
+Its lists and visibility history are sized from a grow-only capacity:
+- the capacity is a rounded high-water mark of `Count`, at least 1024;
+- there is a list for every shadow view, rendered or not.
+
+So the frame graph keeps its shape as counts and tiles change. When the capacity grows, the history is copied across.
+
+Items have fixed slots:
+- `Count` may be a high-water mark with holes;
+- a command with no vertices or no instances is skipped;
+- history follows the item index.
+
+`IndirectCullItems::FacePlanes` turns on an axis-aligned half-space per item, carried in the bounds' w lanes:
+- `Min.w` holds an `IndirectCullFace` code: 0 for none, then 1 to 6 for the normal +X, -X, +Y, -Y, +Z, -Z.
+- `Max.w` holds the plane's w.
+- The camera view drops the item when `dot(n, eye) + w < 0`. Shadow views ignore it.
+- Use it for buckets of faces that all point one way: skip them when the eye is behind every face.
+
+`Engine::IndirectCullStore` keeps the items in persistent buffers:
+- `Allocate()` returns a slot, lowest free slot first.
+- `Set(slot, item)` writes an item. `Free(slot)` empties its command.
+- `Import(context, shadowViews, facePlanes)` runs once per frame. It uploads only the changed slots, in one copy pass every frame, and returns the `IndirectCullItems` to pass to `Early`.
+- The buffers double from 1024 slots and upload everything again when they grow.
+
+```cpp
+// Setup: one slot per mesh, kept until the mesh goes.
+const auto slot = store.Allocate();
+store.Set(slot, { min, max, Engine::IndirectCullFace::PositiveY, -faceY, { vertexCount, 1, firstVertex, slot } });
+
+// PrepareGeometry
+culler.Early(context, store.Import(context, /*shadowViews*/ true, /*facePlanes*/ true));
+Engine::RenderGeometryResources resources{ { vertices } };
+culler.Declare(resources);
+
+// CullGeometry
+culler.Late(context, occlusion);
+
+// DrawGeometry
+if (const auto list = culler.List(context))
+{
+    list->Draw(context.Program("MyFeature"));
+}
+```
+
+**See-through geometry behind water (`BeforeSceneCopy`).** Water and other surfaces that read the scene copy (`SceneCopy`) see only what was drawn before the copy. Transparent geometry drawn in `Transparent` is not in the copy, so glass under the water would vanish when seen from above.
+
+Draw such geometry in the `BeforeSceneCopy` pass instead. It uses the transparent targets and blending, and it is recorded after the opaque scene and the `BeforeTransparent` features, just before the copy. It also writes depth, so the copy's depth stops at the glass. Water in front then measures its thickness only up to the glass, and an air pocket behind glass is not shaded as water. Add `RenderGeometryPassBit(RenderGeometryPass::BeforeSceneCopy)` to `GetGeometryPasses()`, and draw with the feature's transparent programs when `context.Pass()` is `BeforeSceneCopy`.
 
 **Large persistent buffers.** `Swim::Render::StreamingBuffer` (`Resources/StreamingBuffer.h`) is one device-local buffer a feature suballocates and streams into, for data that is much larger than one frame's changes (a world's packed geometry, per-object records):
 

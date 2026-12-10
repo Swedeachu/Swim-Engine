@@ -2,6 +2,8 @@
 #include "Tests/Framework/Test.h"
 #include "Tests/Fixtures/RhiFrameCapture.h"
 #include <algorithm>
+#include <string>
+#include <tuple>
 
 using namespace Swim;
 using namespace Swim::Render;
@@ -273,7 +275,7 @@ SWIM_TEST("RenderGraph.Compile", "PoolsOnlyCompatibleNonoverlappingResourcesAndP
 	auto a = graph.CreateBuffer(BufferDesc());
 	auto b = graph.CreateBuffer(BufferDesc());
 	auto c = graph.CreateBuffer(BufferDesc());
-	graph.AddPass(
+	const auto first = graph.AddPass(
 		"a", Q::Compute,
 		[&](auto& p)
 		{
@@ -281,11 +283,13 @@ SWIM_TEST("RenderGraph.Compile", "PoolsOnlyCompatibleNonoverlappingResourcesAndP
 			p.SideEffect();
 		},
 		noCommands);
+	// After a (slots are only reused from one wave to a later one).
 	graph.AddPass(
 		"b", Q::Compute,
 		[&](auto& p)
 		{
 			p.Write(b, S::ShaderWrite);
+			p.DependsOn(first);
 			p.SideEffect();
 		},
 		noCommands);
@@ -303,8 +307,8 @@ SWIM_TEST("RenderGraph.Compile", "PoolsOnlyCompatibleNonoverlappingResourcesAndP
 	SWIM_CHECK_EQUAL(plan.GetLifetimes()[a.Index].Allocation, plan.GetLifetimes()[b.Index].Allocation);
 	SWIM_CHECK(plan.GetLifetimes()[b.Index].Allocation != plan.GetLifetimes()[c.Index].Allocation);
 	SWIM_CHECK_EQUAL(plan.GetLifetimes()[b.Index].Last, 3u);
-	SWIM_CHECK_EQUAL(plan.GetSchedule()[1].Barriers[0].Before, S::ShaderWrite);
-	SWIM_CHECK_EQUAL(plan.GetSchedule()[1].Barriers[0].After, S::ShaderWrite);
+	SWIM_CHECK_EQUAL(plan.GetSchedule()[2].Barriers[0].Before, S::ShaderWrite);
+	SWIM_CHECK_EQUAL(plan.GetSchedule()[2].Barriers[0].After, S::ShaderWrite);
 }
 
 SWIM_TEST("RenderGraph.Compile", "PartialWritesToAnImportedTextureReturnToItsRestingState")
@@ -554,4 +558,222 @@ SWIM_TEST("RenderGraph.Compile", "CompiledSnapshotOwnsNamesAndSurvivesGraphDestr
 	SWIM_CHECK(plan.Dump().find("owned resource name") != std::string::npos);
 	SWIM_CHECK(plan.Dump().find("owned pass") != std::string::npos);
 	SWIM_CHECK(plan.Dump().find("later mutation") == std::string::npos);
+}
+
+SWIM_TEST("RenderGraph.Compile", "AnImportedArrayUsedWholeTakesOneFullRangeBarrierPerTransition")
+{
+	Testing::MockDevice device;
+	device.CreateTextures = true;
+	auto desc = TextureDesc();
+	desc.ArrayLayers = 2048;
+	desc.MipLevels = 5;
+	auto texture = device.CreateTexture(desc);
+	RenderGraph graph;
+	auto imported = graph.ImportTexture(*texture, S::ShaderRead);
+	auto target = graph.CreateBuffer(BufferDesc());
+	graph.AddPass(
+		"write the whole array", Q::Compute,
+		[&](auto& b)
+		{
+			b.Write(imported, S::ShaderWrite);
+		},
+		noCommands);
+	graph.AddPass(
+		"read it", Q::Compute,
+		[&](auto& b)
+		{
+			b.Read(imported, S::ShaderRead);
+			b.Write(target, S::ShaderWrite);
+		},
+		noCommands);
+	graph.Export(target, S::ShaderRead);
+	auto plan = graph.Compile();
+	const auto schedule = plan.GetSchedule();
+	SWIM_REQUIRE_EQUAL(schedule.size(), 2u);
+	SWIM_CHECK_EQUAL(schedule[1].Pass, 1u);
+
+	for (const auto& scheduled : schedule)
+	{
+		const auto barrier = std::find_if(scheduled.Barriers.begin(), scheduled.Barriers.end(),
+			[&](const auto& b) { return b.Range.ArrayLayerCount > 1 || b.Range.MipLevelCount > 1; });
+		SWIM_REQUIRE(barrier != scheduled.Barriers.end());
+		SWIM_CHECK_EQUAL(barrier->Range.BaseArrayLayer, 0u);
+		SWIM_CHECK_EQUAL(barrier->Range.ArrayLayerCount, 2048u);
+		SWIM_CHECK_EQUAL(barrier->Range.BaseMipLevel, 0u);
+		SWIM_CHECK_EQUAL(barrier->Range.MipLevelCount, 5u);
+	}
+}
+
+SWIM_TEST("RenderGraph.Compile", "IndependentChainsRunSideBySideWithOneBarrierBatchPerStep")
+{
+	// Two chains declared one after the other (a1 -> a2, b1 -> b2) run as a1, b1, a2, b2: each
+	// step's barriers go out once, before its first pass, and the other pass runs right after.
+	RenderGraph graph;
+	auto a = graph.CreateBuffer(BufferDesc());
+	auto b = graph.CreateBuffer(BufferDesc());
+	auto aOut = graph.CreateBuffer(BufferDesc());
+	auto bOut = graph.CreateBuffer(BufferDesc());
+
+	for (const auto& [first, second, name] : { std::tuple{ a, aOut, std::string("a") }, std::tuple{ b, bOut, std::string("b") } })
+	{
+		graph.AddPass(
+			name + "1", Q::Compute,
+			[&](auto& builder)
+			{
+				builder.Write(first, S::ShaderWrite);
+			},
+			noCommands);
+		graph.AddPass(
+			name + "2", Q::Compute,
+			[&](auto& builder)
+			{
+				builder.Read(first, S::ShaderRead);
+				builder.Write(second, S::ShaderWrite);
+			},
+			noCommands);
+	}
+
+	graph.Export(aOut, S::ShaderRead);
+	graph.Export(bOut, S::ShaderRead);
+	auto plan = graph.Compile();
+	const auto schedule = plan.GetSchedule();
+	SWIM_REQUIRE_EQUAL(schedule.size(), 4u);
+	SWIM_CHECK_EQUAL(schedule[0].Pass, 0u);
+	SWIM_CHECK_EQUAL(schedule[1].Pass, 2u);
+	SWIM_CHECK_EQUAL(schedule[2].Pass, 1u);
+	SWIM_CHECK_EQUAL(schedule[3].Pass, 3u);
+	SWIM_CHECK(!schedule[0].Barriers.empty());
+	SWIM_CHECK(schedule[1].Barriers.empty());
+	SWIM_CHECK(!schedule[2].Barriers.empty());
+	SWIM_CHECK(schedule[3].Barriers.empty());
+	// The second step: a and b to ShaderRead, aOut and bOut to ShaderWrite.
+	SWIM_CHECK_EQUAL(schedule[2].Barriers.size(), 4u);
+}
+
+SWIM_TEST("RenderGraph.Compile", "BarriersNameTheShadersOnEachSide")
+{
+	using M = Rhi::ShaderStageMask;
+	RenderGraph graph;
+	auto buffer = graph.CreateBuffer(BufferDesc());
+	Rhi::TextureDesc targetDesc;
+	targetDesc.Extent = { 4, 4, 1 };
+	targetDesc.PixelFormat = Rhi::Format::RGBA8Unorm;
+	targetDesc.Usage = Rhi::TextureUsage::ColorAttachment;
+	auto target = graph.CreateTexture(targetDesc);
+	graph.AddPass(
+		"write", Q::Compute,
+		[&](auto& b)
+		{
+			b.Write(buffer, S::ShaderWrite);
+		},
+		noCommands);
+	auto computeRead = graph.AddPass(
+		"compute read", Q::Compute,
+		[&](auto& b)
+		{
+			b.Read(buffer, S::ShaderRead);
+			b.SideEffect();
+		},
+		noCommands);
+	auto draw = graph.AddPass(
+		"draw", Q::Graphics,
+		[&](auto& b)
+		{
+			b.Read(buffer, S::ShaderRead);
+			b.Write(target, S::ColorAttachment);
+			b.SideEffect();
+		},
+		noCommands);
+	graph.AddDependency(computeRead, draw);
+	graph.AddPass(
+		"overwrite", Q::Compute,
+		[&](auto& b)
+		{
+			b.Write(buffer, S::ShaderWrite);
+			b.SideEffect();
+		},
+		noCommands);
+	SWIM_CHECK_EQUAL(GraphPassShaderStages(Q::Compute, false), M::Compute);
+	SWIM_CHECK_EQUAL(GraphPassShaderStages(Q::Graphics, true), M::AllGraphics);
+	SWIM_CHECK_EQUAL(GraphPassShaderStages(Q::Graphics, false), M::All);
+	SWIM_CHECK_EQUAL(GraphPassShaderStages(Q::Transfer, false), M::None);
+	const auto plan = graph.Compile();
+	const auto passes = plan.GetSchedule();
+	SWIM_REQUIRE_EQUAL(passes.size(), 4u);
+	const auto barrierOf = [&](std::size_t position) -> const GraphBarrier*
+	{
+		for (const auto& barrier : passes[position].Barriers)
+		{
+			if (barrier.Resource == buffer.Index)
+			{
+				return &barrier;
+			}
+		}
+
+		return nullptr;
+	};
+	// Write to read: from the compute writer to the compute reader, widened for the draw that
+	// reads the same state after it (no barrier of its own).
+	const auto* read = barrierOf(1);
+	SWIM_REQUIRE(read != nullptr);
+	SWIM_CHECK_EQUAL(read->BeforeStages, M::Compute);
+	SWIM_CHECK_EQUAL(read->AfterStages, M::Compute | M::AllGraphics);
+	SWIM_CHECK(barrierOf(2) == nullptr);
+	// The overwrite waits for both readers.
+	const auto* overwrite = barrierOf(3);
+	SWIM_REQUIRE(overwrite != nullptr);
+	SWIM_CHECK_EQUAL(overwrite->BeforeStages, M::Compute | M::AllGraphics);
+	SWIM_CHECK_EQUAL(overwrite->AfterStages, M::Compute);
+}
+
+SWIM_TEST("RenderGraph.Compile", "GraphWrittenImportsSkipTheFirstUseBarrierAndLeaveEveryStageVisible")
+{
+	using M = Rhi::ShaderStageMask;
+	Testing::MockDevice device;
+	auto external = device.CreateBuffer(BufferDesc());
+
+	for (const bool graphWrites : { false, true })
+	{
+		RenderGraph graph;
+		auto buffer = graph.ImportBuffer(*external, S::ShaderRead);
+
+		if (graphWrites)
+		{
+			graph.ImportWrittenByGraphsOnly(buffer);
+		}
+
+		graph.AddPass(
+			"read", Q::Compute,
+			[&](auto& b)
+			{
+				b.Read(buffer, S::ShaderRead);
+				b.SideEffect();
+			},
+			noCommands);
+		graph.AddPass(
+			"write", Q::Compute,
+			[&](auto& b)
+			{
+				b.ReadWrite(buffer, S::ShaderRead | S::ShaderWrite);
+			},
+			noCommands);
+		graph.AddPass(
+			"read again", Q::Compute,
+			[&](auto& b)
+			{
+				b.Read(buffer, S::ShaderRead);
+				b.SideEffect();
+			},
+			noCommands);
+		const auto plan = graph.Compile();
+		const auto passes = plan.GetSchedule();
+		SWIM_REQUIRE_EQUAL(passes.size(), 3u);
+		// The first read: a barrier only when something outside graphs may have written it.
+		SWIM_CHECK_EQUAL(passes[0].Barriers.size(), graphWrites ? 0u : 1u);
+		SWIM_REQUIRE_EQUAL(passes[2].Barriers.size(), 1u);
+		// Returned to its import state with no hazard left: no final barrier, so the last one
+		// leaves it visible to every stage when the next graph will not add its own.
+		SWIM_CHECK(plan.GetFinalBarriers().empty());
+		SWIM_CHECK_EQUAL(passes[2].Barriers[0].AfterStages, graphWrites ? M::All : M::Compute);
+	}
 }

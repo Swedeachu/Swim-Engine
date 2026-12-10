@@ -57,15 +57,15 @@ namespace Engine
 		const float previous = previousTime > 0.0f && previousTime <= time ? previousTime : time;
 		previousTime = time;
 
-		if (Fires.empty())
+		if (renderedFires.empty())
 		{
 			return {};
 		}
 
 		std::vector<FireRecord> records;
-		records.reserve(std::min<std::size_t>(Fires.size(), MaxFires));
+		records.reserve(std::min<std::size_t>(renderedFires.size(), MaxFires));
 
-		for (const auto& fire : Fires)
+		for (const auto& fire : renderedFires)
 		{
 			if (records.size() == MaxFires)
 			{
@@ -105,20 +105,20 @@ namespace Engine
 		Params p{};
 		p.Misc[0] = time;
 		p.Misc[1] = previous;
-		p.Misc[2] = Clean(Settings.Emission, 3.0f, 0.0f, 1000.0f);
-		p.Misc[3] = Clean(Settings.Glow, 1.0f, 0.0f, 100.0f);
-		p.Wind = PackWind(Wind, time);
-		p.Motion[0] = Clean(Settings.Sway, 0.06f, 0.0f, 2.0f);
-		p.Motion[1] = Clean(Settings.FlickerAmount, 1.0f, 0.0f, 1.0f);
-		p.Motion[2] = Clean(Settings.SmokeOpacity, 0.12f, 0.0f, 1.0f);
+		p.Misc[2] = Clean(rendered.Emission, 3.0f, 0.0f, 1000.0f);
+		p.Misc[3] = Clean(rendered.Glow, 1.0f, 0.0f, 100.0f);
+		p.Wind = PackWind(renderedWind, time);
+		p.Motion[0] = Clean(rendered.Sway, 0.06f, 0.0f, 2.0f);
+		p.Motion[1] = Clean(rendered.FlickerAmount, 1.0f, 0.0f, 1.0f);
+		p.Motion[2] = Clean(rendered.SmokeOpacity, 0.12f, 0.0f, 1.0f);
 		count = static_cast<std::uint32_t>(records.size());
 		p.Counts[0] = count;
 		const std::weak_ptr<Swim::Rhi::TextureView> unset;
-		const bool shared = SharedTexture.owner_before(unset) || unset.owner_before(SharedTexture);
-		heldTexture = SharedTexture.lock();
-		frameTexture = shared ? heldTexture.get() : Texture;
+		const bool shared = renderedShared.owner_before(unset) || unset.owner_before(renderedShared);
+		heldTexture = renderedShared.lock();
+		frameTexture = shared ? heldTexture.get() : renderedTexture;
 		p.Counts[1] = frameTexture ? frameTexture->GetDesc().ArrayLayerCount : 0u;
-		particleCount = std::min(count, Settings.ParticleFires);
+		particleCount = std::min(count, rendered.ParticleFires);
 
 		auto& graph = context.Graph();
 		params = graph.CreateUpload(std::as_bytes(std::span(&p, 1)), "Block fire params", Swim::Rhi::BufferUsage::Storage, 16);

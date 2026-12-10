@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
+#include "Engine/Systems/Renderer/Runtime/PipelineCheck.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -393,6 +394,7 @@ namespace Engine
 		R::RenderViewDesc viewDesc;
 		viewDesc.ViewProjection = viewProjection;
 		viewDesc.CameraPosition = ToArray(view.Position);
+		viewDesc.LodScale = LodScale(camera, viewHeight);
 		viewDesc.Flags = std::uint32_t(R::GpuViewFlags::ResetLodHistory); // One instance serves every portal view.
 		R::VisibilityFrameDesc visibilityFrame;
 		visibilityFrame.View = R::BuildGpuViewRecord(viewDesc);
@@ -435,6 +437,7 @@ namespace Engine
 		visibilityFrame.IndexPages = in.IndexPages;
 		visibilityFrame.ReadStats = false;
 		visibilityFrame.ZeroUnusedCommands = R::NeedsZeroedCommands(drawPath);
+		visibilityFrame.Empty = scene->GetStats().LiveObjects == 0;
 		const auto visible = portalVisibility->Record(graph, in.Scene, in.Geometry, visibilityFrame);
 
 		R::ClusterGridDesc grid = pass.Scene.Grid;
@@ -443,7 +446,7 @@ namespace Engine
 		R::ClusterView clusterView;
 		clusterView.View = viewRows;
 		clusterView.Projection = camera.Projection;
-		const auto viewClusters = clusters->Record(graph, in.Lights, grid, clusterView);
+		const auto viewClusters = (in.Lights.LocalCount == 0 ? clusters->RecordEmpty(graph, in.Lights, grid, clusterView) : clusters->Record(graph, in.Lights, grid, clusterView));
 
 		R::ForwardPlusFrame frame = pass.Scene.Forward;
 		std::erase_if(frame.External,
@@ -466,6 +469,7 @@ namespace Engine
 
 		frame.BeforeOpaque = {};
 		frame.BeforeTransparent = {};
+		frame.BeforeTransparentLayers = {}; // The main view's features (its camera, depth and history): not a portal view's.
 		frame.Visibility = &visible;
 		frame.Clusters = &viewClusters;
 		frame.View.ViewProjection = viewProjection;
@@ -492,6 +496,7 @@ namespace Engine
 
 	void FrameRenderer::SetPortals(RenderPortalFrame frame)
 	{
+		PipelineCheck::Check("FrameRenderer::SetPortals");
 		impl->portals = std::move(frame);
 	}
 

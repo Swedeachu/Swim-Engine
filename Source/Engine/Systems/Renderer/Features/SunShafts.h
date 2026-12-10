@@ -29,6 +29,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		std::string_view GetName() const override { return "Sun shafts"; }
 
 		RenderFeatureStage GetStage() const override { return RenderFeatureStage::BeforePostProcess; }
@@ -36,6 +40,10 @@ namespace Engine
 		int GetOrder() const override { return 10; }
 
 		void Record(RenderFeatureContext& context) override;
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 

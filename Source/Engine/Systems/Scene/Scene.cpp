@@ -2,6 +2,7 @@
 
 #include "Engine/Components/Transform.h"
 #include "Engine/Runtime/EngineStateMachine.h"
+#include "Engine/Runtime/FrameProfiler.h"
 #include "Engine/Systems/Entity/BehaviorRegistry.h"
 #include "Engine/Systems/Physics/PhysicsSystem.h"
 #include "Engine/Systems/Scene/SceneCommandBuffer.h"
@@ -574,8 +575,19 @@ namespace Engine
 	void Scene::InternalSceneUpdate(double dt)
 	{
 		// Apply the previous frame's deferred mutations in one deterministic FIFO batch.
-		GetCommandBuffer().Flush();
-		behaviorScheduler.RunUpdate(GetExecutionState(), dt, GetTime().RealDelta);
+		FrameProfiler* profiler = services.Profiler && services.Profiler->IsMeasuring() ? services.Profiler : nullptr;
+
+		if (profiler)
+		{
+			FrameProfiler::Scope scope(*profiler, "Scene: command flush");
+			GetCommandBuffer().Flush();
+		}
+		else
+		{
+			GetCommandBuffer().Flush();
+		}
+
+		behaviorScheduler.RunUpdate(GetExecutionState(), dt, GetTime().RealDelta, profiler);
 	}
 
 	void Scene::InternalScenePostUpdate(double dt)
@@ -585,7 +597,7 @@ namespace Engine
 
 	void Scene::InternalFixedUpdate(unsigned int tickThisSecond)
 	{
-		behaviorScheduler.RunFixedUpdate(GetExecutionState(), tickThisSecond);
+		behaviorScheduler.RunFixedUpdate(GetExecutionState(), tickThisSecond, services.Profiler);
 	}
 
 	void Scene::InternalFixedPostUpdate(unsigned int tickThisSecond)

@@ -1,6 +1,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphBuilder.h"
 #include "Engine/Systems/Renderer/RenderGraph/Internal/GraphValidation.h"
 #include <algorithm>
+#include <stdexcept>
 
 namespace Swim::Render
 {
@@ -86,6 +87,21 @@ namespace Swim::Render
 	void RenderGraphBuilder::SideEffect()
 	{
 		pass.SideEffect = true;
+	}
+
+	void RenderGraphBuilder::ParallelRecording()
+	{
+		pass.ParallelRecording = true;
+	}
+
+	void RenderGraphBuilder::AsyncCompute()
+	{
+		if (pass.Type != Rhi::QueueType::Compute)
+		{
+			throw std::invalid_argument("RenderGraph: only compute passes run async: " + pass.Name);
+		}
+
+		pass.Async = true;
 	}
 
 } // namespace Swim::Render

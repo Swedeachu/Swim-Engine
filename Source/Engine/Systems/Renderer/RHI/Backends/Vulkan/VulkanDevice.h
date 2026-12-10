@@ -29,6 +29,7 @@
 
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Queries/VulkanQueryPool.h"
 
+#include <array>
 #include <vk_mem_alloc.h>
 #include <volk.h>
 
@@ -38,6 +39,24 @@
 
 namespace Swim::RhiVulkan
 {
+
+	// With a compute queue family of its own (async compute), buffers and images are shared by
+	// both families: either queue may use them in turn, ordered by the render graph's timeline
+	// waits, with no ownership transfers. On one family they stay exclusive.
+	template <typename CreateInfo> void ShareAcrossQueues(CreateInfo& info, const std::array<std::uint32_t, 2>& families)
+	{
+		if (families[0] != families[1] && families[1] != UINT32_MAX)
+		{
+			info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+			info.queueFamilyIndexCount = 2;
+			info.pQueueFamilyIndices = families.data();
+		}
+		else
+		{
+			info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		}
+	}
+
 
 	class VulkanDevice final : public Rhi::Device
 	{
@@ -108,7 +127,8 @@ namespace Swim::RhiVulkan
 			createInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 			createInfo.size = desc.Size;
 			createInfo.usage = usage;
-			createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+			const std::array<std::uint32_t, 2> families{ state->QueueFamilies.Graphics, state->QueueFamilies.Compute };
+			ShareAcrossQueues(createInfo, families);
 
 			VmaAllocationCreateInfo allocationInfo{};
 
@@ -192,7 +212,8 @@ namespace Swim::RhiVulkan
 			createInfo.samples = ToVkSampleCount(desc.Samples);
 			createInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
 			createInfo.usage = ToVkImageUsage(desc.Usage);
-			createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+			const std::array<std::uint32_t, 2> families{ state->QueueFamilies.Graphics, state->QueueFamilies.Compute };
+			ShareAcrossQueues(createInfo, families);
 			createInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 			if (createInfo.usage == 0)

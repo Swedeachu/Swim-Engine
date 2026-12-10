@@ -4,6 +4,7 @@
 #include "Tests/Fixtures/ClusterFixture.h"
 #include "Tests/Fixtures/GpuSceneFixture.h"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace Swim;
@@ -138,8 +139,9 @@ SWIM_TEST("Render.ClusteredLightAssigner", "RecordsCullBoundsMaskAndSummaryPasse
 	// mask word); summary: one per cluster.
 	const auto dispatches = world.Commands("Dispatch");
 	SWIM_REQUIRE_EQUAL(dispatches.size(), std::size_t(4));
-	SWIM_CHECK_EQUAL(dispatches[0].SourceOffset, 1u);  // 40 lights / 64.
-	SWIM_CHECK_EQUAL(dispatches[1].SourceOffset, 14u); // 840 clusters / 64.
+	// The cull and the bounds are independent: the graph may record either first.
+	SWIM_CHECK_EQUAL(std::min(dispatches[0].SourceOffset, dispatches[1].SourceOffset), 1u);	 // 40 lights / 64.
+	SWIM_CHECK_EQUAL(std::max(dispatches[0].SourceOffset, dispatches[1].SourceOffset), 14u); // 840 clusters / 64.
 	SWIM_CHECK_EQUAL(dispatches[2].SourceOffset, 27u); // 1680 mask words / 64.
 	SWIM_CHECK_EQUAL(dispatches[3].SourceOffset, 14u);
 	const auto constants = world.Commands("PushConstants");

@@ -108,6 +108,45 @@ Scenes feed the renderer through components that the `SceneRenderBridge` reads:
 
 The indirect draw path uses `DrawIndexedIndirectCount` when the device supports it. It falls back to zero-filled `DrawIndexedIndirect` on SwiftShader (vendor 0x1AE0), with `SWIM_FORCE_INDIRECT_FALLBACK=1`, or with `FrameRendererDesc::ForceIndirectFallback`.
 
+## Pipelined rendering
+
+`EngineConfig::PipelinedRendering` is off by default. When on, each tick renders the frame simulated in the previous tick on a blocking job, while the main thread simulates the next frame. The displayed frame is one simulation step behind.
+
+Order of a tick:
+1. Housekeeping runs while no frame renders: profiler, console commands, device recovery, pacing, platform events, input.
+2. Scene switches and the renderer's begin-frame collection run, still with no frame rendering.
+3. The previous tick's frame is extracted on the main thread: render bridge, shader hot reload, UI layout and paint, and a camera snapshot. The UI items are copied.
+4. That frame starts rendering on its job.
+5. The main thread simulates beside it: UI sync and input, fixed steps with physics, behaviours, camera components, audio.
+6. The tick waits for the render job, runs the changes deferred meanwhile, and ends.
+
+With no job system, the frame renders in order on the main thread.
+
+While a frame renders, gameplay can keep calling most render services directly. The frame renders from copies taken at extraction, and the libraries stage their changes:
+- `RenderSettings`: `FrameRenderer::ExtractFeatures` sanitizes the settings and copies them; the frame renders the copy.
+- Features: `AddFeature`, `RemoveFeature`, `FindFeature` and `Enabled` act on the owner thread's list. The frame runs the features that were enabled at extraction.
+- The engine's own features copy their public settings and lists in `RenderFeature::Extract`. That covers sky, clouds, sun shafts, lens flare, camera effects, weather, lightning, ocean, underwater, pyro volumes, block fire and lava. `Lightning::Strike` queues the strike until extraction.
+- `MaterialLibrary`: `Create` and `GetOrCreate` return their set at once. `Update`, `Release` and the visibility routing are staged.
+- `MeshLibrary`: `Register`, `Load` and `RegisterTexture` publish the asset and return its handle at once, and `Find` sees it. The library's tables and the residency requests change when the frame finishes.
+- `SceneViewports`: `Create` returns its handle at once; the texture and its bindless index are made when the frame finishes (until then `GetImage` is empty and `IsIdle` false, and a failure there is logged and the handle goes invalid). `Draw`, `Destroy` and `RequestReadback` are applied when the frame finishes. `IsIdle`, `GetStats` and `TakeReadback` answer from the last finished frame.
+- `FrameRenderer::SetGlintTexture`, `SetSkyCubemap`, `ClearSkyCubemap`, `SetOverlay` and `ClearOverlay` keep the latest value and apply it when the frame finishes. `HasSkyCubemap` answers with the latest value.
+- `ParticleSystem` and `GpuLightBuffer` (`FrameRenderer::GetParticles`, `GetLights`) lock every call, so emitters and lights can be created, changed and released directly. A change lands in the frame that records after it. `VfxDirector` uses them this way.
+- `FrameRenderer::GetStats()` returns the stats of the last finished frame.
+
+Anything else that changes the renderer goes through `RenderServices::DeferRender(change)` or `SwimEngine::DeferRender`. That includes the GPU scene, portals, program replacement, and the inputs of host features that have no `Extract` of their own. Either call runs the change at once when no frame is rendering, and otherwise after the frame finishes, in the same tick. `SwimEngine::IsRenderInFlight()` reports which case applies.
+
+Debug builds flag direct calls that are still unsafe. These are `FrameRenderer::SetPortals`, `ReplaceProgram` and `SetConstantsOverride`. When one of them is called from the simulating thread while a frame renders, the engine logs it once per call site (`Engine::PipelineCheck`). Release builds compile the check away.
+
+A host feature whose inputs gameplay changes overrides `RenderFeature::Extract()`. Extract runs on the main thread once per frame for each enabled feature, after the behaviours and before the frame starts rendering, with no frame in flight. The feature copies or swaps its inputs there, and its render callbacks read only that copy. The view a render uses comes from the frame it was launched for.
+
+Each frame first waits for the GPU to finish the frame that last used its frame slot. `EngineConfig::PipelinedWait` chooses where a pipelined frame does that (`SWIM_PIPELINED_GPU_WAIT=job|launch|join` overrides it): `RenderJob` waits in the render job, as unpipelined rendering does; `BeforeLaunch` waits on the main thread after extraction (`FrameRenderer::WaitForFrameSlot`), so the job only records and submits; `AtJoin` (the default) waits right after the join, for the next frame. `AtJoin` measured best: with MSAA off it gave about 15 fps more than `RenderJob`, and it was no worse when GPU-bound. The frame's CPU phases name where the wait went.
+
+`FrameProfiler::Add` can be called from any thread. On a capture frame it takes a lock; with no capture running, Add returns at an atomic check.
+
+A slow frame's breakdown (`FrameProfiler::GetHitch`) is logged at debug level 2 or higher only, through `Logging::WriteDeferred`: a background writer thread, started on first use, writes it so the dump does not cost the next frames. Its queue holds 64 entries and drops the oldest when full; `Logging::Shutdown` writes what is queued and ends the thread.
+
+Test: `RHI.{Vulkan,D3D12}.Smoke.PipelinedRenderingMatchesAndDefersChanges`.
+
 ## Editor views and input
 
 - **Pointer:** `InputSystem::SetCursorShape` (system shapes) or `SetCursorImage` (a shared `Platform::CursorImage`: RGBA8, at most 256 pixels a side, hot spot inside) holds until changed; setting a shape drops the image. The engine applies it once a frame after the update. `Window` caches one OS cursor per shape and per distinct image (64 images at most) and compares against the platform's current cursor, so a cursor changed elsewhere is put back.

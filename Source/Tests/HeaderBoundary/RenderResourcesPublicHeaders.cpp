@@ -70,7 +70,7 @@ static_assert(!std::is_copy_constructible_v<Swim::Render::GpuScene>);
 static_assert(sizeof(Swim::Render::GpuInstanceRecord) == 64 && sizeof(Swim::Render::GpuTransformRecord) == 96);
 static_assert(sizeof(Swim::Render::RenderAffine) == 48);
 static_assert(!std::is_copy_constructible_v<Swim::Render::GpuVisibility>);
-static_assert(sizeof(Swim::Render::GpuViewRecord) == 192);
+static_assert(sizeof(Swim::Render::GpuViewRecord) == 208);
 static_assert(Swim::Render::CanonicalDepthConvention == Swim::Render::DepthConvention::ReverseZ);
 static_assert(sizeof(Swim::Render::VisibilityStats) == 80);
 static_assert(
@@ -94,7 +94,7 @@ static_assert(Swim::Render::ForwardPlusRenderer::NormalFormat == Swim::Rhi::Form
 	Swim::Render::ForwardPlusRenderer::IndirectFormat == Swim::Rhi::Format::RGBA16Float);
 static_assert(Swim::Render::ForwardPlusRenderer::ReflectanceFormat == Swim::Rhi::Format::RGBA16Float &&
 	Swim::Render::ForwardPlusRenderer::SpecularFormat == Swim::Rhi::Format::RGBA16Float);
-static_assert(sizeof(Swim::Render::GpuScreenSpaceParams) == 448 && Swim::Render::ScreenSpaceCompositeBindings::Count == 17 &&
+static_assert(sizeof(Swim::Render::GpuScreenSpaceParams) == 448 && Swim::Render::ScreenSpaceCompositeBindings::Count == 18 &&
 	Swim::Render::ScreenSpaceReflectionBindings::Count == 11);
 static_assert(Swim::Render::MaxAoSlices == 4 && Swim::Render::MaxAoSteps == 8);
 static_assert(Swim::Render::MaxReflectionSteps == 256 && Swim::Render::MaxReflectionRefineSteps == 8);

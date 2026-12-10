@@ -1,5 +1,6 @@
 #include "Engine/Systems/Scene/SceneSystem.h"
 
+#include "Engine/Runtime/FrameProfiler.h"
 #include "Engine/Systems/Scene/SceneCommandBuffer.h"
 
 #include <iostream>
@@ -201,6 +202,19 @@ namespace Engine
 		if (activeScene && !IsLoading())
 		{
 			activeScene->InternalSceneUpdate(dt);
+
+			if (services.Profiler && services.Profiler->IsMeasuring())
+			{
+				{
+					FrameProfiler::Scope scope(*services.Profiler, "Scene: scene update");
+					activeScene->Update(dt);
+				}
+
+				FrameProfiler::Scope scope(*services.Profiler, "Scene: timers");
+				activeScene->InternalScenePostUpdate(dt);
+				return;
+			}
+
 			activeScene->Update(dt);
 			activeScene->InternalScenePostUpdate(dt);
 		}

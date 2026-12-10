@@ -193,14 +193,13 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	{
 		discard;
 	}
-	const SamplerState materialSampler = Samplers[NonUniformResourceIndex(material.MaterialSampler)];
 	StandardPbrTexels texels;
-	texels.BaseColor = Textures[NonUniformResourceIndex(material.BaseColorTexture)].Sample(materialSampler, input.Uv);
-	texels.MetallicRoughness = Textures[NonUniformResourceIndex(material.MetallicRoughnessTexture)].Sample(materialSampler, input.Uv).rgb;
+	texels.BaseColor = ForwardMaterialTexel(material, material.BaseColorTexture, input.Uv, uvDx, uvDy);
+	texels.MetallicRoughness = ForwardMaterialTexel(material, material.MetallicRoughnessTexture, input.Uv, uvDx, uvDy).rgb;
 	texels.HasNormal = material.NormalTexture != 0;
-	texels.TangentNormal = Textures[NonUniformResourceIndex(material.NormalTexture)].Sample(materialSampler, input.Uv).rgb * 2.0 - 1.0;
-	texels.Occlusion = Textures[NonUniformResourceIndex(material.OcclusionTexture)].Sample(materialSampler, input.Uv).r;
-	texels.Emissive = Textures[NonUniformResourceIndex(material.EmissiveTexture)].Sample(materialSampler, input.Uv).rgb;
+	texels.TangentNormal = ForwardMaterialTexel(material, material.NormalTexture, input.Uv, uvDx, uvDy).rgb * 2.0 - 1.0;
+	texels.Occlusion = ForwardMaterialTexel(material, material.OcclusionTexture, input.Uv, uvDx, uvDy).r;
+	texels.Emissive = ForwardMaterialTexel(material, material.EmissiveTexture, input.Uv, uvDx, uvDy).rgb;
 
 	const float3 normal = normalize(input.Normal);
 	const float3 tangent = normalize(input.Tangent.xyz - normal * dot(normal, input.Tangent.xyz) + float3(1.0e-20, 0.0, 0.0));
@@ -296,6 +295,8 @@ void fragmentMain(VertexOutput input, bool rasterFrontFacing : SV_IsFrontFace)
 	float coverage = 1.0;
 #endif
 	const StandardMaterialParameters material = ForwardMaterial(input.Material);
+	const float2 uvDx = ddx(input.Uv); // Before any discard.
+	const float2 uvDy = ddy(input.Uv);
 	const bool frontFacing = rasterFrontFacing != (input.Mirrored != 0u);
 #if FORWARD_BACK_DEPTH
 	if (frontFacing)
@@ -310,9 +311,7 @@ void fragmentMain(VertexOutput input, bool rasterFrontFacing : SV_IsFrontFace)
 #endif
 	if ((material.Flags & StandardMaterialFlagAlphaMask) != 0)
 	{
-		const SamplerState materialSampler = Samplers[NonUniformResourceIndex(material.MaterialSampler)];
-		const float alpha =
-			material.BaseColorFactor.a * Textures[NonUniformResourceIndex(material.BaseColorTexture)].Sample(materialSampler, input.Uv).a;
+		const float alpha = material.BaseColorFactor.a * ForwardMaterialTexel(material, material.BaseColorTexture, input.Uv, uvDx, uvDy).a;
 #if FORWARD_DEPTH_COVERAGE
 		coverage = ForwardAlphaCoverage(alpha, material.AlphaCutoff, fwidth(alpha));
 		if (coverage <= 0.0)

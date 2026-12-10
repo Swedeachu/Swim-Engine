@@ -33,13 +33,14 @@ namespace Swim::RhiVulkan
 			if (view.GetNativeHandle() == 0 || !HasTextureUsage(desc.Usage, Rhi::TextureUsage::Storage) ||
 				desc.Samples != Rhi::SampleCount::X1 ||
 				(desc.Dimension != Rhi::TextureDimension::Texture2D && desc.Dimension != Rhi::TextureDimension::TextureCube) ||
-				viewDesc.Dimension != Rhi::TextureViewDimension::Texture2D || viewDesc.MipLevelCount != 1 ||
-				viewDesc.ArrayLayerCount != 1 || aspect != VK_IMAGE_ASPECT_COLOR_BIT || !Rhi::IsStorageTextureFormat(format) ||
-				format != binding.StorageTextureFormat || format != desc.PixelFormat || viewDesc.BaseMipLevel >= desc.MipLevels ||
-				viewDesc.BaseArrayLayer >= desc.ArrayLayers)
+				viewDesc.Dimension != binding.SampledDimension || viewDesc.MipLevelCount != 1 || viewDesc.ArrayLayerCount == 0 ||
+				(viewDesc.Dimension == Rhi::TextureViewDimension::Texture2D && viewDesc.ArrayLayerCount != 1) ||
+				aspect != VK_IMAGE_ASPECT_COLOR_BIT || !Rhi::IsStorageTextureFormat(format) || format != binding.StorageTextureFormat ||
+				format != desc.PixelFormat || viewDesc.BaseMipLevel >= desc.MipLevels || viewDesc.BaseArrayLayer >= desc.ArrayLayers ||
+				viewDesc.ArrayLayerCount > desc.ArrayLayers - viewDesc.BaseArrayLayer)
 			{
-				throw std::invalid_argument("Storage descriptors require a matching typed, single-sampled 2D color view of one mip and "
-											"layer (of a 2D or cube texture)");
+				throw std::invalid_argument("Storage descriptors require a matching typed, single-sampled color view of one mip: 2D (one "
+											"layer) or 2D array, as the shader declares (of a 2D or cube texture)");
 			}
 
 			required = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;

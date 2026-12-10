@@ -7,6 +7,8 @@
 #include "Engine/Input/InputNames.h"
 #include "Engine/IO/Pack.h"
 #include "Engine/Logging/Log.h"
+#include "Engine/Runtime/GpuDriverProfile.h"
+#include "Engine/Runtime/ProcessPriority.h"
 #include "Engine/Math/VectorMath.h"
 #include "Engine/Components/Transform.h"
 #include "Engine/Runtime/UiRuntime.h"
@@ -22,6 +24,7 @@
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
+#include "Engine/Systems/Renderer/Runtime/PipelineCheck.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/RenderDevice.h"
@@ -45,12 +48,14 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <optional>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace
 {
@@ -167,6 +172,14 @@ namespace Engine
 
 	SwimEngine::SwimEngine(EngineConfig configValue) : config(std::move(configValue)), stateMachine(EngineState::Playing)
 	{
+		if (const char* wait = std::getenv("SWIM_PIPELINED_GPU_WAIT"); wait && *wait)
+		{
+			const std::string_view value(wait);
+			config.PipelinedWait = value == "launch" ? PipelinedGpuWait::BeforeLaunch
+				: value == "join"					 ? PipelinedGpuWait::AtJoin
+													 : PipelinedGpuWait::RenderJob;
+		}
+
 		graphicsBackend = ResolveGraphicsBackend(config.Graphics);
 		physicsBackend = ResolvePhysicsBackend(config.Physics, PhysXCompiled, JoltCompiled);
 		platformSystem = std::make_unique<Swim::Platform::PlatformSystem>();
@@ -408,9 +421,31 @@ namespace Engine
 
 	int SwimEngine::InitCoreServices()
 	{
+		if (config.HighPriority && config.Render)
+		{
+			ApplyGameProcessPriority();
+
+			// The driver profile is persistent, so only windowed runs write it (never headless
+			// tests); SWIM_GPU_DRIVER_PROFILE=off skips it, =dry only reports what would change.
+			const char* profileMode = std::getenv("SWIM_GPU_DRIVER_PROFILE");
+			const std::string mode = profileMode ? profileMode : "";
+
+			if (config.Present != PresentMode::Headless && mode != "off")
+			{
+				const auto profile = ApplyGpuDriverProfile(mode == "dry");
+
+				if (Logging::GetDebugLevel() >= 2)
+				{
+					Logging::Write(Logging::Level::Debug, "[Engine] GPU driver profile: " + profile.Summary);
+				}
+			}
+		}
+
 		jobSystem = std::make_unique<Swim::Jobs::JobSystem>();
 		Swim::Jobs::JobSystemDesc jobDesc{};
 		jobDesc.BlockingThreads = 1;
+		jobDesc.WorkerThreads = config.JobWorkers;
+		jobDesc.LowerWorkerPriority = config.LowerJobWorkerPriority;
 
 		if (!jobSystem->Initialize(jobDesc))
 		{
@@ -588,6 +623,7 @@ namespace Engine
 				engineWindow->SetRelativeMouseMode(captured);
 			}
 		};
+		services.Profiler = &profiler;
 		sceneSystem->SetServices(std::move(services));
 
 		if (!config.StartupScene.empty())
@@ -709,10 +745,12 @@ namespace Engine
 			deviceDesc.VSync = config.VSync;
 			deviceDesc.FramesInFlight = config.FramesInFlight;
 			deviceDesc.Adapter = config.Adapter;
+			deviceDesc.HighPriority = config.HighPriority;
 			deviceDesc.AsyncPresent = config.PresentThread;
 			deviceDesc.DeferPresent = config.DeferPresent;
 			deviceDesc.SplitPresent = static_cast<RenderDeviceDesc::Split>(config.SplitPresent);
 			deviceDesc.Validation = config.Validation;
+			deviceDesc.SyncValidation = config.SyncValidation;
 			renderDevice = std::make_unique<RenderDevice>(deviceDesc);
 			std::cout << "[Render] " << renderDevice->GetAdapterInfo().Name << " (" << renderDevice->GetAdapterInfo().DriverName << "), "
 					  << (renderDevice->IsHeadless() ? "headless" : "swapchain")
@@ -782,6 +820,10 @@ namespace Engine
 		}
 
 		renderServices.Renderer = frameRenderer.get();
+		renderServices.Defer = [this](std::function<void()> change)
+		{
+			DeferRender(std::move(change));
+		};
 		renderServices.Meshes = &frameRenderer->GetMeshes();
 		renderServices.Materials = &frameRenderer->GetMaterials();
 		renderServices.Settings = &frameRenderer->GetSettings();
@@ -789,6 +831,11 @@ namespace Engine
 		if (const auto* budget = commandRegistry ? commandRegistry->FindVariable("render_upload_budget_mb") : nullptr)
 		{
 			renderServices.Settings->StreamingUploadBudget = std::uint64_t(budget->GetInt()) << 20;
+		}
+
+		if (const auto* interval = commandRegistry ? commandRegistry->FindVariable("render_gpu_timing_interval") : nullptr)
+		{
+			renderServices.Settings->GpuTimingInterval = static_cast<std::uint32_t>(interval->GetInt());
 		}
 		renderServices.Stats = &frameRenderer->GetStats();
 
@@ -821,7 +868,8 @@ namespace Engine
 		std::cout << "[Render] frame " << s.Frame << ": " << s.Width << "x" << s.Height << ", CPU " << s.CpuMilliseconds << " ms, GPU "
 				  << (s.GpuTimingsAvailable ? std::to_string(s.GpuMilliseconds) + " ms" : std::string("n/a")) << " (" << s.Passes
 				  << " passes), probes " << s.ReflectionProbes << " active / " << s.ReflectionProbeFaces << " faces captured, shadow views "
-				  << s.ShadowViewsRendered << " rendered / " << s.ShadowViews << ", casters " << s.ShadowCasters << "\n";
+				  << s.ShadowViewsRendered << " rendered / " << s.ShadowViews << ", casters " << s.ShadowCasters
+				  << ", forward targets " << s.ForwardTargets << ", MSAA " << s.MsaaSamples << "\n";
 
 		for (std::uint32_t i = 0; i < s.TopPassCount; ++i)
 		{
@@ -1035,7 +1083,15 @@ namespace Engine
 		lastTickStart = tickStart;
 		haveLastTick = true;
 
-		if (profiler.EndFrame())
+		const bool profileCompleted = profiler.EndFrame();
+
+		if (!profiler.GetHitch().empty() && Logging::GetDebugLevel() >= 2)
+		{
+			// Written off the frame thread: a synchronous dump would show up in the next frames.
+			Logging::WriteDeferred(Logging::Level::Debug, profiler.GetHitch());
+		}
+
+		if (profileCompleted)
 		{
 			const auto& report = profiler.GetReport();
 			std::cout << FrameProfiler::Summary(report, benchSteps.empty() ? 12 : 4);
@@ -1313,6 +1369,30 @@ namespace Engine
 			frameRenderer->BeginFrame();
 		}
 
+		// Pipelined: the frame simulated last tick is extracted and starts rendering on its
+		// job, and this tick's simulation runs beside it (scene switches above, and everything
+		// else that touches the renderer, happen while no frame renders).
+		const bool pipelined = config.PipelinedRendering && frameRenderer;
+
+		if (pipelined && pipelineSimulated)
+		{
+			if (renderBridge->GetAttached() != scene)
+			{
+				renderBridge->Attach(scene, sceneSystem->GetActiveSceneId().GetValue());
+			}
+
+			zone.emplace(profiler, "Render bridge (extraction, lights, probes)");
+			renderBridge->Update();
+
+			if (shaderHotReload)
+			{
+				shaderHotReload->Update();
+			}
+
+			zone.reset();
+			StartPipelinedRender(realDelta);
+		}
+
 		zone.emplace(profiler, "UI sync and input");
 
 		SyncUi(scene, realDelta);
@@ -1349,12 +1429,19 @@ namespace Engine
 			audioSystem->Update(realDelta, listener);
 		}
 
-		if (shaderHotReload)
+		if (shaderHotReload && !pipelined)
 		{
 			shaderHotReload->Update();
 		}
 
 		zone.reset();
+
+		if (pipelined)
+		{
+			JoinPipelinedRender();
+			pipelineSimulated = true;
+			return;
+		}
 
 		if (!frameRenderer)
 		{
@@ -1420,7 +1507,23 @@ namespace Engine
 		}
 	}
 
+	// What RenderFrame hands the renderer, owned for as long as the frame renders (a
+	// pipelined frame renders on its job while the next one is simulated).
+	struct SwimEngine::PreparedFrame
+	{
+		RenderFrameInput Input;
+		std::vector<UiDrawItem> Ui; // Pipelined: the UI items, copied (the next frame rebuilds them).
+		std::optional<double> RenderMilliseconds; // Set when the render succeeded.
+	};
+
 	void SwimEngine::RenderFrame(double realDelta)
+	{
+		const auto frame = PrepareRender(realDelta);
+		SubmitRender(*frame);
+		FinishRender(*frame);
+	}
+
+	std::unique_ptr<SwimEngine::PreparedFrame> SwimEngine::PrepareRender(double realDelta)
 	{
 		std::optional<FrameProfiler::Scope> zone;
 		auto& camera = cameraSystem->GetCamera();
@@ -1435,7 +1538,8 @@ namespace Engine
 
 		zone.reset();
 
-		RenderFrameInput input;
+		auto prepared = std::make_unique<PreparedFrame>();
+		RenderFrameInput& input = prepared->Input;
 		auto& render = input.Camera;
 		render.View = camera.GetViewRowMajor();
 		render.Projection = camera.GetProjectionRowMajor();
@@ -1468,6 +1572,22 @@ namespace Engine
 		const bool finalFrame = config.MaxFrames != 0 && totalFrames + 1 >= config.MaxFrames;
 		input.Capture = !pendingCapture.empty() || (finalFrame && !config.CapturePath.empty());
 
+
+		frameRenderer->ExtractFeatures();
+
+		if (config.PipelinedRendering)
+		{
+			prepared->Ui.assign(input.Ui.begin(), input.Ui.end());
+			input.Ui = prepared->Ui;
+		}
+
+		return prepared;
+	}
+
+	void SwimEngine::SubmitRender(PreparedFrame& frame)
+	{
+		auto& input = frame.Input;
+
 		try
 		{
 			const auto renderStart = std::chrono::steady_clock::now();
@@ -1485,9 +1605,7 @@ namespace Engine
 				framePacing->EndFrame();
 			}
 
-			profiler.Add("cpu", "Render (renderer CPU total)",
-				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart).count());
-			RecordFrameProfile(0.0);
+			frame.RenderMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart).count();
 
 			if (rendered && input.Capture)
 			{
@@ -1543,6 +1661,91 @@ namespace Engine
 				std::cerr << "[Render] " << failedFrames << " frames in a row failed; stopping\n";
 				running = false;
 			}
+		}
+	}
+
+	void SwimEngine::FinishRender(const PreparedFrame& frame)
+	{
+		if (frame.RenderMilliseconds)
+		{
+			profiler.Add("cpu", "Render (renderer CPU total)", *frame.RenderMilliseconds);
+			RecordFrameProfile(0.0);
+		}
+	}
+
+	void SwimEngine::DeferRender(std::function<void()> change)
+	{
+		if (renderInFlight)
+		{
+			deferredRender.push_back(std::move(change));
+		}
+		else
+		{
+			change();
+		}
+	}
+
+	void SwimEngine::StartPipelinedRender(double realDelta)
+	{
+		renderingFrame = PrepareRender(realDelta);
+
+		if (config.PipelinedWait == PipelinedGpuWait::BeforeLaunch)
+		{
+			FrameProfiler::Scope scope(profiler, "Wait for the GPU (before the render)");
+			frameRenderer->WaitForFrameSlot();
+		}
+
+		renderInFlight = true;
+		frameRenderer->SetRenderInFlight(true); // The libraries stage their changes until the join.
+
+		if (jobSystem && jobSystem->IsRunning())
+		{
+			renderJob = jobSystem->ScheduleBlocking(
+				[this]
+				{
+					SubmitRender(*renderingFrame);
+				});
+		}
+		else
+		{
+			SubmitRender(*renderingFrame); // No job system: in order, as unpipelined.
+		}
+
+		PipelineCheck::SetSimulating(true);
+	}
+
+	void SwimEngine::JoinPipelinedRender()
+	{
+		if (!renderInFlight)
+		{
+			return;
+		}
+
+		PipelineCheck::SetSimulating(false);
+
+		if (renderJob)
+		{
+			FrameProfiler::Scope scope(profiler, "Wait for the pipelined render");
+			jobSystem->Wait(renderJob);
+			renderJob = {};
+		}
+
+		renderInFlight = false;
+		frameRenderer->SetRenderInFlight(false); // Applies the staged library changes, publishes the stats.
+		FinishRender(*renderingFrame);
+		renderingFrame.reset();
+		auto changes = std::move(deferredRender);
+		deferredRender.clear();
+
+		for (auto& change : changes)
+		{
+			change();
+		}
+
+		if (config.PipelinedWait == PipelinedGpuWait::AtJoin)
+		{
+			FrameProfiler::Scope scope(profiler, "Wait for the GPU (at the join)");
+			frameRenderer->WaitForFrameSlot(); // For the next frame.
 		}
 	}
 
@@ -1799,6 +2002,8 @@ namespace Engine
 
 		started = false;
 		running = false;
+		JoinPipelinedRender();
+		pipelineSimulated = false;
 		int firstError = 0;
 
 		// Before scenes exit: their variables are still registered and get saved.

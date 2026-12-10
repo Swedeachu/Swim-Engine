@@ -2,7 +2,19 @@
 #include "Engine/Memory/ScratchArena.h"
 #include "Tests/Framework/Test.h"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <thread>
@@ -69,6 +81,69 @@ SWIM_TEST("Jobs.JobSystem", "InitializeReservesEveryWorkerSlot")
 	SWIM_CHECK_EQUAL(scoped.Get().GetWorkerSlotCount(), std::uint32_t{ 3 });
 }
 
+#if defined(_WIN32)
+SWIM_TEST("Jobs.JobSystem", "WorkerCountOverrideAndLowerWorkerPriority")
+{
+	// The environment sets the default count only; an explicit count wins; junk is ignored.
+	_putenv_s("SWIM_JOB_WORKERS", "3");
+	{
+		ScopedJobSystem scoped(0);
+		SWIM_REQUIRE(scoped.IsInitialized());
+		SWIM_CHECK_EQUAL(scoped.Get().GetWorkerThreadCount(), std::uint32_t{ 3 });
+	}
+	{
+		ScopedJobSystem scoped(2);
+		SWIM_REQUIRE(scoped.IsInitialized());
+		SWIM_CHECK_EQUAL(scoped.Get().GetWorkerThreadCount(), std::uint32_t{ 2 });
+	}
+	_putenv_s("SWIM_JOB_WORKERS", "lots");
+	{
+		ScopedJobSystem scoped(0);
+		SWIM_REQUIRE(scoped.IsInitialized());
+		SWIM_CHECK(scoped.Get().GetWorkerThreadCount() >= 1);
+	}
+	_putenv_s("SWIM_JOB_WORKERS", "");
+
+	// Lowered: compute workers run below normal; the calling thread keeps its priority.
+	Swim::Jobs::JobSystem jobs;
+	Swim::Jobs::JobSystemDesc desc{};
+	desc.WorkerThreads = 2;
+	desc.LowerWorkerPriority = true;
+	SWIM_REQUIRE(jobs.Initialize(desc));
+	std::atomic<int> lowered{ 0 };
+	std::atomic<int> normal{ 0 };
+	std::vector<Swim::Jobs::JobHandle> handles;
+	const std::thread::id caller = std::this_thread::get_id();
+
+	for (int i = 0; i < 64; ++i)
+	{
+		handles.push_back(jobs.CreateJob([&](std::uint32_t)
+		{
+			if (std::this_thread::get_id() == caller)
+			{
+				return; // The caller helping while it waits.
+			}
+
+			std::this_thread::sleep_for(std::chrono::microseconds(200));
+			(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_BELOW_NORMAL ? lowered : normal).fetch_add(1);
+		}));
+		jobs.Submit(handles.back());
+	}
+
+	std::this_thread::sleep_for(std::chrono::milliseconds(50)); // The workers take the jobs.
+
+	for (auto& handle : handles)
+	{
+		jobs.Wait(handle);
+	}
+
+	SWIM_CHECK(lowered.load() > 0);
+	SWIM_CHECK_EQUAL(normal.load(), 0);
+	SWIM_CHECK_EQUAL(GetThreadPriority(GetCurrentThread()), THREAD_PRIORITY_NORMAL);
+	jobs.Shutdown();
+}
+#endif
+
 SWIM_TEST("Jobs.JobSystem", "DependenciesOrderExecution")
 {
 	ScopedJobSystem scoped;
@@ -120,6 +195,24 @@ SWIM_TEST("Jobs.JobSystem", "ParallelForCoversEveryElement")
 	}
 
 	SWIM_CHECK(everyElementWritten);
+}
+
+SWIM_TEST("Jobs.JobSystem", "ParallelForSplitsIntoAFewChunksEvenOnManyWorkers")
+{
+	// Many workers would otherwise split a set into workers * (workers - 1) partitions,
+	// enough to overflow the submitting thread's task queue into inline execution.
+	ScopedJobSystem scoped(16);
+	SWIM_REQUIRE(scoped.IsInitialized());
+	std::atomic<std::uint32_t> calls{ 0 };
+	std::atomic<std::size_t> covered{ 0 };
+	scoped.Get().ParallelFor(100000, 1, [&](std::size_t begin, std::size_t end, std::uint32_t)
+	{
+		calls.fetch_add(1);
+		covered.fetch_add(end - begin);
+	});
+	SWIM_CHECK_EQUAL(covered.load(), std::size_t(100000));
+	SWIM_CHECK(calls.load() <= Swim::Jobs::JobSystem::MaxParallelForTasks);
+	SWIM_CHECK(calls.load() >= 2u);
 }
 
 SWIM_TEST("Jobs.JobSystem", "MainThreadJobsRunWithRewoundScratch")

@@ -8,17 +8,17 @@
 >
 > **Physics direction:** gameplay talks only to Swim physics contracts. PhysX and Jolt are selectable backend implementations.
 >
-> **Shader direction:** Slang is the canonical source language/compiler stack for all first-party shaders. Vulkan consumes Slang-generated SPIR-V (the runtime set is deployed as `Shaders/Runtime`). Future D3D12 consumes DXIL. Metal support is added when the Slang/Metal path is sufficiently mature.
+> **Shader direction:** Slang is the canonical source language/compiler stack for all first-party shaders. Vulkan consumes Slang-generated SPIR-V and D3D12 consumes Slang-generated DXIL (the runtime set is deployed as `Shaders/Runtime`). Metal support is added when the Slang/Metal path is sufficiently mature.
 
 ---
 
 **2026-09-30 cleanup:** cooked-model instantiation moved to the engine scene system; document-owned UI callbacks replaced gameplay bindings; built-in and custom widgets share a typed factory registry; themes support named class builders; runtime shader deployment and required-program diagnostics derive from build registration; parsed shader artifacts are cached; archived code is `.txt` history with a CMake exclusion guard. See [EngineCleanup-2026-09-30.md](EngineCleanup-2026-09-30.md) for API examples and validation.
 
-## Current implementation snapshot — 2026-09-25
+## Current implementation snapshot — 2026-12-08
 
 This section is the short authoritative status summary for the current repository. Detailed historical checkpoints remain below because they explain why particular contracts exist, but this snapshot should be read first when deciding what to work on next.
 
-**Runtime integration status (Phases 22 and 23, 2026-09-25):** `Swim Engine` now runs the modern stack end to end. The RHI Vulkan device and swapchain (or headless target) feed a `FrameRenderer` that owns one RenderGraph per frame: residency, GPU scene, GPU visibility, Forward+, shadows, environment, post, TAA, screen-space effects, particles, skinning and UI. The sandbox demo scene exercises all of them from a UI control panel. OpenGL, the editor, the transitional `Engine::VulkanRenderer` and the legacy pools are archived under `Deprecated/`. See [Engine runtime](EngineRuntime.md). The assembled runtime is validated on Linux with SwiftShader (headless captures and the headless engine tests; see the [validation record](validation/Phase22-23-2026-09-25.md)). Desktop validation under the four profiles, Windows builds of the new runtime and the 1080p budgets are still open.
+**Runtime integration status (updated 2026-12-08):** `Swim Engine` runs the modern stack end to end on Vulkan or D3D12 (`--graphics=vulkan|d3d12`, D3D12 since 2026-11-27). The RHI device and swapchain (or headless target) feed a `FrameRenderer` that owns one RenderGraph per frame: residency, GPU scene, GPU visibility, Forward+, shadows, environment, post, TAA, screen-space effects, particles, skinning and UI. The sandbox demo scene exercises all of them from a UI control panel. OpenGL, the editor, the transitional `Engine::VulkanRenderer` and the legacy pools are archived under `Deprecated/`. See [Engine runtime](EngineRuntime.md). The assembled runtime is validated on Linux with SwiftShader (headless captures and the headless engine tests; see the [validation record](validation/Phase22-23-2026-09-25.md)). Windows builds run the runtime on both backends, and the engine recovers from device loss (2026-12-07). Audio runs through `AudioSystem` (2026-11-23) with effect chains on voices and buses (2026-12-05). Desktop validation under the four profiles and the 1080p budgets are still open.
 
 | Area | Runtime status |
 | --- | --- |
@@ -27,21 +27,24 @@ This section is the short authoritative status summary for the current repositor
 | Scene/behaviours/tags | Active: scene catalog and ids, command buffer, scene-owned transforms, behaviours with state masks, real-time behaviours and state hooks, hashed multi-tags with a scene index, names, Stop reset through `SceneSystem`. The fly camera is a runtime behaviour. |
 | Physics | Active: generic physics with PhysX or Jolt (`--physics`), fixed-step collision callbacks to behaviours, and raycasts resolved to entities. |
 | Jobs/memory/IO/assets | Active: enkiTS jobs, mimalloc, frame arena, async IO, the cooked `.sasset` path, and `AssetResidencyService` streaming procedural and cooked meshes and textures into `GeometryHeap`/`TextureResidency`. |
-| Rendering | Active through `FrameRenderer`: GPU scene extraction (`SceneRenderBridge`), GPU frustum/LOD visibility with two-phase HZB occlusion of the main view (2026-12-07; `RenderSettings::Occlusion`, toggle `visibility.occlusion`) and indirect draws (zero-filled fallback on SwiftShader), clustered Forward+ (opaque and sorted transparent), cascaded/spot/point shadows, a procedural sky with GPU-built IBL, post (auto exposure, bloom, grading, tone mapping), TAA, GTAO/SSR/fog, GPU particles and compute skinning. |
+| Rendering | Active through `FrameRenderer` on Vulkan or D3D12 (selected at startup), with device-loss recovery: GPU scene extraction (`SceneRenderBridge`), GPU frustum/LOD visibility with two-phase HZB occlusion of the main view (2026-12-07; `RenderSettings::Occlusion`, toggle `visibility.occlusion`) and indirect draws (zero-filled fallback on SwiftShader), clustered Forward+ (opaque and sorted transparent), cascaded/spot/point shadows, a procedural sky with GPU-built IBL, post (auto exposure, bloom, grading, tone mapping), TAA, GTAO/SSR/fog, GPU particles and compute skinning. |
 | Text/UI | Active through `UiRuntime`: screen overlays, world panels and billboards from `UiCanvas` components, routed input (pointer, keyboard, text, gamepad) and the `UiRenderer` pass. Render-surface canvases are not routed yet. |
 | Animation | Compute skinning is active (a procedural palette drives the sandbox tentacles). The CPU animation runtime (item 78) is not constructed by any scene yet. |
-| Shaders | Active: the Slang runtime set (38 programs) compiled at build time and deployed as `Shaders/Runtime`. |
+| Audio | Active: `AudioSystem` on miniaudio (device, null and off outputs), voices with handles, streaming, 3D sources and a camera listener, buses with saved volumes, sound groups, events, the `SoundEmitter` behaviour, UI sounds, and `AudioEffectChain` effects (filters, EQ, reverb, delay, distortion, bitcrush, dynamics, modulation, pitch) on voices and buses. See [Phase 21](#phase-21--audio). |
+| Shaders | Active: the Slang runtime set compiled at build time to SPIR-V and DXIL and deployed as `Shaders/Runtime`. |
 | Commands | Active command registry: engine commands (play, pause, step, timescale, scene, reload, capture, camera, quit) and scene-registered commands. |
 
-### Next work, in order (decided 2026-09-25)
+### Next work, in order (decided 2026-09-25, status 2026-12-08)
 
 The UI widget set is complete (below). The work that follows is ordered; each step starts only when the previous one is done:
 
 1. ✅ **Retire OpenGL and the editor** ([Phase 22](#phase-22--retire-opengl-and-the-editor-keep-engine-state-tags-pause-and-behaviors)): delete the OpenGL renderer and the editor systems (gizmos, editor camera, gizmo behaviours, `Editing` state plumbing), while keeping and improving what the runtime needs — engine state, object tags, simulation pausing and behaviours.
-2. ✅ (runtime and demo in place; desktop validation open) **Assemble the modern engine and the sandbox demo** ([Phase 23](#phase-23--engine-assembly-and-the-sandbox-demo)): the runtime constructs the new systems (RHI Vulkan, RenderGraph, GPU Scene, visibility, Forward+, shadows, post, TAA, particles, skinning, UI), the transitional `Engine::VulkanRenderer` and legacy pools go away, and one real sandbox scene demonstrates everything with UI controls: a physics and rendering playground, lighting and shadows, play/pause/step, the same movable camera. It shows where the engine stands and what needs fixing.
+2. ✅ (runtime and demo in place, Windows and Linux; desktop validation under the four profiles open) **Assemble the modern engine and the sandbox demo** ([Phase 23](#phase-23--engine-assembly-and-the-sandbox-demo)): the runtime constructs the new systems (RHI Vulkan, RenderGraph, GPU Scene, visibility, Forward+, shadows, post, TAA, particles, skinning, UI), the transitional `Engine::VulkanRenderer` and legacy pools go away, and one real sandbox scene demonstrates everything with UI controls: a physics and rendering playground, lighting and shadows, play/pause/step, the same movable camera. It shows where the engine stands and what needs fixing.
 3. **Assets, level streaming and LODs** ([Phase 24](#phase-24--asset-handling-level-streaming-and-lods)).
-4. **Audio** ([Phase 21](#phase-21--audio)), after the scene exists to test it: miniaudio behind a Swim API, real-time effects, callbacks from physics contacts and gameplay events, sound groups.
-5. **Gameplay API pass** ([Phase 25](#phase-25--gameplay-api-pass-documented-not-scheduled)): documented now, done later.
+4. ✅ (core and effects done 2026-11-23 to 2026-12-05; snapshots, ducking, occlusion and contact mapping open) **Audio** ([Phase 21](#phase-21--audio)), after the scene exists to test it: miniaudio behind a Swim API, real-time effects, callbacks from physics contacts and gameplay events, sound groups.
+5. **Gameplay API pass** ([Phase 25](#phase-25--gameplay-api-pass-documented-not-scheduled)): documented now, done later. Behaviour timers, coroutines, events and queries are already in (2026-11-23).
+
+Audio was done before Phase 24, out of the original order; Phase 24 is the next unstarted step.
 
 The critical-path ladder for these steps is [35.9](#359-engine-assembly-and-gameplay-next-in-this-order).
 
@@ -469,7 +472,7 @@ This ordering is not cosmetic. It prevents the engine from building a modern ren
 - [x] No new code reaches through `SwimEngine::GetInstance()` to discover dependencies.
 - [x] No new public generic header includes Win32, Vulkan, OpenGL, PhysX, Jolt, SDL implementation details, or source-importer types.
 - [ ] Source import is never the normal shipping runtime asset path.
-- [ ] OpenGL compatibility never lowers the design of the modern RHI.
+- [x] ~~OpenGL compatibility never lowers the design of the modern RHI.~~ *(Moot: OpenGL was removed in Phase 22.)*
 
 ### 0.2 File organization rule: no monolithic implementation files
 
@@ -929,8 +932,6 @@ Rules:
 | GLM | `1.0.3` | engine math | yes | Public engine dependency. |
 | EnTT | `v4.0.0` | scene/ECS implementation | yes | Header-only public engine dependency, built with `ENTT_USE_ATOMIC`; backend types must not leak into ECS contracts. |
 | nlohmann/json | `3.10.4` single header + SHA-256 | editable config/tool/legacy scene interchange | yes while those paths use it | Verified release header avoids Windows path/cache issues. |
-| GLAD | `v2.0.8` generated loader | legacy OpenGL backend | yes while legacy backend ships | Must eventually live only in the OpenGL implementation target. |
-| OpenGL | Windows/system API | legacy OpenGL backend | yes while legacy backend ships | No source-import responsibility. |
 | Vulkan-Headers | system Vulkan SDK | `Swim::RhiVulkan` | yes | Header/API definitions are private to the Vulkan implementation target. The modern backend does not link the Vulkan loader directly. |
 | volk | `vulkan-sdk-1.4.363.0` | `Swim::RhiVulkan` | yes | Namespaced static meta-loader/dispatch tables so the modern backend can coexist temporarily with the legacy directly-linked Vulkan path without symbol collisions. |
 | vk-bootstrap | `v1.4.368` | `Swim::RhiVulkan` | yes | Instance, physical-device, logical-device, and queue bootstrap only; Swim still owns required feature/adapter policy. |
@@ -945,7 +946,7 @@ Rules:
 
 `no*` means the normal compiled-asset runtime does not need the dependency; a development build with in-process auto-cooking may intentionally include the asset compiler.
 
-Build/tool dependencies are separate from linked engine libraries: CMake requires `3.25+`; CPM.cmake is pinned to `0.40.8`; Git is used for immutable dependency-cache validation and PhysX worktree setup; Python 3 is required by GLAD/PhysX upstream generation; Slang `2026.22.1` is fetched as a hash-verified compiler SDK for deterministic `.slang` -> SPIR-V/GLSL/reflection builds. The old first-party DXC/HLSL shader path is retired. These tools do not become runtime library dependencies.
+Build/tool dependencies are separate from linked engine libraries: CMake requires `3.25+`; CPM.cmake is pinned to `0.40.8`; Git is used for immutable dependency-cache validation and PhysX worktree setup; Python 3 is required by PhysX upstream generation; Slang `2026.22.1` is fetched as a hash-verified compiler SDK for deterministic `.slang` -> SPIR-V/DXIL/reflection builds, with DXIL produced through a pinned DXC (`cmake/DxcDependencies.cmake`). The old first-party HLSL shader sources are retired. These tools do not become runtime library dependencies.
 
 ### 4.3 Build graph and CMake invariants
 
@@ -989,12 +990,12 @@ Two rules kept the collapse safe against duplicate-symbol link errors: (1) a mod
 ```text
 Build-time availability
     Vulkan backend: enabled
-    OpenGL legacy backend: enabled
+    D3D12 backend: enabled (Windows)
     PhysX backend: enabled
     Jolt backend: enabled
 
 Runtime selection
-    GraphicsBackend::Vulkan
+    GraphicsBackend::Vulkan / GraphicsBackend::D3D12
     PhysicsBackend::PhysX / PhysicsBackend::Jolt
 ```
 
@@ -1248,7 +1249,6 @@ enum class GraphicsBackend
 {
     Auto,
     Vulkan,
-    OpenGLLegacy,
     D3D12,
     Metal
 };
@@ -1272,7 +1272,7 @@ Command-line examples:
 
 ```text
 --graphics=vulkan
---graphics=opengl
+--graphics=d3d12
 --physics=physx
 --physics=jolt
 ```
@@ -1841,8 +1841,7 @@ A mesh asset should contain CPU/runtime metadata such as:
 
 A mesh asset should **not** contain:
 
-- `VkBuffer`;
-- OpenGL buffer IDs;
+- `VkBuffer` or `ID3D12Resource`;
 - permanent mega-buffer offsets;
 - renderer pointers;
 - upload side effects in its constructor.
@@ -2189,7 +2188,7 @@ Do not give every component a pointer to the entire engine.
 
 ### Remove renderer pointers from Scene
 
-A scene should not store `VulkanRenderer`, `OpenGLRenderer`, or backend-specific renderer state.
+A scene should not store a renderer or backend-specific renderer state.
 
 Rendering observes/extracts from scenes through a render extraction step.
 
@@ -2219,7 +2218,7 @@ Recommended modern convention:
 - renderer controls viewport orientation/front-face handling;
 - adopt reverse-Z when the modern depth pipeline is established, before HZB/occlusion code depends on depth semantics. *(Decided 2026-09-23: the modern renderer uses reverse-Z with `D32Float`, clear 0, `GreaterEqual` and infinite-far perspective; see `Renderer/Visibility/DepthConvention.h` and [GPU visibility](GpuVisibility.md#depth-convention-the-item-50-gate).)*
 
-Vulkan, D3D12, and Metal should adapt at the RHI/backend boundary rather than modifying Camera math. Legacy OpenGL 4.6 can use clip-control/backend adjustments where necessary.
+Vulkan, D3D12, and Metal should adapt at the RHI/backend boundary rather than modifying Camera math.
 
 ### Camera/view redesign
 
@@ -2229,7 +2228,7 @@ Create:
 
 - [ ] `CameraComponent` or reusable Camera data;
 - [ ] `RenderView`/`ViewDesc`;
-- [x] per-view frustum; *(OpenGL and Vulkan traversal own independent Frustum instances; BVH queries consume the supplied instance/revision.)*
+- [x] per-view frustum; *(Each view's traversal owns its own Frustum instance; BVH queries consume the supplied instance/revision.)*
 - [x] current/previous view-projection; *(`RenderFeatureView::ViewProjection`/`PreviousViewProjection`, unjittered; the previous one equals the current on a cut or the first frame.)*
 - [ ] viewport/scissor;
 - [x] jitter; *(`RenderFeatureView::Jitter`, NDC, zero with TAA off.)*
@@ -2605,7 +2604,7 @@ Do this before final RHI descriptor/pipeline architecture is locked down.
 - [x] all first-party shader source uses `.slang`; no handwritten `.hlsl` or `.glsl` remains under `Source/Shaders`. The pre-Slang sources are archived at `Deprecated/Shaders/` — outside `Source/`, so no CMake glob can reach them — and the build-layout verifier fails if either a retired source reappears under `Source/Shaders` or the build system references the archive.
 - [x] the old DXC/HLSL first-party compilation path is retired; Slang owns Vulkan shader compilation. The build no longer requires `dxc.exe`.
 - [x] Vulkan runtime output is Slang-generated SPIR-V.
-- [x] OpenGL legacy consumes Slang-generated GLSL compatibility artifacts while it remains supported; handwritten GLSL source is retired.
+- [x] ~~OpenGL legacy consumes Slang-generated GLSL compatibility artifacts while it remains supported~~; handwritten GLSL source is retired. *(OpenGL and the GLSL outputs were removed in Phase 22.)*
 - [x] D3D12 output is DXIL (pinned DXC; `<Name>.dxil` beside the SPIR-V, see [RHI](Rhi.md));
 - [ ] Metal remains a future target and must not be assumed complete until toolchain support is production-ready.
 
@@ -2700,7 +2699,7 @@ Validation: configure and build are green, `SwimTests` runs 129 cases across 36 
 
 The later visual-corruption report is an important reminder that validation-clean SPIR-V is not semantic parity. The source-level audit against `Deprecated/Shaders/Vulkan` found the BaseInstance-relative `SV_InstanceID` migration mismatch described above; the correction is guarded structurally here, but the post-fix visual runtime still needs to be exercised by the normal dependency-enabled Windows build.
 
-Known unrelated issue: the legacy OpenGL renderer fails at startup in `SetPixelFormatForHDC` ("SetPixelFormat failed for multisample format"). This was confirmed pre-existing by building and running the committed baseline, which fails identically. It happens during WGL pixel-format selection, before any shader is loaded, and `SwimEngine` does not link the RHI targets, so it is independent of this work.
+Known unrelated issue at the time (moot since OpenGL was removed in Phase 22): the legacy OpenGL renderer failed at startup in `SetPixelFormatForHDC` ("SetPixelFormat failed for multisample format"). This was confirmed pre-existing by building and running the committed baseline, which fails identically. It happens during WGL pixel-format selection, before any shader is loaded, and `SwimEngine` does not link the RHI targets, so it is independent of this work.
 
 ### Visual Studio parallel-configure checkpoint — 2026-09-04
 
@@ -2720,7 +2719,7 @@ Validation: `msbuild SwimEngine.sln /p:Configuration=Release /m` completes with 
 ### Phase 7 exit criteria
 
 - [x] one Slang shader compiles to Vulkan SPIR-V and reflects its bindings. *(The dependency-enabled bring-up compiles all 22 first-party Slang programs and emits reflection sidecars.)*
-- [x] the same source can produce a legacy OpenGL-consumable artifact for a validation sample where practical. *(The Slang runtime rules emit the isolated legacy GLSL artifacts from `.slang` sources.)*
+- [x] the same source can produce a second backend's artifact. *(Originally GLSL for OpenGL, removed in Phase 22; every runtime program now also compiles to DXIL for D3D12.)*
 - [x] C++/shader parameter layout validation exists. *(The transitional Camera/instance/BVH/decorator/MSDF host structs have explicit size/offset/alignment guards, and runtime Slang compilation locks the DXC-compatible matrix memory convention; later reflection-driven schema generation can replace these manual ABI assertions.)*
 - [x] descriptor/pipeline layout design no longer duplicates binding definitions manually in multiple source files. *(`ShaderProgram` owns the reflected interface; pipeline layouts and descriptor tables derive from it.)*
 
@@ -2842,9 +2841,9 @@ GetNativeTextureHandle()
 
 These APIs are clearly unsafe/backend-specific and never the normal renderer path.
 
-### OpenGL policy
+### Backends
 
-OpenGL is not required to implement this modern RHI.
+Every graphics backend implements this RHI.
 
 Use:
 
@@ -2852,19 +2851,17 @@ Use:
 GraphicsBackend::Vulkan
     -> RHI -> Modern Renderer
 
-GraphicsBackend::D3D12 future
+GraphicsBackend::D3D12
     -> RHI -> Modern Renderer
 
 GraphicsBackend::Metal future
     -> RHI -> Modern Renderer
 
-GraphicsBackend::OpenGLLegacy
-    -> Legacy OpenGL Renderer
 ```
 
-This preserves working OpenGL without poisoning the explicit RHI with GL-era limitations.
+There is no OpenGL backend.
 
-> **Superseded (2026-09-25):** OpenGL is being removed rather than kept as a legacy backend — see [Phase 22](#phase-22--retire-opengl-and-the-editor-keep-engine-state-tags-pause-and-behaviors). `GraphicsBackend::OpenGLLegacy` goes away with it; Vulkan is the only backend until D3D12/Metal seams are needed.
+> **Superseded (2026-09-25):** OpenGL is being removed rather than kept as a legacy backend — see [Phase 22](#phase-22--retire-opengl-and-the-editor-keep-engine-state-tags-pause-and-behaviors). `GraphicsBackend::OpenGLLegacy` went away with it. D3D12 was added behind the same RHI on 2026-11-27.
 
 ### Phase 8 exit criteria
 
@@ -4477,7 +4474,7 @@ World-space text and world-space UI both reuse the shaping/atlas services and th
 
 ## Phase 21 — Audio
 
-**Scheduled after Phases 22–24** (decided 2026-09-25): audio is a simulation-facing system whose value shows only in a real scene — collisions, footsteps, UI and gameplay events — so it starts once the modern engine and the sandbox are assembled (Phase 23) and assets stream (Phase 24). The sandbox then gains an audio playground.
+**Core and effects done (2026-11-23 to 2026-12-05), ahead of Phase 24; the open items below say what is left.** Originally scheduled after Phases 22–24 (decided 2026-09-25): audio is a simulation-facing system whose value shows only in a real scene — collisions, footsteps, UI and gameplay events — so it starts once the modern engine and the sandbox are assembled (Phase 23) and assets stream (Phase 24). The sandbox then gains an audio playground.
 
 Use miniaudio behind a Swim API (miniaudio types never cross the public boundary). miniaudio supplies devices, decoding, resampling, a node graph and basic filters; Swim owns voices, buses, effects, spatialization policy, events and assets.
 
@@ -4493,22 +4490,22 @@ Use miniaudio behind a Swim API (miniaudio types never cross the public boundary
 
 ### Mixing: buses, groups and snapshots
 
-- [ ] *(Volume per bus done: master, music, world, players, ambient and ui, plus `AddBus`, each with a saved `audio_volume_<bus>`. Mute/solo/effects/sends open.)* **Bus graph:** master ← music/SFX/ambience/UI/voice (user-defined), each with volume, mute, solo, an effect chain and sends (e.g. to a reverb return bus).
+- [ ] *(Volume per bus done: master, music, world, players, ambient and ui, plus `AddBus`, each with a saved `audio_volume_<bus>`; effect chains per bus (`SetBusEffects`, 2026-12-05). Mute/solo/sends open.)* **Bus graph:** master ← music/SFX/ambience/UI/voice (user-defined), each with volume, mute, solo, an effect chain and sends (e.g. to a reverb return bus).
 - [x] *(`SoundGroupDesc`: random, random-no-repeat, sequence; volume/pitch variation; instance limit (oldest stopped); cooldown; priority; * and ? file patterns expanded on first play.)* **Sound groups:** a named group of sounds with shared volume, pitch and effects, **instance limits** (per group, per emitter; oldest/quietest/farthest stealing), cooldowns and priority. Groups carry categories for occlusion and ducking.
 - [ ] **Containers** (what an event plays): random (weighted, avoid repeats), sequence, switch (by a parameter such as surface material), blend (by a continuous parameter such as speed), layered.
 - [ ] **Snapshots/mix states:** blended bus volumes and effect parameters (underwater, paused, menu, slow motion); **sidechain ducking** (dialogue ducks music).
-- [ ] **Parameter smoothing:** every volume, pitch and effect parameter ramps per block (no zipper noise); automation from gameplay parameters (RTPC-style).
+- [ ] *(Effect parameters glide over a few milliseconds (`AudioEffectChain::Set`); volume and pitch automation from gameplay parameters is open.)* **Parameter smoothing:** every volume, pitch and effect parameter ramps per block (no zipper noise); automation from gameplay parameters (RTPC-style).
 
 ### Real-time effects (DSP)
 
-Every effect is a Swim node usable on a voice, a group or a bus, with smoothed parameters, deterministic offline processing for tests, and a wet/dry mix:
+Every effect is a Swim node usable on a voice, a group or a bus, with smoothed parameters, deterministic offline processing for tests, and a wet/dry mix. *(2026-12-05: `AudioEffectChain` (`Systems/Audio/AudioEffects.h`) runs one effect library on voices (`PlayParams::Effects`, `SetEffects`), buses (`SetBusEffects`) and offline export with the same code; it never allocates on the audio thread and parameters glide. `Replay.AudioEffects` checks a chain offline.)*
 
-- [ ] **Filters:** low-pass, high-pass, band-pass, notch, peaking and shelving EQ (biquad / state-variable; miniaudio's `ma_lpf`/`ma_hpf`/`ma_bpf` where they fit); resonance (Q) and cutoff automation.
-- [ ] **Reverb:** algorithmic reverb (Freeverb-style comb/all-pass or a feedback delay network) with room size, damping, pre-delay, early reflections, wet/dry; reverb zones in the scene that crossfade by listener position; convolution reverb (impulse responses, partitioned FFT) as a later option.
-- [ ] **Echo/delay:** feedback delay with filtering in the loop, ping-pong stereo, tempo sync, modulated delay (chorus/flanger).
-- [ ] **Static/noise and degradation:** white/pink noise generators, radio/telephone effect (band-pass + saturation + noise), bit-crush and sample-rate reduction, crackle.
-- [ ] **Distortion/saturation**, tremolo, pitch shift.
-- [ ] **Dynamics:** compressor and limiter (the master bus always limits), gate.
+- [ ] *(Done: low-pass, high-pass, band-pass, low/high shelf and parametric peak with Q. Open: notch.)* **Filters:** low-pass, high-pass, band-pass, notch, peaking and shelving EQ (biquad / state-variable; miniaudio's `ma_lpf`/`ma_hpf`/`ma_bpf` where they fit); resonance (Q) and cutoff automation.
+- [ ] *(Done: algorithmic reverb with early reflections and a tail. Open: reverb zones, convolution.)* **Reverb:** algorithmic reverb (Freeverb-style comb/all-pass or a feedback delay network) with room size, damping, pre-delay, early reflections, wet/dry; reverb zones in the scene that crossfade by listener position; convolution reverb (impulse responses, partitioned FFT) as a later option.
+- [x] *(Delay with feedback and left-right bounce, chorus and flanger.)* **Echo/delay:** feedback delay with filtering in the loop, ping-pong stereo, tempo sync, modulated delay (chorus/flanger).
+- [ ] *(Done: bit-crush and sample-rate reduction; the radio effect can be built from band-pass and distortion. Open: noise generators, crackle.)* **Static/noise and degradation:** white/pink noise generators, radio/telephone effect (band-pass + saturation + noise), bit-crush and sample-rate reduction, crackle.
+- [ ] *(Done: distortion (soft, hard, fold) and pitch shift. Open: tremolo.)* **Distortion/saturation**, tremolo, pitch shift.
+- [ ] *(Done: compressor and limiter. Open: a limiter always on the master bus, gate.)* **Dynamics:** compressor and limiter (the master bus always limits), gate.
 - [ ] **Occlusion/obstruction:** physics ray casts (jobified, budgeted, smoothed) between listener and source drive low-pass cutoff and gain; portal/room awareness later.
 
 ### Callbacks from physics and gameplay
@@ -4556,7 +4553,7 @@ Every effect is a Swim node usable on a voice, a group or a bus, with smoothed p
 
 ## Phase 23 — Engine assembly and the sandbox demo
 
-**Runtime and demo delivered 2026-09-25; desktop validation and the items below still open** (see [Engine runtime](EngineRuntime.md) and its findings). Put the modern systems together into the actual runtime and prove them in one real scene. This phase closes item 56 (normal rendering without CPU visible lists) and item 79's runtime wiring, and replaces the transitional renderer.
+**Runtime and demo delivered 2026-09-25; Windows runtime on Vulkan and D3D12 since 2026-11-27; desktop validation under the four profiles and the items below still open** (see [Engine runtime](EngineRuntime.md) and its findings). Put the modern systems together into the actual runtime and prove them in one real scene. This phase closes item 56 (normal rendering without CPU visible lists) and item 79's runtime wiring, and replaces the transitional renderer.
 
 ### Runtime assembly
 
@@ -4935,7 +4932,7 @@ Later add Apple/Android configurations when those ports begin.
 Build/dependency matrix requirements:
 
 - [ ] CMake target-boundary consumer test: a small external-style application links only public Swim targets.
-- [ ] Configuration matrix covers enabled/disabled Vulkan, OpenGL legacy, PhysX, and Jolt combinations where supported.
+- [ ] Configuration matrix covers enabled/disabled Vulkan, D3D12, PhysX, and Jolt combinations where supported.
 - [ ] Generated Slang and asset build dependencies rebuild deterministically from changed source inputs.
 - [ ] No backend/importer library becomes an unintended transitive dependency of generic targets.
 - [x] The runnable test corpus is one program; adding a test requires no CMake change.
@@ -5000,8 +4997,6 @@ Source/Swim/
   Audio/
   Ui/
   Engine/
-  Legacy/
-    OpenGL/
   Tooling/
     EditorBridge/
 
@@ -5087,13 +5082,13 @@ This folder tree is a *source-organization* boundary (§0.2) and stays accurate 
 | `VulkanIndexDraw.*` | Decompose into GeometryHeap, GPU Scene, Visibility, indirect generation, render passes, and debug statistics. Preserve stable-slot/indirect concepts. |
 | `VulkanCubeMap.*` | Replace with Environment render module and generic RHI resources. |
 | `VulkanRenderer.*` | Replace monolith with RenderSystem + RenderGraph + RHI Vulkan implementation modules. |
-| `OpenGL/*` | Keep functional under `Legacy/OpenGL`; remove influence on modern generic data structures. |
+| `OpenGL/*` | Removed in Phase 22 (archived under `Deprecated/`). |
 | `PhysicsSystem.*` | Become generic physics facade/factory; move PhysX creation into backend. |
 | `PhysicsWorld.*` | Split generic world API from PhysX world implementation. |
 | `RigidBody.h` | Remove Px pointers; store generic body handle/config only. |
 | `ParallelUtils.h` | Replace renderer-global pool with general Jobs service; port useful parallel algorithms. |
 | `Source/Shaders/Vulkan/*` | Slang-only first-party Vulkan source; build emits SPIR-V + reflection. |
-| `Source/Shaders/OpenGL/*` | Slang-only source for the isolated legacy backend; build emits GLSL compatibility artifacts. |
+| `Source/Shaders/OpenGL/*` | Removed in Phase 22 with the OpenGL backend. |
 | `Source/Game/*` | Update incrementally to use EngineServices, generic Input, AssetHandle, MaterialHandle, and generic Physics APIs. |
 
 ---
@@ -5208,7 +5203,7 @@ This is the recommended order for actual implementation. Do not skip ahead to a 
 
 ### 35.8 Compatibility and hardening
 
-82. [ ] ~~Move OpenGL under legacy module and make it consume Platform/Input abstractions.~~ *(Superseded 2026-09-25: OpenGL is removed, item 89.)*
+82. [x] ~~Move OpenGL under legacy module and make it consume Platform/Input abstractions.~~ *(Superseded 2026-09-25: OpenGL is removed, item 89.)*
 83. [x] Remove Vulkan/OpenGL behavior from generic Vertex/Texture/Transform/Camera types. *(2026-09-25, Phase 22/23: the legacy `Vertex`/`Texture2D` types are archived, `Transform` lost its screen-space/backend modes and the runtime `Camera` has a single reverse-Z convention.)*
 84. [x] Retire external-editor IPC and disconnected scene-JSON synchronization outside the active tree. *(Archived under `Deprecated/`; future in-process tooling is separate work, not reactivation of this transport.)*
 85. [ ] ~~Move gizmos/editor camera to tooling/debug module.~~ *(Superseded 2026-09-25: gizmos are removed and the camera becomes a runtime behaviour, item 90.)*
@@ -5224,7 +5219,7 @@ This is the recommended order for actual implementation. Do not skip ahead to a 
 92. [x] Assemble the modern runtime (`FrameRenderer`, residency, GPU Scene extraction, visibility, Forward+, shadows, post, TAA, screen-space effects, particles, skinning, UI) and retire the transitional renderer and legacy pools; closes items 56 and 79's runtime wiring (Phase 23). *(2026-09-25; desktop validation open — see Phase 23.)*
 93. [x] Sandbox demo scene with the UI control panel, physics and rendering playgrounds, lighting/shadows, world UI, play/pause/step and the fly camera; findings list (Phase 23). *(2026-09-25; open extras listed in Phase 23 and the findings.)*
 94. [ ] Asset handling, `.spack` streaming (item 81), level streaming and LODs (Phase 24).
-95. [ ] Audio (item 80): runtime, buses/groups/snapshots, real-time effects, physics/gameplay callbacks, sandbox audio playground (Phase 21).
+95. [x] Audio (item 80): runtime, buses/groups/snapshots, real-time effects, physics/gameplay callbacks, sandbox audio playground (Phase 21). *(2026-11-23 runtime, groups, events, callbacks and the sandbox playground; 2026-12-05 effect chains. Left over: snapshots and ducking, occlusion, a generic contact-to-event mapping, virtual voices; see Phase 21.)*
 96. [ ] Gameplay API pass (Phase 25).
 
 ---
@@ -5288,8 +5283,7 @@ Before expanding **asset streaming**:
 - [ ] Do not rename `MeshPool`/`TexturePool` singletons and call the ownership problem solved.
 - [ ] Do not keep material owning mesh just because GLB import currently creates them together.
 - [ ] Do not let `Texture2D` constructors perform disk IO and GPU upload.
-- [ ] Do not let Camera or Transform branch on Vulkan/OpenGL/D3D12/Metal.
-- [ ] Do not make OpenGL implement an awkward fake explicit RHI purely for parity.
+- [ ] Do not let Camera or Transform branch on Vulkan/D3D12/Metal.
 - [ ] Do not build descriptor/pipeline layout APIs before Slang reflection requirements are understood.
 - [ ] Do not read GPU visibility results back to CPU for normal draw submission.
 - [ ] Do not use per-object descriptor sets.
@@ -5308,28 +5302,28 @@ Before expanding **asset streaming**:
 Swim Engine reaches the intended architecture when:
 
 - [ ] CMake target boundaries match the engine dependency graph and generic targets do not transitively expose backend/importer libraries.
-- [ ] compiled backend availability and runtime backend selection are separate concerns.
-- [ ] Windows and Linux are first-class runtime platforms.
-- [ ] generic engine code does not include Win32 types.
-- [ ] Platform owns windows/events/native-handle bridging.
-- [ ] gameplay consumes platform-neutral Input.
-- [ ] engine services have explicit ownership and dependencies.
-- [ ] scene creation/registration has deterministic explicit ownership rather than live static preregistration.
-- [ ] scene persistence uses stable entity IDs and `AssetId` references and is independent from editor transport.
-- [ ] no global engine singleton is needed for normal operation.
-- [ ] graphics backend is runtime selectable.
-- [ ] Vulkan is a clean production RHI backend.
-- [ ] RHI can host D3D12/Metal without renderer surgery.
-- [ ] OpenGL remains functional as isolated legacy compatibility.
-- [ ] Slang is the normal first-party shader source/reflection pipeline.
+- [x] compiled backend availability and runtime backend selection are separate concerns. *(Backends are compile-time capabilities; `--graphics` and `--physics` pick among the compiled ones.)*
+- [x] Windows and Linux are first-class runtime platforms. *(Windows runs on Vulkan and D3D12; Linux runs headless on SwiftShader. Desktop Linux validation is still open.)*
+- [ ] generic engine code does not include Win32 types. *(Generic public headers are clean; `Renderer/Runtime/RenderDevice.cpp` still includes `dxgi.h` under `_WIN32`.)*
+- [x] Platform owns windows/events/native-handle bridging. *(Phase 1.)*
+- [x] gameplay consumes platform-neutral Input. *(SDL-backed `InputSystem`; `InputManager` is retired.)*
+- [x] engine services have explicit ownership and dependencies. *(Phase 2.)*
+- [x] scene creation/registration has deterministic explicit ownership rather than live static preregistration. *(`SceneCatalog`, Phase 5.)*
+- [x] scene persistence uses stable entity IDs and `AssetId` references and is independent from editor transport. *(Phase 5.)*
+- [x] no global engine singleton is needed for normal operation. *(No first-party `SwimEngine::GetInstance()`.)*
+- [x] graphics backend is runtime selectable. *(`--graphics=vulkan|d3d12`.)*
+- [x] Vulkan is a clean production RHI backend. *(The default backend for the whole runtime; validation under the four desktop profiles is tracked in Phase 23.)*
+- [x] RHI can host D3D12/Metal without renderer surgery. *(D3D12 was added on 2026-11-27 behind unchanged renderer contracts; Metal is not started.)*
+- [x] ~~OpenGL remains functional as isolated legacy compatibility.~~ *(Superseded: OpenGL was removed in Phase 22, 2026-09-25.)*
+- [x] Slang is the normal first-party shader source/reflection pipeline. *(SPIR-V and DXIL with reflection, Phase 7.)*
 - [x] source import is tool-side and fastgltf-based. *(The `SwimAssetCompiler` importer owns fastgltf privately and emits a Swim-owned intermediate representation.)*
 - [x] compiled runtime assets are versioned, upload-friendly, and streamable. *(`.sasset` v1 is versioned/chunked/hashed/aligned with dependency and range-addressable chunk metadata; GPU residency/upload is intentionally a later phase.)*
 - [x] mesh/material/texture identity is clean and non-singleton. *(Typed independent identities live in engine-owned `AssetSystem`; legacy renderer pools remain migration adapters, not the identity model.)*
-- [ ] GPU Scene is persistent and independent from EnTT.
-- [ ] visibility and draw generation are GPU-driven with no CPU feedback requirement.
+- [x] GPU Scene is persistent and independent from EnTT. *(`GpuScene::Create`; EnTT is one producer through `RenderExtractor`.)*
+- [x] visibility and draw generation are GPU-driven with no CPU feedback requirement. *(GPU frustum/LOD visibility with indirect draws; two-phase HZB occlusion since 2026-12-07. The 100k-object benchmark of Phase 13 is still open.)*
 - [x] GeometryHeap and bindless resources use safe deferred lifetimes. *(Registry-based timeline retirement for GeometryHeap, TextureResidency, bindless elements and cached samplers; the bindless native smoke still needs desktop runs.)*
-- [ ] metallic-roughness PBR + IBL is production baseline.
-- [ ] Clustered Forward+ is the standard local-light path.
+- [x] metallic-roughness PBR + IBL is production baseline. *(Phase 14; GPU-built IBL from the procedural sky.)*
+- [x] Clustered Forward+ is the standard local-light path. *(Phase 15.)*
 - [x] shadows/HDR/post are RenderGraph modules. *(`Renderer/Shadows`, `Renderer/PostProcess` and `Renderer/Temporal` record graph passes only; the engine runtime constructs them with item 56.)*
 - [x] PhysX and Jolt both implement the generic physics API and are runtime selectable.
 - [ ] animation, particles, text/UI, audio, and streaming use the same jobs/assets/platform foundations rather than inventing new ones.

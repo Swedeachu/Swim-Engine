@@ -190,6 +190,9 @@ namespace Swim::RhiVulkan
 					? (!Rhi::IsSampledTextureDimension(binding.SampledDimension) ||
 						  (binding.SampledDimension == Rhi::TextureViewDimension::TextureCubeArray &&
 							  !device.Device.physical_device.features.imageCubeArray))
+					: binding.Type == Rhi::DescriptorType::StorageTexture
+					? (binding.SampledDimension != Rhi::TextureViewDimension::Texture2D &&
+						  binding.SampledDimension != Rhi::TextureViewDimension::Texture2DArray)
 					: binding.SampledDimension != Rhi::TextureViewDimension::Texture2D)
 			{
 				return false;

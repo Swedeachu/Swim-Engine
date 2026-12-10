@@ -240,6 +240,10 @@ The intermediate model is passed through the offline `MeshOptimizer` stage befor
 
 This is where source geometry is normalized/optimized before it becomes a `MeshAsset`.
 
+When the `MeshAsset` is assembled, `BuildMeshLods` (`MeshLodBuilder.h`) adds coarser levels of detail. Each level is every primitive again, with its index list simplified from the finest level (meshoptimizer, primitive borders locked so neighbouring materials do not crack apart). Levels share the finest level's vertices, so skinning and morph targets keep working and only index bytes are added. Each `MeshLod` stores the level's world-space error. The GPU picks a level per view and instance (see GpuVisibility.md, LOD), so a mesh costs only what it shows on screen.
+
+Levels are only made where they pay. Meshes under 512 triangles get none. The chain stops at the first level that would keep more than 80% of the triangles of the level before it (flat-shaded or already coarse geometry), or whose error passes a quarter of the mesh's size. At most six levels, each aiming at half of the one before. The compiler profile hash includes the LOD policy, so changing it re-cooks. The cooker prints how many levels a run made. The repository's models get 81 levels from 4 sources.
+
 ## Step 5 — Build source provenance
 
 The compiler records the root source plus external source dependencies and computes content hashes for them.

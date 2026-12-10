@@ -164,6 +164,7 @@ namespace Swim::RhiD3D12
 		auto system = std::make_shared<D3D12SystemState>();
 		system->Log = desc.Diagnostics ? desc.Diagnostics : std::make_shared<Rhi::DiagnosticLog>();
 		system->Echo = desc.EchoDiagnostics;
+		system->HighPriorityGraphicsQueue = desc.HighPriorityGraphicsQueue;
 		system->Validation = (WantsValidation(desc.Validation) || desc.Checks.Any()) && EnableDebugLayer(desc);
 		EnableRemovalReports(system->Validation);
 		system->Checks = system->Validation ? desc.Checks : Rhi::ValidationChecks{};

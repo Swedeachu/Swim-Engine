@@ -11,7 +11,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Swim::Render
@@ -112,7 +114,8 @@ namespace Engine
 	// Draw queues a scene for the next frame (call it every frame for a live view, once for
 	// a still such as an icon); a scene whose meshes or textures are not resident yet stays
 	// queued until they are, so stills never bake placeholders. The frame renderer records
-	// queued draws before the UI. Owner thread only.
+	// queued draws before the UI. Owner thread only; while a frame renders on another thread
+	// (SetStaging) the owner's calls are staged and applied when it finishes.
 	class SceneViewports
 	{
 
@@ -199,6 +202,16 @@ namespace Engine
 
 		void SetAssetResolver(AssetResolver value) { resolver = std::move(value); }
 
+		// While a frame renders on another thread, the owner's calls touch nothing the frame
+		// uses: Create returns its handle at once and makes the texture and bindless index
+		// when staging ends (until then GetImage is empty and IsIdle false; a failure there is
+		// logged and the handle goes invalid); Draw, Destroy and RequestReadback are applied
+		// then; IsIdle, GetStats and TakeReadback answer from the last finished frame. Ending
+		// staging applies everything in call order.
+		void SetStaging(bool value);
+
+		bool IsStaging() const { return staging; }
+
 		void Drain();
 
 		static Swim::Rhi::GraphicsPipelineDesc PipelineDesc(Swim::Rhi::ShaderProgram& program, Swim::Rhi::PipelineLayout& layout);
@@ -229,8 +242,23 @@ namespace Engine
 		AssetResolver resolver;
 		struct Viewport;
 		struct Retired;
+		struct PendingCreate;
 
 		Viewport* Find(SceneViewportHandle handle);
+
+		PendingCreate* FindPending(SceneViewportHandle handle);
+
+		std::unique_ptr<Viewport> MakeViewport(const SceneViewportDesc& desc);
+
+		void DestroyNow(Viewport& viewport, Swim::Rhi::TimelinePoint lastUse);
+
+		void RetireNow(const Swim::Rhi::TimelinePoint& completion);
+
+		SceneViewportStats CountStats() const;
+
+		void Publish();
+
+		void ApplyStaged();
 
 		const Viewport* Find(SceneViewportHandle handle) const;
 
@@ -244,6 +272,12 @@ namespace Engine
 		std::vector<std::unique_ptr<Retired>> retired;
 		std::uint64_t drawn = 0;
 		std::uint32_t lastItems = 0;
+		// Staging (owner thread only; the frame never reads these).
+		bool staging = false;
+		std::vector<PendingCreate> pendingCreates;
+		std::vector<std::pair<SceneViewportHandle, Swim::Rhi::TimelinePoint>> stagedDestroys;
+		std::optional<Swim::Rhi::TimelinePoint> stagedCompletion; // RetireAfter of the frame in flight.
+		SceneViewportStats publishedStats;
 
 	};
 

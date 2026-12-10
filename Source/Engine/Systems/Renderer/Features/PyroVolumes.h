@@ -63,6 +63,10 @@ namespace Engine
 		std::vector<Volume> Volumes;
 		QualitySettings Quality;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { renderedVolumes = Volumes; renderedQuality = Quality; }
+
 		std::string_view GetName() const override { return "Pyro volumes"; }
 
 		RenderFeatureStage GetStage() const override { return RenderFeatureStage::BeforeTemporal; }
@@ -70,6 +74,12 @@ namespace Engine
 		int GetOrder() const override { return 20; } // After the sky and the clouds.
 
 		void Record(RenderFeatureContext& context) override;
+
+	  private:
+
+		std::vector<Volume> renderedVolumes;
+		QualitySettings renderedQuality;
+
 	};
 
 } // namespace Engine

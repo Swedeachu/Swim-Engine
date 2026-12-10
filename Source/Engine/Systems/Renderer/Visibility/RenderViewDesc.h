@@ -18,6 +18,12 @@ namespace Swim::Render
 		float LodPixelError = 1.0f;
 		float LodHysteresis = 0.25f;
 		std::uint32_t Flags = 0; // GpuViewFlags.
+		// Size culling (GpuViewRecord::MinSizeSquared); 0 leaves it off. Perspective views: drop
+		// objects whose bounding-sphere radius is under this fraction of their distance from
+		// CameraPosition. Orthographic views: drop objects whose radius is under MinWorldRadius.
+		// MinRadiusRatio wins when both are set.
+		float MinRadiusRatio = 0.0f;
+		float MinWorldRadius = 0.0f;
 		// How ViewProjection maps depth; Forward sets GpuViewFlags::ForwardDepth.
 		DepthConvention Depth = CanonicalDepthConvention;
 	};

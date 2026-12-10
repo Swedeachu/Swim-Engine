@@ -93,6 +93,10 @@ namespace Swim::Render
 			float Blend = 0.4f; // Weight of this frame's term.
 		};
 		std::optional<ReflectionHistoryInputs> ReflectionTemporal;
+		// Optional: the texture the finished colour goes into (Output then names it), instead of
+		// a new one. RGBA16Float, same size, with OutputDesc's usage. Not used when nothing is
+		// recorded (Passthrough).
+		std::optional<GraphTexture> Output;
 		ScreenSpaceView View;					 // The camera the inputs were rendered with, including their jitter.
 		ScreenSpaceSettings Settings;
 		std::uint32_t NoiseFrame = 0; // Rotates the AO noise; pass the frame index when TAA follows.

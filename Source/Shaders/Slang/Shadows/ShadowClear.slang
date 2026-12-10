@@ -19,7 +19,20 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX SWIM_DRAW_BASE_PA
 	return output;
 }
 
+#if SHADOW_RESTORE
+// SHADOW_RESTORE (ShadowRestore): writes the static layer's depth instead (the same texel of
+// the static atlas, the scissor is the region). It restores a kept tile inside the depth pass,
+// so the atlas stays a depth attachment: copying into it would decompress the whole atlas.
+[[vk::binding(0, 0)]] Texture2D<float> StaticDepth;
+
+[shader("fragment")]
+float fragmentMain(float4 position : SV_Position) : SV_Depth
+{
+	return StaticDepth.Load(int3(int2(position.xy), 0));
+}
+#else
 [shader("fragment")]
 void fragmentMain()
 {
 }
+#endif

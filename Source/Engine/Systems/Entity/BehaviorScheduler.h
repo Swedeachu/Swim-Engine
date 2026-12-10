@@ -6,12 +6,14 @@
 #include <entt/entt.hpp>
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace Engine
 {
 
 	class Behavior;
+	class FrameProfiler;
 
 	// The per-scene run lists of behaviours: dense arrays of {behaviour, enabled states,
 	// clock} per phase, in attach order. The hot loops walk them by index - no per-frame
@@ -37,10 +39,15 @@ namespace Engine
 		void Clear();
 
 		// Update(dt) (real-time behaviours get realDelta) and FixedUpdate on every behaviour
-		// that runs in `state`, initializing each on its first call.
-		void RunUpdate(EngineState state, double dt, double realDelta);
+		// that runs in `state`, initializing each on its first call. With a profiler that is
+		// measuring, each call is timed into zone <type name> (category "behaviour", or
+		// "behaviour_fixed"); otherwise the loop is untouched.
+		void RunUpdate(EngineState state, double dt, double realDelta, FrameProfiler* profiler = nullptr);
 
-		void RunFixedUpdate(EngineState state, unsigned int tick);
+		void RunFixedUpdate(EngineState state, unsigned int tick, FrameProfiler* profiler = nullptr);
+
+		// The behaviour's type name without "class "/"struct " (zone names; no allocation).
+		static std::string_view TypeName(const Behavior& behavior);
 
 		// Every attached behaviour (attach order), regardless of state: f(Behavior&).
 		template <typename F> void ForEach(F&& f)

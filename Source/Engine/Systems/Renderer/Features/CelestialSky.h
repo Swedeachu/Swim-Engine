@@ -65,6 +65,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		std::string_view GetName() const override { return "Celestial sky"; }
 
 		RenderFeatureStage GetStage() const override { return RenderFeatureStage::BeforeTemporal; }
@@ -95,6 +99,10 @@ namespace Engine
 		std::vector<Meteor> meteors;
 		float meteorTimer = 0.0f;
 		std::mt19937 random{ 1234u };
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 

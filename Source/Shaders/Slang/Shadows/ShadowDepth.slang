@@ -73,7 +73,7 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint drawSlotInp
 void fragmentMain(VertexOutput input)
 {
 	const StandardMaterialParameters material = Materials[input.Material];
-	const SamplerState materialSampler = Samplers[NonUniformResourceIndex(material.MaterialSampler)];
+	const SamplerState materialSampler = Samplers[NonUniformResourceIndex(StandardMaterialSamplerIndex(material))];
 	const float alpha =
 		material.BaseColorFactor.a * Textures[NonUniformResourceIndex(material.BaseColorTexture)].Sample(materialSampler, input.Uv).a;
 	if ((material.Flags & StandardMaterialFlagAlphaMask) != 0 && alpha < material.AlphaCutoff)

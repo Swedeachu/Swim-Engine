@@ -86,6 +86,10 @@ namespace Engine
 
 		Look Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; renderedFires = Fires; renderedTexture = Texture; renderedShared = SharedTexture; renderedWind = Wind; }
+
 		// The brightness multiplier the cards flicker with (about 0.75..1.2 at amount 1).
 		static float Flicker(float time, float seed, float amount);
 
@@ -105,6 +109,15 @@ namespace Engine
 		std::shared_ptr<Swim::Rhi::TextureView> heldTexture; // Keeps SharedTexture alive until drawn.
 		Swim::Rhi::TextureView* frameTexture = nullptr;
 		float previousTime = 0.0f;
+
+	  private:
+
+		Look rendered;
+		std::vector<Fire> renderedFires;
+		Swim::Rhi::TextureView* renderedTexture = nullptr;
+		std::weak_ptr<Swim::Rhi::TextureView> renderedShared;
+		WindSettings renderedWind;
+
 	};
 
 } // namespace Engine

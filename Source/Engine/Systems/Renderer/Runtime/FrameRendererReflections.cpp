@@ -162,6 +162,7 @@ namespace Engine
 		faceVisibility.IndexPages = in.IndexPages;
 		faceVisibility.ReadStats = false;
 		faceVisibility.ZeroUnusedCommands = R::NeedsZeroedCommands(I.drawPath);
+		faceVisibility.Empty = I.scene->GetStats().LiveObjects == 0;
 		const auto faceVisible = I.probeVisibility->Record(graph, in.Scene, in.Geometry, faceVisibility);
 
 		R::ClusterGridDesc faceGrid = in.Grid;
@@ -172,12 +173,13 @@ namespace Engine
 		R::ClusterView faceClusterView;
 		faceClusterView.View = faceView;
 		faceClusterView.Projection = faceProjection;
-		const auto faceClusters = I.clusters->Record(graph, in.Lights, faceGrid, faceClusterView);
+		const auto faceClusters = (in.Lights.LocalCount == 0 ? I.clusters->RecordEmpty(graph, in.Lights, faceGrid, faceClusterView) : I.clusters->Record(graph, in.Lights, faceGrid, faceClusterView));
 
 		R::ForwardPlusFrame faceFrame = in.ForwardFrame;
 		faceFrame.External.clear(); // Feature geometry is culled for the main view only.
 		faceFrame.BeforeOpaque = {};
 		faceFrame.BeforeTransparent = {};
+		faceFrame.BeforeTransparentLayers = {}; // The main view's features (its camera, depth and history): not a face's.
 		faceFrame.Visibility = &faceVisible;
 		faceFrame.Clusters = &faceClusters;
 		faceFrame.View.ViewProjection = faceViewProjection;
@@ -187,7 +189,9 @@ namespace Engine
 		faceFrame.View.CameraForward = basis.Forward;
 		faceFrame.View.DebugMode = R::ForwardPlusDebugMode::None;
 		faceFrame.Transparent = false;			// Glass is not worth a sort per captured face.
-		faceFrame.DepthPrepass = false;			// One geometry pass: small targets, cheap overdraw.
+		// Depth first: a face sees the whole room at 90 degrees, and without it the overdraw paid
+		// full shading (Sandbox: 20 faces 2.4 ms, with it 1.6 ms).
+		faceFrame.DepthPrepass = true;
 		faceFrame.DebugName = "Probe Forward+"; // Its own rows in the GPU timings.
 		I.forward->Record(graph, faceFrame, faceTargets);
 		R::ReflectionProbeRenderer::CaptureSky captureSky;
@@ -252,22 +256,24 @@ namespace Engine
 		// for its filter shows the old content: a moving object lags, or doubles across
 		// faces filtered at different times), plus FiltersPerFrame of any backlog.
 		const auto budget = static_cast<std::uint32_t>(std::max<std::size_t>(filtersPerFrame, 1u) + plan.Filter.size());
-		std::uint32_t filtered = 0;
+		std::vector<std::uint32_t> filterSlots;
 
-		while (!pendingFilters.empty() && filtered < budget)
+		while (!pendingFilters.empty() && filterSlots.size() < budget)
 		{
 			const std::uint32_t slot = pendingFilters.front();
 			pendingFilters.erase(pendingFilters.begin());
 
-			if (slot >= filteredKey.size())
+			if (slot >= filteredKey.size() || std::find(filterSlots.begin(), filterSlots.end(), slot) != filterSlots.end())
 			{
 				continue;
 			}
 
-			probeRenderer->RecordFilter(graph, atlases, slot, prefilterSamples);
+			filterSlots.push_back(slot);
 			filteredKey[slot] = keyOf(slot);
-			++filtered;
 		}
+
+		// One batch: a pass per source mip and one prefilter pass for every probe filtered.
+		probeRenderer->RecordFilters(graph, atlases, filterSlots, prefilterSamples);
 	}
 
 	// --- Planar reflections (the sharp top of the reflection hierarchy) ----------
@@ -373,6 +379,7 @@ namespace Engine
 					captureVisibility.IndexPages = indexPages;
 					captureVisibility.ReadStats = false;
 					captureVisibility.ZeroUnusedCommands = R::NeedsZeroedCommands(I.drawPath);
+					captureVisibility.Empty = I.scene->GetStats().LiveObjects == 0;
 					const auto captureVisible = I.planarVisibility->Record(graph, sceneResources, geometryResources, captureVisibility);
 
 					R::ClusterGridDesc captureGrid = grid;
@@ -383,12 +390,13 @@ namespace Engine
 					R::ClusterView captureClusterView;
 					captureClusterView.View = capture.View;
 					captureClusterView.Projection = capture.Projection;
-					const auto captureClusters = I.clusters->Record(graph, lightResources, captureGrid, captureClusterView);
+					const auto captureClusters = (lightResources.LocalCount == 0 ? I.clusters->RecordEmpty(graph, lightResources, captureGrid, captureClusterView) : I.clusters->Record(graph, lightResources, captureGrid, captureClusterView));
 
 					R::ForwardPlusFrame captureFrame = forwardFrame;
 					captureFrame.External.clear(); // Feature geometry is culled for the main view only.
 					captureFrame.BeforeOpaque = {};
 					captureFrame.BeforeTransparent = {};
+					captureFrame.BeforeTransparentLayers = {}; // The main view's features: not a capture's.
 					captureFrame.Visibility = &captureVisible;
 					captureFrame.Clusters = &captureClusters;
 					captureFrame.View.ViewProjection = capture.ViewProjection;

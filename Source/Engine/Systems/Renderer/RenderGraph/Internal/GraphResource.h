@@ -25,6 +25,7 @@ namespace Swim::Render::Internal
 		Rhi::ResourceState Initial = Rhi::ResourceState::Undefined;
 		Rhi::ResourceState Final = Rhi::ResourceState::Undefined;
 		bool Exported = false;
+		bool GraphWritesOnly = false; // RenderGraph::ImportWrittenByGraphsOnly.
 		GraphStaging Staging = GraphStaging::None;
 		std::uint64_t Alignment = 4;
 		std::uint64_t ElementStride = 0; // Uploads: the offset is also a multiple of it.

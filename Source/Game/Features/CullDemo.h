@@ -48,6 +48,7 @@ namespace Game
 		std::vector<std::array<float, 8>> boundsData;
 		std::vector<Swim::Rhi::DrawIndirectCommand> commandData;
 		std::array<float, 3> builtOrigin{};
+		std::uint64_t builds = 0; // Bumped by Build: the static shadow's generation.
 
 		void Build();
 

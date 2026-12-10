@@ -63,6 +63,10 @@ namespace Engine
 		// The wind that carries the particles (share it with everything else the wind moves).
 		WindSettings Wind;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; renderedWind = Wind; if (occlusionChanged) { renderedOcclusion = occlusion; renderedOcclusionArea = occlusionArea; occlusionChanged = false; } }
+
 		std::string_view GetName() const override { return "Weather"; }
 
 		std::uint32_t GetGeometryPasses() const override { return RenderGeometryPassBit(RenderGeometryPass::Transparent); }
@@ -98,6 +102,15 @@ namespace Engine
 		std::uint32_t perColumn = 0;
 		std::uint32_t splashes = 0;
 		float wetness = 0.0f;
+
+	  private:
+
+		SettingsData rendered;
+		WindSettings renderedWind;
+		std::vector<float> renderedOcclusion{ -1.0e9f };
+		std::array<float, 4> renderedOcclusionArea{};
+		bool occlusionChanged = false;
+
 	};
 
 } // namespace Engine

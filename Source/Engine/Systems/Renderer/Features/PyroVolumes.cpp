@@ -98,16 +98,16 @@ namespace Engine
 	{
 		const auto& view = context.View();
 
-		if (Volumes.empty() || view.Width == 0 || view.Height == 0)
+		if (renderedVolumes.empty() || view.Width == 0 || view.Height == 0)
 		{
 			return;
 		}
 
 		Params params{};
 		std::uint32_t count = 0;
-		const float maxDistance = std::max(Quality.MaxDistance, 1.0f);
+		const float maxDistance = std::max(renderedQuality.MaxDistance, 1.0f);
 
-		for (const auto& volume : Volumes)
+		for (const auto& volume : renderedVolumes)
 		{
 			if (count == MaxVolumes)
 			{
@@ -161,9 +161,9 @@ namespace Engine
 		// Many volumes at once (explosion spam): fewer steps and octaves each, so the pass cost
 		// stays near that of a few.
 		const float crowd = count > 6 ? 0.5f : count > 3 ? 0.7f : 1.0f;
-		params.Misc[3] = float(std::clamp(std::uint32_t(float(Quality.Steps) * crowd), 4u, 64u));
+		params.Misc[3] = float(std::clamp(std::uint32_t(float(renderedQuality.Steps) * crowd), 4u, 64u));
 		params.Sun[3] = 1.0f;
-		params.SunColor[3] = float(std::clamp(Quality.Octaves - (count > 3 && Quality.Octaves > 1 ? 1u : 0u), 1u, 4u));
+		params.SunColor[3] = float(std::clamp(renderedQuality.Octaves - (count > 3 && renderedQuality.Octaves > 1 ? 1u : 0u), 1u, 4u));
 		params.Size[0] = view.Width;
 		params.Size[1] = view.Height;
 

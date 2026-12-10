@@ -97,6 +97,7 @@ namespace Swim::RhiD3D12
 
 	void D3D12CommandList::BindGraphicsPipeline(Rhi::GraphicsPipeline& pipeline)
 	{
+		NoteBoundStages(Rhi::ShaderStageMask::AllGraphics);
 		auto& native = static_cast<D3D12GraphicsPipeline&>(pipeline);
 
 		if (boundPipeline != native.GetPipeline())
@@ -143,6 +144,7 @@ namespace Swim::RhiD3D12
 
 	void D3D12CommandList::BindComputePipeline(Rhi::ComputePipeline& pipeline)
 	{
+		NoteBoundStages(Rhi::ShaderStageMask::Compute);
 		auto& native = static_cast<D3D12ComputePipeline&>(pipeline);
 
 		if (boundPipeline != native.GetPipeline())

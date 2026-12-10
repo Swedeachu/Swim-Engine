@@ -90,6 +90,7 @@ namespace Engine
 	class AudioSystem;
 	class CameraSystem;
 	class SceneCommandBuffer;
+	class FrameProfiler;
 	class BehaviorRegistry;
 	class EngineStateMachine;
 	struct RenderServices;
@@ -125,6 +126,8 @@ namespace Engine
 		// First-person scenes: hides the pointer and reports mouse motion without edges
 		// (optional; release it in the scene's Exit). Applied only while the window has focus.
 		std::function<void(bool)> SetMouseCapture;
+		// Frame profiler (optional): while it measures, scene work and each behaviour are timed.
+		FrameProfiler* Profiler = nullptr;
 
 		bool HasCore() const { return Files && Jobs && IO && Assets && FrameMemory && State && Time; }
 	};

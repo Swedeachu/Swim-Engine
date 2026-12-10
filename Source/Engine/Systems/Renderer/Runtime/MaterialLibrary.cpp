@@ -25,6 +25,8 @@ namespace Engine
 			flags |= desc.Blend == MaterialBlend::Masked ? Pbr::FlagAlphaMask : 0u;
 			flags |= desc.Blend == MaterialBlend::Transparent ? Pbr::FlagAlphaBlend : 0u;
 			flags |= desc.DoubleSided ? Pbr::FlagDoubleSided : 0u;
+			flags |= desc.PixelArt ? Pbr::FlagPixelArt : 0u;
+			flags |= desc.PixelArt && desc.PixelArtSmooth ? Pbr::FlagPixelArtSmooth : 0u;
 			return flags;
 		}
 
@@ -37,9 +39,9 @@ namespace Engine
 
 	MaterialLibrary::MaterialLibrary(Swim::Render::GpuMaterialTable& tableValue,
 		std::shared_ptr<const Swim::Render::MaterialTemplate> templateValue, Swim::Render::AssetResidencyService& residencyValue,
-		std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex)
+		std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex, std::uint32_t pixelArtMinifiedSamplerIndex)
 		: table(tableValue), materialTemplate(std::move(templateValue)), residency(residencyValue), sampler(samplerIndex),
-		  pointSampler(pointSamplerIndex)
+		  pointSampler(pointSamplerIndex), pixelArtMinifiedSampler(pixelArtMinifiedSamplerIndex)
 	{
 		MaterialDesc fallback;
 		fallback.Name = "Default";
@@ -111,7 +113,7 @@ namespace Engine
 		instance.SetFloat("AlphaCutoff", Finite(d.AlphaCutoff, 0.5f, 0, 1));
 		instance.SetUint("Flags", Flags(d));
 		instance.SetFloat("GlintIntensity", Finite(d.Glint, 0, 0, 8));
-		instance.SetSampler("MaterialSampler", d.PointSampled ? pointSampler : sampler);
+		instance.SetSampler("MaterialSampler", d.PixelArt ? GetPixelArtSamplers() : (d.PointSampled ? pointSampler : sampler));
 		// A texture that is not resident yet samples the white fallback (element 0), which
 		// the shader treats as "no texture" for the base color and occlusion.
 		instance.SetTexture("BaseColorTexture", indices[0]);
@@ -152,13 +154,8 @@ namespace Engine
 		}
 
 		const std::uint32_t set = table.GetIndex(entry.Handle);
-
-		if (router)
-		{
-			router(set, ToParameters(desc));
-		}
-
 		entries[set] = std::move(entry);
+		Route(set, desc);
 		return set;
 	}
 
@@ -194,11 +191,20 @@ namespace Engine
 
 		const bool rebin = Flags(found->second.Desc) != Flags(desc);
 		found->second.Desc = desc;
-		Write(found->second, true);
 
-		if (rebin && router)
+		if (staging)
 		{
-			router(materialSet, ToParameters(desc));
+			// The instance is in the table the frame uploads from: written when staging ends.
+			stagedWrites.push_back(materialSet);
+		}
+		else
+		{
+			Write(found->second, true);
+		}
+
+		if (rebin)
+		{
+			Route(materialSet, desc);
 		}
 
 		return true;
@@ -213,7 +219,15 @@ namespace Engine
 			return false;
 		}
 
-		table.Release(found->second.Handle);
+		if (staging)
+		{
+			stagedReleases.push_back(found->second.Handle);
+		}
+		else
+		{
+			table.Release(found->second.Handle);
+		}
+
 		entries.erase(found);
 		return true;
 	}
@@ -235,6 +249,72 @@ namespace Engine
 		}
 
 		return 0;
+	}
+
+	void MaterialLibrary::Route(std::uint32_t materialSet, const MaterialDesc& desc)
+	{
+		if (!router)
+		{
+			return;
+		}
+
+		if (staging)
+		{
+			stagedRoutes.push_back(materialSet); // The visibility bins are read by the frame.
+		}
+		else
+		{
+			router(materialSet, ToParameters(desc));
+		}
+	}
+
+	void MaterialLibrary::SetStaging(bool value)
+	{
+		if (staging == value)
+		{
+			return;
+		}
+
+		staging = value;
+
+		if (!staging)
+		{
+			ApplyStaged();
+		}
+	}
+
+	void MaterialLibrary::ApplyStaged()
+	{
+		for (const auto handle : stagedReleases)
+		{
+			table.Release(handle);
+		}
+
+		stagedReleases.clear();
+
+		// A set released (and created again) meanwhile is simply written or routed as it is now.
+		for (const auto set : stagedWrites)
+		{
+			if (const auto found = entries.find(set); found != entries.end())
+			{
+				Write(found->second, true);
+			}
+		}
+
+		stagedWrites.clear();
+
+		if (router)
+		{
+			for (const auto set : stagedRoutes)
+			{
+				if (const auto found = entries.find(set); found != entries.end())
+				{
+					router(set, ToParameters(found->second.Desc));
+				}
+			}
+		}
+
+		stagedRoutes.clear();
 	}
 
 	void MaterialLibrary::Update()

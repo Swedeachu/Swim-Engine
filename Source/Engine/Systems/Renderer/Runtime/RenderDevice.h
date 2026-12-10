@@ -34,6 +34,7 @@ namespace Engine
 		Swim::Rhi::GraphicsApi Api = Swim::Rhi::GraphicsApi::Vulkan;
 		bool VSync = false;
 		bool Validation = false;
+		bool SyncValidation = false; // With Validation: synchronization checks too (missing barriers).
 		// Frames the CPU may record ahead of the GPU (1 or 2). With 2, frame N+1 is built
 		// and recorded while the GPU still renders frame N: each frame slot has its own
 		// render-graph executor (commands, transient pool, staging arenas, timestamps) and
@@ -44,6 +45,8 @@ namespace Engine
 		// (always the display's adapter), "discrete", "integrated", or an adapter index or a
 		// part of its name.
 		std::string Adapter = "auto";
+		// Ask for a high-priority graphics queue (EngineConfig::HighPriority).
+		bool HighPriority = false;
 		// Present on a dedicated thread: the present call (which can block for milliseconds,
 		// for example when the image crosses to another adapter's display) overlaps the
 		// next frame's update and build instead of stalling the main thread.

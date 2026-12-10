@@ -269,7 +269,19 @@ SWIM_TEST("Render.PostProcessor", "ManualExposureAndDisabledBloomRecordOnlyWhatI
 	SWIM_CHECK(one.BloomDown.size() == 1 && one.BloomUp.empty());
 	SWIM_CHECK(std::abs(one.ParamsRecord.PowerBloom[3] - settings.Bloom.Intensity) < 1.0e-9f);
 	world.Run(single);
-	SWIM_CHECK_EQUAL(world.Commands("Dispatch").size(), std::size_t(3));
+	// Bloom down and the composite: the manual exposure is unchanged, so the persistent state
+	// already holds it and no exposure pass runs.
+	SWIM_CHECK_EQUAL(world.Commands("Dispatch").size(), std::size_t(2));
+	SWIM_CHECK(world.Pushes<PostExposureConstants>().empty());
+
+	// A new EV brings the exposure pass back for that frame.
+	settings.Exposure.ManualEv100 = 8.0f;
+	RenderGraph changed;
+	post.Record(changed, world.Frame(changed, settings));
+	world.Run(changed);
+	const auto again = world.Pushes<PostExposureConstants>();
+	SWIM_REQUIRE_EQUAL(again.size(), std::size_t(1));
+	SWIM_CHECK(again[0].ManualEv100 == 8.0f);
 }
 
 SWIM_TEST("Render.PostProcessor", "HdrEncodingsUseTheHdrCompositeAndGradingReachesTheParams")

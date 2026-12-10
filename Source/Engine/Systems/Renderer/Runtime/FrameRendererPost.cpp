@@ -1,10 +1,46 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
 #include "Engine/Logging/Log.h"
 
+#include <cstdlib>
 #include <type_traits>
 
 namespace Engine
 {
+	R::ForwardPlusOutputs FrameRenderer::Impl::ForwardOutputs(const RenderSettings& settings, const RenderFrameInput& input,
+		std::span<const std::shared_ptr<RenderFeature>> features, bool draw3D, bool temporal) const
+	{
+		// SWIM_FORWARD_OUTPUTS=all keeps every target (for comparisons).
+		static const bool keepAll = []
+		{
+			const char* value = std::getenv("SWIM_FORWARD_OUTPUTS");
+			return value && std::string_view(value) == "all";
+		}();
+		const auto& ss = settings.ScreenSpace;
+
+		if (keepAll || !draw3D || ss.AmbientOcclusion.Enabled || ss.Reflections.Enabled || ss.Fog.Enabled ||
+			settings.Debug != R::ForwardPlusDebugMode::None ||
+			(settings.ReflectionProbes.Enabled && !input.ReflectionProbes.empty()) ||
+			(settings.PlanarReflections.Enabled && !input.PlanarReflectors.empty()))
+		{
+			return R::ForwardPlusOutputs::All;
+		}
+
+		const bool screenAa = settings.AntiAliasing == AntiAliasingMode::Fxaa || settings.AntiAliasing == AntiAliasingMode::Smaa1x;
+		const bool masks = std::any_of(features.begin(), features.end(),
+			[](const std::shared_ptr<RenderFeature>& feature)
+			{
+				return feature && feature->Enabled && feature->UsesRenderMask();
+			});
+
+		if (temporal || settings.MotionBlur.Active() || (screenAa && settings.CrispAntiAliasing) || masks ||
+			(ScreenLooks::Active(settings) && looksEnabled))
+		{
+			return R::ForwardPlusOutputs::ColorAndNormal;
+		}
+
+		return R::ForwardPlusOutputs::Color;
+	}
+
 
 	using namespace FrameRendererDetail;
 
@@ -58,7 +94,8 @@ namespace Engine
 				S::TextureDesc historyDesc;
 				historyDesc.Extent = { width, height, 1 };
 				historyDesc.PixelFormat = S::Format::RGBA16Float;
-				historyDesc.Usage = S::TextureUsage::Sampled | S::TextureUsage::TransferDestination;
+				// The screen-space output's usage: it may be written as that output (OutputUntouched).
+				historyDesc.Usage = R::ScreenSpaceEffects::OutputDesc(width, height).Usage | S::TextureUsage::TransferDestination;
 				historyDesc.DebugName = "Reflection colour history";
 				texture = I.device.CreateTexture(historyDesc);
 				I.ssrColorValid = false;
@@ -115,6 +152,16 @@ namespace Engine
 			}
 		}
 
+		// Nothing changes the output once it is finished: it goes straight into next frame's
+		// reflection colour history instead of being copied there.
+		std::optional<R::GraphTexture> directHistory;
+
+		if (ssrColorHistory && in.OutputUntouched && I.ssrColorHistory[0] && I.ssrColorHistory[1])
+		{
+			directHistory = graph.ImportTexture(*I.ssrColorHistory[1u - I.ssrColorLatest], ResourceState::Undefined);
+			ssFrame.Output = directHistory;
+		}
+
 		auto screen = I.screenSpace->Record(graph, ssFrame);
 
 		if (reflectionHistoryNext && !screen.Passthrough)
@@ -129,7 +176,14 @@ namespace Engine
 		}
 
 		// Keep this frame's finished screen-space colour for next frame's reflections.
-		if (ssrColorHistory && I.ssrColorHistory[0] && I.ssrColorHistory[1] &&
+		if (directHistory && !screen.Passthrough && screen.Output.Index == directHistory->Index &&
+			screen.Output.Graph == directHistory->Graph)
+		{
+			graph.Export(*directHistory, ResourceState::ShaderRead);
+			I.ssrColorLatest = 1u - I.ssrColorLatest;
+			I.ssrColorValid = true;
+		}
+		else if (ssrColorHistory && I.ssrColorHistory[0] && I.ssrColorHistory[1] &&
 			graph.GetDesc(screen.Output).PixelFormat == S::Format::RGBA16Float)
 		{
 			const auto next = 1u - I.ssrColorLatest;

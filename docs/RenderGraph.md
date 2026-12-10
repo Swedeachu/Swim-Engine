@@ -51,7 +51,19 @@ The example assumes a host-written `upload` buffer with transfer-source usage. K
 
 ## Execution, pooling and lifetime
 
-The initial scheduler uses **one graphics queue for graphics, compute and transfer passes**. Pass type describes supported work, not a request for a dedicated queue. This follows Phase 10's correctness-first scheduling order. Imported resources must already belong to the graphics family; passing another owner rejects. Swapchain graphics/present sharing remains inside the RHI. Dedicated-family release/acquire transfers, async compute and overlapping frame execution remain later scheduler work; this checkpoint does not claim those features.
+The scheduler runs graphics, compute and transfer passes on **one graphics queue**, except async compute passes (below). Pass type describes supported work, not a request for a dedicated queue. Imported resources must already belong to the graphics family; passing another owner rejects. Swapchain graphics/present sharing remains inside the RHI. Dedicated-family release/acquire transfers and overlapping frame execution remain later scheduler work.
+
+### Async compute
+
+A compute pass that calls `RenderGraphBuilder::AsyncCompute()` (`RenderFeatureComputePass::Async()` for features) may run on the compute queue beside graphics work. The compiled schedule is unchanged; `BuildGraphAsyncPlan` (`RenderGraphAsync.cpp`, `Internal/GraphAsyncPlan.h`) splits it per shape:
+- For each async pass, the fork is the last graphics pass before it that it conflicts with (a dependency either way, or a shared resource or aliased allocation slot, unless both only read it), and the join the first one after it. Runs of async passes with monotone forks go to the compute queue; a pass with nothing between its fork and join stays on graphics.
+- The frame is submitted as segments in order: graphics up to a fork signals a fork timeline, the async run waits for it and signals an async timeline, and the graphics segment at the join waits for that. External waits go on the first graphics submission, external signals, the fence and the executor's timeline on the last.
+- An async pass's barriers stay on the compute list (stages masked to compute) when the previous touch was async and the state is one the compute queue can use; otherwise they move to the fork segment's handoff list, recorded on graphics. `HoistBarriers` never merges an async pass's barriers into a wave run, so each list holds only its own.
+- Vulkan creates buffers and images `VK_SHARING_MODE_CONCURRENT` across the graphics and compute families when they differ, so no ownership transfers are needed. D3D12 needs neither (enhanced barriers); its debug layer and Vulkan synchronization validation run the demos clean with async on.
+- Async passes write timestamps into a pool of the compute queue's own; their `ReadTimings` durations have no `EndOffsetNanoseconds` (another clock). Without compute timestamps, a timed frame runs in order.
+- It is on when `Capabilities.Queues.AsyncCompute` holds and the compute queue is a different queue; `RenderSettings::AsyncCompute`, the `render.async-compute` toggle and `SWIM_ASYNC_COMPUTE=off` turn it off. `RenderStats::AsyncPasses/AsyncRuns/AsyncOverlapped` report what ran.
+
+Marked async today: the volumetric cloud march and the reflection probe mip and prefilter passes. On the demos the gain is within noise so far (an RTX 4070 laptop, busy machine); the win needs longer compute passes with graphics work beside them.
 
 The compiler assigns one physical allocation to compatible transient resources with strictly nonoverlapping lifetimes. Compatibility includes the complete allocation description, including usage. Overlapping, incompatible, imported and still-exported resources cannot share a slot. Reuse preserves physical state and emits the required dependency barrier even when both logical resources use the same state. This is object pooling, not VMA memory aliasing between distinct image/buffer objects.
 
@@ -90,6 +102,66 @@ if (executor.TryReadback(result.Buffer, out) == Rhi::ReadbackStatus::Ready) { /*
 - Transfer helpers: `AddBufferUpload` (span or writer), `AddTextureUpload`, `AddBufferReadback`, `AddTextureReadback`, plus `GetTextureCopyBytes`. Texture transfers are tightly packed, single-sample, single-subresource copies of uncompressed color formats whose texel size is a power of two (`RGB32*` formats and compressed/depth formats reject). Buffer copies need nonempty in-bounds ranges.
 
 Staging lives on the graph's single graphics queue. Dedicated transfer-queue ownership (release/acquire) and asynchronous upload scheduling are still the open Phase 10 queue-ownership follow-up; `ImportBuffer/ImportTexture` still reject non-graphics owners.
+
+## Barrier stages and graph-written imports
+
+Each barrier names the shaders on both sides (`GraphBarrier::BeforeStages`, `AfterStages`, passed to the RHI as `BufferBarrier`/`TextureBarrier` stages). A pass's stages come from its queue and uses (`GraphPassShaderStages`): compute passes are compute, transfer passes none, graphics passes with an attachment use the graphics shaders, anything else every stage. A barrier waits for the shaders that used the resource since the previous barrier and blocks only the shaders of the pass after it. A later read in the same state from other shaders (a graphics read after a compute one) widens that earlier barrier's `AfterStages` instead of adding a barrier: barriers in one batch are not ordered against each other. Vulkan maps the masks to pre-rasterization and fragment, or compute shader stages; D3D12 enhanced barriers to vertex and pixel, or compute shading. Lists outside the graphics family, unknown masks and the `render_barrier_stages 0` console variable (`SetRenderGraphStageBarriers(false)`, for A/B measurements) use every stage. The executor checks each pass against its declaration: binding a pipeline kind the pass's stages do not cover throws.
+
+An import's first use gets a barrier even in its import state, because an outside producer may have written it. `RenderGraph::ImportWrittenByGraphsOnly` marks an import that only graph passes write (GPU scene rows, the material table, light buffers, geometry pages): its first use has no barrier of its own, and the graph's last barrier on it before the export is widened to every stage, so the next graph starts with it visible. Writes still always get their barrier. The flag is part of the shape key.
+
+D3D12 enhanced barriers also skip texture barriers that keep a render-target or depth-write state (the same attachment used by two passes in a row); Vulkan keeps them.
+
+`RenderStats::Barriers` and `BarrierPoints` count the main frame graph's barriers after coalescing and the places that wait for them.
+
+## Compile cache
+
+`graph.Compile(cache)` with a `RenderGraphCompileCache` reuses a compiled shape (pass order, culling, lifetimes, aliasing and barriers) when the graph's shape key matches one of the last 64 seen (compared by hash first). The key covers resource kinds and descriptions, import and export states, and every pass's type, uses and dependencies. It leaves out names, callbacks, imported objects and staged (upload and readback) sizes. A hit costs a key build and a compare: about 4 microseconds for the engine's frame graph. A miss runs the full compile.
+
+To get hits frame after frame, a graph's passes and transient sizes must stay the same from frame to frame:
+- record a pass every frame even when it has little to do;
+- size transient buffers from a grow-only capacity, not from this frame's count;
+- declare the same subresource ranges every frame, not the ones this frame happens to touch.
+
+`IndirectCuller` and `IndirectCullStore` both do this. So do the streaming resources:
+- `StreamingBuffer` sizes its defragmentation scratch from the move budget.
+- `TextureArray` declares its upload over the whole array.
+
+Passes that only exist on frames with work (uploads, moves) still make a few shapes. The 64 entries hold the combinations a streaming scene alternates between.
+
+The frame renderer reports the cache in `RenderStats`:
+- `GraphCompileReused` is true when this frame reused a shape;
+- `GraphCompileHits` and `GraphCompileMisses` are running totals.
+
+With `SWIM_DEBUG_LOG_LEVEL=2`, each miss logs the first resource or pass whose shape changed from the last graph (`RenderGraphCompileCache::SetExplainMisses`, `GetLastMissReason`). `SWIM_GRAPH_CACHE=off` turns the cache off, to compare.
+
+## Parallel recording
+
+`RenderGraphExecutor::SetParallelRecording(RenderGraphParallelRecording)` records one graph on several threads. It is off by default: `MaxLists = 1`, or no `Run`.
+
+How it works:
+1. The schedule is cut into runs of consecutive passes, balanced by each pass's recording time in the last execution of the same compiled shape. A new shape is cut evenly.
+2. There is one run per `MinListMilliseconds` of recording time, up to `MaxLists`.
+3. Each run records into its own command list, from its own pool, inside `Run`. `Run` is a parallel for, and the caller joins in.
+4. The lists go out in schedule order, in one submission, so barriers and ordering are the same as with one list.
+
+Passes marked `RenderGraphBuilder::ParallelRecording()` record at the same time as each other. Every other pass takes one shared lock, so those record one at a time.
+
+A marked pass must touch only what it captured and its `RenderCommandContext`. Views, descriptor tables and retained objects come from the context, which locks the executor's shared state while recording is parallel. Timestamp writes and query resets are locked too.
+
+`ExecuteTimings::Lists` reports how many lists were recorded.
+
+In the frame renderer:
+- `RenderSettings::RecordingLists` (1 to 16, default 1) runs recording on the job system.
+- `RecordingListMilliseconds` (default 0.25) sets the minimum recording time per list.
+- `RenderStats::RecordingLists` reports the lists used.
+
+The marked engine passes are the Forward+ depth prepasses, back depth, opaque and transparent passes, and the shadow atlas pass. Feature `DrawGeometry` runs inside these passes, so with more than one list a feature's draws for different passes can run at once:
+- keep `DrawGeometry` read-only on feature state;
+- take programs through `context.Program`, whose pipeline cache is locked.
+
+Tests:
+- `RenderGraph.Execute.ParallelRecordingSplitsTheScheduleIntoListsSubmittedInOrder`
+- `RHI.{Vulkan,D3D12}.Smoke.ParallelRecordingMatchesOneList`: with validation on, the frame recorded on 4 lists differs from the one-list frame by at most one step of frame dither.
 
 ## Diagnostics and tests
 

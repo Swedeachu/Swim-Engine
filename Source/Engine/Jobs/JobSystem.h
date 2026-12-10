@@ -25,9 +25,14 @@ namespace Swim::Jobs
 
 	struct JobSystemDesc
 	{
-		// Zero selects hardware_threads - 1 compute workers. Thread 0 remains the
+		// Zero selects hardware_threads - 1 compute workers (SWIM_JOB_WORKERS=<n> in the
+		// environment overrides that default, for profiling). Thread 0 remains the
 		// caller/main thread and can participate in waits and ParallelFor work.
 		std::uint32_t WorkerThreads = 0;
+
+		// Compute workers run below normal priority (Windows; nothing elsewhere), so the main
+		// and render threads win the cores when a job backlog keeps every worker busy.
+		bool LowerWorkerPriority = false;
 
 		// Blocking lanes are additional enkiTS threads which run pinned-task loops.
 		// They are reserved for filesystem/network work so blocking syscalls cannot
@@ -123,6 +128,10 @@ namespace Swim::Jobs
 		std::uint32_t GetBlockingThreadCount() const;
 
 		JobHandle CreateJob(JobFunction function, JobPriority priority = JobPriority::Normal);
+
+		// The most tasks one parallel-for is split into (well under the scheduler's 256-slot
+		// per-thread queue, so one submit never overflows it into inline execution).
+		static constexpr std::size_t MaxParallelForTasks = 32;
 
 		JobHandle CreateParallelFor(
 			std::size_t itemCount,

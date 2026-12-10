@@ -33,6 +33,7 @@ namespace Swim::RhiD3D12
 		state->Features = features;
 		state->Log = system->Log;
 		state->EchoMessages = system->Echo;
+		state->HighPriorityGraphicsQueue = system->HighPriorityGraphicsQueue;
 		state->Debug = system->Validation;
 		state->Uma = info.Integrated;
 		Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&state->Device)), "D3D12CreateDevice");

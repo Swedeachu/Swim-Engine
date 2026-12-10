@@ -175,7 +175,7 @@ struct CelestialParams
 	float4 Night;		   // x: night (0 day .. 1 dark); y: visibility; z: galaxy intensity; w: nebula intensity.
 	float4 MeteorStart[4]; // xyz: direction; w: progress (0..1).
 	float4 MeteorEnd[4];   // xyz: direction; w: brightness (0 = none).
-	uint4 Size;			   // xy: viewport.
+	uint4 Size;			   // xy: viewport; zw: the dispatch's first pixel (by day, the discs' bounds).
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<CelestialParams> Params;
@@ -304,9 +304,10 @@ float CelestialMeteor(float3 d, float3 start, float3 end, float progress, float 
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void computeMain(uint3 id : SV_DispatchThreadID)
+void computeMain(uint3 dispatchId : SV_DispatchThreadID)
 {
 	const CelestialParams params = Params[0];
+	const uint2 id = dispatchId.xy + params.Size.zw;
 	if (id.x >= params.Size.x || id.y >= params.Size.y)
 	{
 		return;

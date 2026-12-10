@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -20,6 +22,8 @@ namespace Engine
 	// per-zone statistics; when it has seen its frame count it finishes: mean, min, max,
 	// p50, p95 and p99 per zone, and the share of frames each zone appeared in. Results go to
 	// a CSV and a text summary. UI-free and renderer-free, so it is testable headless.
+	// Add may be called from any thread (parallel recording, a pipelined render); Begin,
+	// EndFrame and the getters are owner-thread only, while no other thread adds.
 	class FrameProfiler
 	{
 
@@ -58,6 +62,21 @@ namespace Engine
 		void Begin(std::uint32_t warmup, std::uint32_t frames, std::filesystem::path csv = {}, std::string label = {});
 
 		bool IsCapturing() const { return capturing; }
+
+		// Whether Add keeps zones this frame: a measured capture frame, or hitch mode. Code that
+		// times optional zones checks this (one relaxed load) and skips the clock otherwise.
+		bool IsMeasuring() const { return measuring.load(std::memory_order_relaxed); }
+
+		// Hitch mode (the `profile_hitch <ms>` command; 0 turns it off): zones are kept every
+		// frame without a capture, and a frame whose wall time ("frame" zone) or any single zone
+		// exceeds `milliseconds` leaves its whole zone map, largest first, in GetHitch() after
+		// EndFrame. Off, it costs nothing.
+		void SetHitchThreshold(double milliseconds);
+
+		double GetHitchThreshold() const { return hitchThreshold; }
+
+		// The last ended frame's zone map if it was a hitch, otherwise empty.
+		const std::string& GetHitch() const { return hitch; }
 
 		// Ends the current frame. Returns true on the frame the capture completed.
 		bool EndFrame();
@@ -104,9 +123,14 @@ namespace Engine
 		std::uint32_t framesLeft = 0;
 		std::uint32_t measured = 0;
 		bool capturing = false;
+		std::atomic<bool> measuring{ false }; // capturing and past the warmup: Add keeps zones.
+		std::mutex frameMutex;
 		std::filesystem::path csvPath;
 		std::string label;
 		Report report;
+		double hitchThreshold = 0.0;
+		std::uint64_t frameNumber = 0;
+		std::string hitch;
 
 	};
 

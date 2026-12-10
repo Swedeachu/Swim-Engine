@@ -72,11 +72,13 @@ namespace Engine
 		{
 			occlusion.assign(1, -1.0e9f);
 			occlusionArea = {};
+			occlusionChanged = true;
 			return;
 		}
 
 		occlusion.assign(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(size) * size);
 		occlusionArea = { originX, originZ, cellSize, static_cast<float>(size) };
+		occlusionChanged = true;
 	}
 
 	void Weather::Advance(float dt)
@@ -94,32 +96,32 @@ namespace Engine
 
 	RenderGeometryResources Weather::PrepareGeometry(RenderFeatureContext& context)
 	{
-		const float intensity = std::clamp(Settings.Intensity, 0.0f, 1.0f);
+		const float intensity = std::clamp(rendered.Intensity, 0.0f, 1.0f);
 		particles = 0;
 		splashes = 0;
 
-		if (intensity <= 0.0f || Settings.MaxParticles == 0)
+		if (intensity <= 0.0f || rendered.MaxParticles == 0)
 		{
 			return {};
 		}
 
 		// The grid depends on the budget only, so the field stays put while the intensity
 		// changes; the intensity picks how many of its particles fall.
-		const std::uint32_t budget = std::clamp(Settings.MaxParticles, PerColumn, 1u << 20);
+		const std::uint32_t budget = std::clamp(rendered.MaxParticles, PerColumn, 1u << 20);
 		columns = std::max(1u, static_cast<std::uint32_t>(std::ceil(std::sqrt(static_cast<float>(budget / PerColumn)))));
 		perColumn = PerColumn;
 		particles = static_cast<std::uint32_t>(static_cast<float>(columns * columns * perColumn) * intensity);
 
-		if (Settings.Splashes && occlusionArea[3] > 0.0f && Settings.Snow < 1.0f)
+		if (rendered.Splashes && renderedOcclusionArea[3] > 0.0f && rendered.Snow < 1.0f)
 		{
-			const auto side = SplashSide(Settings.SplashRadius);
-			const auto capacity = std::min(side * side * PerSplashCell, Settings.MaxSplashes);
+			const auto side = SplashSide(rendered.SplashRadius);
+			const auto capacity = std::min(side * side * PerSplashCell, rendered.MaxSplashes);
 			splashes =
-				static_cast<std::uint32_t>(static_cast<float>(capacity) * intensity * (1.0f - std::clamp(Settings.Snow, 0.0f, 1.0f)));
+				static_cast<std::uint32_t>(static_cast<float>(capacity) * intensity * (1.0f - std::clamp(rendered.Snow, 0.0f, 1.0f)));
 		}
 
 		occlusionBuffer =
-			context.Graph().CreateUpload(std::as_bytes(std::span(occlusion)), "Weather occlusion", Swim::Rhi::BufferUsage::Storage, 16);
+			context.Graph().CreateUpload(std::as_bytes(std::span(renderedOcclusion)), "Weather occlusion", Swim::Rhi::BufferUsage::Storage, 16);
 		return { { occlusionBuffer }, {}, {} };
 	}
 
@@ -131,27 +133,27 @@ namespace Engine
 		}
 
 		const auto& view = context.View();
-		const float influence = std::clamp(Settings.WindInfluence, 0.0f, 4.0f);
-		const auto wind = WindVelocity(Wind, view.Position, view.Time);
-		const float brightness = std::max(Settings.Brightness, 0.0f);
+		const float influence = std::clamp(rendered.WindInfluence, 0.0f, 4.0f);
+		const auto wind = WindVelocity(renderedWind, view.Position, view.Time);
+		const float brightness = std::max(rendered.Brightness, 0.0f);
 
 		Constants constants{};
 		constants.CameraTime = { view.Position[0], view.Position[1], view.Position[2], view.Time };
-		constants.Fall = { std::max(Settings.RainSpeed, 0.5f), std::max(Settings.SnowSpeed, 0.1f), std::max(Settings.Height, 2.0f),
-			std::max(Settings.Radius, 2.0f) };
-		constants.Shape = { std::max(Settings.DropLength, 0.01f), std::max(Settings.DropWidth, 0.001f),
-			std::max(Settings.FlakeSize, 0.002f), 2.0f * view.TanHalfFovY / static_cast<float>(std::max(view.Height, 1u)) };
-		constants.Motion = { wind[0] * influence, wind[2] * influence, std::clamp(Settings.Snow, 0.0f, 1.0f),
-			std::clamp(Settings.Opacity, 0.0f, 1.0f) };
-		constants.Color = { Settings.Tint[0] * brightness, Settings.Tint[1] * brightness, Settings.Tint[2] * brightness,
-			std::clamp(Settings.Intensity, 0.0f, 1.0f) };
-		constants.Occlusion = occlusionArea;
+		constants.Fall = { std::max(rendered.RainSpeed, 0.5f), std::max(rendered.SnowSpeed, 0.1f), std::max(rendered.Height, 2.0f),
+			std::max(rendered.Radius, 2.0f) };
+		constants.Shape = { std::max(rendered.DropLength, 0.01f), std::max(rendered.DropWidth, 0.001f),
+			std::max(rendered.FlakeSize, 0.002f), 2.0f * view.TanHalfFovY / static_cast<float>(std::max(view.Height, 1u)) };
+		constants.Motion = { wind[0] * influence, wind[2] * influence, std::clamp(rendered.Snow, 0.0f, 1.0f),
+			std::clamp(rendered.Opacity, 0.0f, 1.0f) };
+		constants.Color = { rendered.Tint[0] * brightness, rendered.Tint[1] * brightness, rendered.Tint[2] * brightness,
+			std::clamp(rendered.Intensity, 0.0f, 1.0f) };
+		constants.Occlusion = renderedOcclusionArea;
 		constants.Grid[0] = particles;
 		constants.Grid[1] = columns;
 		constants.Grid[2] = perColumn;
 		constants.Grid[3] = splashes;
-		constants.Splash = { std::max(Settings.SplashRadius, 1.0f), std::max(Settings.SplashSize, 0.01f),
-			static_cast<float>(SplashSide(Settings.SplashRadius)), 0.0f };
+		constants.Splash = { std::max(rendered.SplashRadius, 1.0f), std::max(rendered.SplashSize, 0.01f),
+			static_cast<float>(SplashSide(rendered.SplashRadius)), 0.0f };
 
 		context.Program("Weather", {}).Buffer("OcclusionHeights", occlusionBuffer).Constants(constants).Draw(6, particles + splashes);
 	}

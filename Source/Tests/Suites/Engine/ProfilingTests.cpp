@@ -1,3 +1,4 @@
+#include "Engine/Runtime/GpuDriverProfile.h"
 #include "Engine/Runtime/FrameProfiler.h"
 #include "Engine/Runtime/RenderToggles.h"
 #include "Tests/Framework/Test.h"
@@ -6,6 +7,9 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
 
 SWIM_TEST("Engine.Profiling", "CapturesSumPerFrameAndReportPercentiles")
 {
@@ -102,4 +106,42 @@ SWIM_TEST("Engine.Profiling", "TogglesSetByNameGroupAndAll")
 	toggles.Unregister("scene.");
 	SWIM_CHECK_EQUAL(toggles.List().size(), std::size_t(1));
 	SWIM_CHECK(Engine::RenderToggles::Slug("Volumetric clouds (v2)") == "volumetric-clouds-v2");
+}
+
+SWIM_TEST("Engine.Profiling", "HitchModeKeepsOnlyFramesOverThreshold")
+{
+	Engine::FrameProfiler profiler;
+	profiler.Add("cpu", "ignored", 50.0);
+	SWIM_CHECK(!profiler.IsMeasuring());
+	profiler.EndFrame();
+	SWIM_CHECK(profiler.GetHitch().empty());
+	profiler.SetHitchThreshold(10.0);
+	SWIM_CHECK(profiler.IsMeasuring() && !profiler.IsCapturing());
+	profiler.Add("cpu", "small", 2.0);
+	profiler.EndFrame();
+	SWIM_CHECK(profiler.GetHitch().empty());
+	profiler.Add("cpu", "small", 2.0);
+	profiler.Add("behaviour", "Spiky", 12.5);
+	profiler.EndFrame();
+	const std::string& hitch = profiler.GetHitch();
+	SWIM_CHECK(hitch.find("behaviour Spiky") != std::string::npos);
+	SWIM_CHECK(hitch.find("behaviour Spiky") < hitch.find("cpu small"));
+	profiler.SetHitchThreshold(0.0);
+	SWIM_CHECK(!profiler.IsMeasuring());
+}
+
+// The vendor driver profile, as a dry run (reads and compares; never writes the driver's
+// settings). Registered with the GPU smokes: it needs a machine with a driver.
+SWIM_TEST("Engine.GpuDriverProfile", "DryRunReadsWithoutWriting")
+{
+	const char* enabled = std::getenv("SWIM_RUN_RHI_SMOKE");
+
+	if (!enabled || std::string_view(enabled) != "1")
+	{
+		return;
+	}
+
+	const auto result = Engine::ApplyGpuDriverProfile(true);
+	std::printf("[driver profile] available %d, would change %d: %s\n", result.Available ? 1 : 0, result.Changed ? 1 : 0, result.Summary.c_str());
+	SWIM_CHECK(!result.Saved);
 }

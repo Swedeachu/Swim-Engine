@@ -143,7 +143,12 @@ namespace Engine
 		// Moving casters are known (no unlisted dynamic draws, not too many changes): a view
 		// drawn last frame redraws only where they were and are.
 		const bool changesKnown = staticLayer && !shadowDynamicExternal && !scene->AllDynamicChanged();
-		const auto changes = scene->GetDynamicChanges();
+		// Moving feature casters with bounds: last frame's boxes join the scene's changes here,
+		// and this frame's once the features have prepared (FinishShadowRects).
+		std::vector<R::GpuSceneBox> changes(scene->GetDynamicChanges().begin(), scene->GetDynamicChanges().end());
+		changes.insert(changes.end(), shadowExternalBoxes.begin(), shadowExternalBoxes.end());
+		const bool featureCasters = !shadowExternalBoxes.empty();
+		shadowPendingRects.clear();
 		std::map<std::pair<std::uint32_t, std::uint32_t>, CachedShadowView> kept;
 
 		for (std::size_t v = 0; v < plan.Draws.size(); ++v)
@@ -215,8 +220,13 @@ namespace Engine
 					if (changesKnown && cached.Frame + 1 == shadowFrames)
 					{
 						const auto dirty = DirtyShadowRect(draw.View.ViewProjection, draw.Tile, changes);
-						shadowFrame.Render[v] = dirty ? 1 : 0;
+						shadowFrame.Render[v] = dirty || featureCasters ? 1 : 0;
 						staticRects[v] = dirty.value_or(R::ShadowRect{});
+
+						if (featureCasters)
+						{
+							shadowPendingRects.emplace_back(v, dirty);
+						}
 					}
 
 					cached.Frame = shadowFrames;
@@ -235,6 +245,7 @@ namespace Engine
 			// First use: the atlas is cleared whole and every tile is drawn this frame.
 			std::fill(shadowFrame.Render.begin(), shadowFrame.Render.end(), std::uint8_t(1));
 			shadowFrame.AtlasHoldsDepth = false;
+			shadowPendingRects.clear(); // Whole tiles: nothing for FinishShadowRects to narrow.
 		}
 
 		// An abandoned frame drew nothing: the next one starts both atlases over.
@@ -269,10 +280,86 @@ namespace Engine
 		return atlas;
 	}
 
+	void FrameRenderer::Impl::FinishShadowRects(
+		const R::ShadowPlan& plan, R::ShadowFrame& shadowFrame, std::span<const R::ExternalGeometryDraws> draws)
+	{
+		if (shadowPendingRects.empty())
+		{
+			return;
+		}
+
+		std::vector<R::GpuSceneBox> boxes;
+		bool unknown = false;
+
+		for (const auto& draw : draws)
+		{
+			if (!draw.StaticShadow && (draw.Passes & R::ExternalGeometryPassBit(R::ExternalGeometryPass::Shadow)) != 0)
+			{
+				if (!draw.ShadowBounds)
+				{
+					unknown = true;
+					break;
+				}
+
+				const auto& b = *draw.ShadowBounds;
+				boxes.push_back({ { b[0], b[1], b[2] }, { b[3], b[4], b[5] } });
+			}
+		}
+
+		for (const auto& [v, planned] : shadowPendingRects)
+		{
+			if (v >= shadowFrame.StaticRects.size() || v >= plan.Draws.size())
+			{
+				continue;
+			}
+
+			auto& rect = shadowFrame.StaticRects[v];
+			const auto& draw = plan.Draws[v];
+
+			if (unknown)
+			{
+				rect = {}; // Width 0: the whole tile.
+				continue;
+			}
+
+			auto merged = planned;
+
+			if (const auto now = DirtyShadowRect(draw.View.ViewProjection, draw.Tile, boxes))
+			{
+				if (!merged)
+				{
+					merged = now;
+				}
+				else
+				{
+					const auto right = std::max(merged->X + merged->Width, now->X + now->Width);
+					const auto bottom = std::max(merged->Y + merged->Height, now->Y + now->Height);
+					merged->X = std::min(merged->X, now->X);
+					merged->Y = std::min(merged->Y, now->Y);
+					merged->Width = right - merged->X;
+					merged->Height = bottom - merged->Y;
+				}
+			}
+
+			if (merged)
+			{
+				rect = *merged;
+			}
+			else
+			{
+				// Nothing moved in this tile after all: it keeps last frame's depth.
+				shadowFrame.Render[v] = 0;
+			}
+		}
+
+		shadowPendingRects.clear();
+	}
+
 	void FrameRenderer::Impl::NoteStaticShadowDraws(std::span<const R::ExternalGeometryDraws> draws)
 	{
 		std::uint64_t generation = 0;
 		shadowDynamicExternal = false;
+		shadowExternalBoxes.clear();
 
 		for (const auto& draw : draws)
 		{
@@ -282,17 +369,57 @@ namespace Engine
 			}
 			else if ((draw.Passes & R::ExternalGeometryPassBit(R::ExternalGeometryPass::Shadow)) != 0)
 			{
-				shadowDynamicExternal = true;
+				if (draw.ShadowBounds)
+				{
+					const auto& b = *draw.ShadowBounds;
+					shadowExternalBoxes.push_back({ { b[0], b[1], b[2] }, { b[3], b[4], b[5] } });
+				}
+				else
+				{
+					shadowDynamicExternal = true;
+				}
 			}
+		}
+
+		if (shadowDynamicExternal)
+		{
+			shadowExternalBoxes.clear();
 		}
 
 		shadowStaticDirty = shadowStaticDirty || generation != shadowStaticExternal;
 		shadowStaticExternal = generation;
 	}
 
+	std::pair<std::array<float, 3>, std::array<float, 3>> FrameRenderer::Impl::SkyRays(const RenderCamera& camera)
+	{
+		const float tanY = std::tan(camera.VerticalFov * 0.5f);
+		const float tanX = tanY * camera.Aspect;
+		std::array<float, 3> right{};
+		std::array<float, 3> up{};
+
+		for (int c = 0; c < 3; ++c)
+		{
+			right[c] = camera.Right[c] * tanX;
+			up[c] = camera.Up[c] * tanY;
+		}
+
+		return { right, up };
+	}
+
+	std::optional<std::array<float, 4>> FrameRenderer::Impl::SkyClearOnly(const RenderSettings& settings)
+	{
+		// As RecordSky decides: a cube map sky needs SkyBackground too, so without it only the clear colour is left.
+		if (settings.SkyBackground)
+		{
+			return std::nullopt;
+		}
+
+		return std::array<float, 4>{ settings.ClearColor[0], settings.ClearColor[1], settings.ClearColor[2], 1.0f };
+	}
+
 	void FrameRenderer::Impl::RecordSky(R::RenderGraph& graph, const RenderSettings& settings, const R::ForwardPlusTargets& skyTargets,
 		const std::array<float, 3>& rayRight, const std::array<float, 3>& rayUp, const std::array<float, 3>& rayForward,
-		std::uint32_t skyWidth, std::uint32_t skyHeight, const char* passName)
+		std::uint32_t skyWidth, std::uint32_t skyHeight, const char* passName, bool behindScene)
 	{
 		auto& I = *this;
 		SkyConstants sky{};
@@ -337,6 +464,17 @@ namespace Engine
 		}
 
 		const auto set = skyTargets;
+		// With the sky off the shader evaluates to the clear colour everywhere: a clear gives the
+		// same pixels without the full-screen draw.
+		const bool clearOnly = !drawSky && !cube;
+		const std::array<float, 4> clearColor{ settings.ClearColor[0], settings.ClearColor[1], settings.ClearColor[2], 1.0f };
+
+		// Behind the scene: the opaque pass cleared to the sky-off colour already (SkyClearOnly).
+		if (behindScene && clearOnly)
+		{
+			return;
+		}
+
 		graph.AddPass(
 			passName, S::QueueType::Graphics,
 			[&](R::RenderGraphBuilder& b)
@@ -346,10 +484,21 @@ namespace Engine
 					b.Read(*cube, ResourceState::ShaderRead);
 				}
 
-				b.Write(set.Color, ResourceState::ColorAttachment);
-				b.Write(set.Depth, ResourceState::DepthStencilWrite);
+				if (behindScene)
+				{
+					// Drawn over the opaque result where the depth is still the clear value (tested,
+					// not written; the opaque pass's depth state, so no layout change).
+					b.ReadWrite(set.Color, ResourceState::ColorAttachment);
+					b.ReadWrite(set.Depth, ResourceState::DepthStencilWrite);
+				}
+				else
+				{
+					b.Write(set.Color, ResourceState::ColorAttachment);
+					b.Write(set.Depth, ResourceState::DepthStencilWrite);
+				}
 			},
-			[set, sky, pipeline, skyWidth, skyHeight, cube, cubeLayout, cubeSampler](R::RenderCommandContext& c)
+			[set, sky, pipeline, skyWidth, skyHeight, cube, cubeLayout, cubeSampler, clearOnly, clearColor, behindScene](
+				R::RenderCommandContext& c)
 			{
 				S::DescriptorTable* cubeTable = nullptr;
 
@@ -371,7 +520,7 @@ namespace Engine
 					writes[0].TextureResource = &c.CreateView(*cube, cubeView);
 					writes[1].Binding = 1;
 					writes[1].SamplerResource = cubeSampler;
-					table->Write(writes);
+					table->WriteIfChanged(writes);
 					cubeTable = &static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 				}
 
@@ -381,16 +530,23 @@ namespace Engine
 				for (std::size_t i = 0; i < colors.size(); ++i)
 				{
 					colors[i].View = &c.CreateView(textures[i]);
-					colors[i].Load = S::LoadOp::Clear;
-					colors[i].Clear.Value = { 0.0f, 0.0f, 0.0f, 0.0f };
+					colors[i].Load = behindScene ? S::LoadOp::Load : S::LoadOp::Clear;
+					colors[i].Clear.Value = clearOnly ? clearColor : std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f };
 				}
 
 				S::TextureViewDesc depthView;
 				depthView.PixelFormat = R::CanonicalDepthFormat;
-				const S::DepthStencilAttachmentDesc depth{ &c.CreateView(set.Depth, depthView), S::LoadOp::Clear, S::StoreOp::Store,
-					R::DepthClearValue(R::CanonicalDepthConvention), 0 };
+				const S::DepthStencilAttachmentDesc depth{ &c.CreateView(set.Depth, depthView),
+					behindScene ? S::LoadOp::Load : S::LoadOp::Clear, S::StoreOp::Store, R::DepthClearValue(R::CanonicalDepthConvention), 0 };
 				auto& list = c.Commands();
 				list.BeginRendering({ colors, &depth, { skyWidth, skyHeight } });
+
+				if (clearOnly)
+				{
+					list.EndRendering();
+					return;
+				}
+
 				list.BindGraphicsPipeline(*pipeline);
 
 				if (cubeTable)

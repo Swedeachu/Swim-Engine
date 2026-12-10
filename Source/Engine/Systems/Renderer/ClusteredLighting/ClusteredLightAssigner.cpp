@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <vector>
 
 namespace Swim::Render
 {
@@ -40,7 +41,7 @@ namespace Swim::Render
 				throw std::runtime_error(label + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 			auto& list = c.Commands();
 			list.BindComputePipeline(*program.Pipeline);
@@ -72,6 +73,36 @@ namespace Swim::Render
 		{
 			throw std::invalid_argument(desc.DebugName + " heatmap needs both a pipeline and a layout");
 		}
+	}
+
+	ClusterGraphResources ClusteredLightAssigner::RecordEmpty(
+		RenderGraph& graph, const GpuLightGraphResources& lights, const ClusterGridDesc& gridDesc, const ClusterView& view) const
+	{
+		if (lights.LocalCount != 0)
+		{
+			throw std::invalid_argument(desc.DebugName + ": RecordEmpty needs a frame without local lights");
+		}
+
+		// One tile covering the viewport and one slice: ClusterIndexFor clamps every pixel to it.
+		ClusterGridDesc single = gridDesc;
+		single.TileSize = std::max(gridDesc.ViewportWidth, gridDesc.ViewportHeight);
+		single.SliceCount = 1;
+		ClusterGraphResources resources;
+		resources.GridRecord = MakeClusterGridRecord(single, view);
+		resources.Layout = ComputeClusterGridLayout(single);
+		resources.LocalLightCapacity = lights.RowCount > lights.FirstLocalRow ? lights.RowCount - lights.FirstLocalRow : 0;
+		resources.Grid =
+			graph.CreateUpload(std::as_bytes(std::span(&resources.GridRecord, 1)), desc.DebugName + " grid", Rhi::BufferUsage::Storage, 16);
+		const ClusterRecord record{};
+		resources.Records =
+			graph.CreateUpload(std::as_bytes(std::span(&record, 1)), desc.DebugName + " records", Rhi::BufferUsage::Storage, 16);
+		const std::vector<std::uint32_t> indices(std::max<std::uint64_t>(ClusterBlockWords(resources.GridRecord), 1), 0u);
+		resources.Indices =
+			graph.CreateUpload(std::as_bytes(std::span(indices)), desc.DebugName + " light masks", Rhi::BufferUsage::Storage, 16);
+		resources.ViewLights = resources.Indices;
+		resources.Bounds = resources.Indices;
+		resources.Stats = resources.Indices;
+		return resources;
 	}
 
 	ClusterGraphResources ClusteredLightAssigner::Record(

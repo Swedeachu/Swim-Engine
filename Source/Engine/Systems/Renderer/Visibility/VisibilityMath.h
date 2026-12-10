@@ -68,6 +68,33 @@ namespace Swim::Render::VisibilityMath
 		return true;
 	}
 
+	// GpuViewRecord::MinSizeSquared. A camera inside the sphere never culls it, and squared
+	// lengths avoid a square root per object.
+	inline bool TooSmall(const GpuViewRecord& view, const Sphere& sphere)
+	{
+		if (sphere.Unbounded || view.MinSizeSquared == 0.0f)
+		{
+			return false;
+		}
+
+		const float radiusSquared = sphere.Radius * sphere.Radius;
+
+		if (view.MinSizeSquared < 0.0f)
+		{
+			return radiusSquared < -view.MinSizeSquared;
+		}
+
+		float distanceSquared = 0.0f;
+
+		for (int i = 0; i < 3; ++i)
+		{
+			const float d = sphere.Center[i] - view.CameraPosition[i];
+			distanceSquared += d * d;
+		}
+
+		return distanceSquared > radiusSquared && radiusSquared < view.MinSizeSquared * distanceSquared;
+	}
+
 	// LodCount 0 behaves as one LOD covering the mesh's submesh range.
 	inline std::uint32_t LodCount(const GpuMeshMetadata& mesh)
 	{

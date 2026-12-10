@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Engine
 {
@@ -84,6 +85,14 @@ namespace Engine
 		bool Tick();
 
 		void Quit() { running = false; }
+
+		// A change to the renderer (meshes, materials, features, settings) from gameplay: runs
+		// at once, or with EngineConfig::PipelinedRendering while a frame renders on its job,
+		// once that frame is done (before the next frame is extracted). Main thread.
+		void DeferRender(std::function<void()> change);
+
+		// A pipelined frame is rendering on its job (the simulation runs beside it).
+		bool IsRenderInFlight() const { return renderInFlight; }
 
 		// Per-frame CPU zones, renderer phases and GPU passes (the `profile` command).
 		FrameProfiler& GetProfiler() { return profiler; }
@@ -230,6 +239,16 @@ namespace Engine
 		// Update's UI step (camera aspect, UI sync, input routing) and its render step.
 		void SyncUi(Scene* scene, double realDelta);
 		void RenderFrame(double realDelta);
+		// RenderFrame's halves: the frame's input taken on the main thread, and the render
+		// itself (on the render job when pipelined; true when it succeeded, with its CPU time).
+		struct PreparedFrame;
+		std::unique_ptr<PreparedFrame> PrepareRender(double realDelta);
+		void SubmitRender(PreparedFrame& frame);
+		void FinishRender(const PreparedFrame& frame);
+		// Pipelined rendering: the extracted frame starts on its job; Join waits for it and
+		// runs the changes deferred meanwhile.
+		void StartPipelinedRender(double realDelta);
+		void JoinPipelinedRender();
 		// Tick's steps.
 		void RunDeferredCommands();
 		void PumpPlatformEvents();
@@ -287,6 +306,12 @@ namespace Engine
 		bool running{ false };
 		static constexpr std::uint32_t MaxFailedFrames = 300; // Consecutive render failures before stopping.
 		std::uint32_t failedFrames = 0;
+		// EngineConfig::PipelinedRendering.
+		std::unique_ptr<PreparedFrame> renderingFrame;
+		Swim::Jobs::JobHandle renderJob;
+		std::vector<std::function<void()>> deferredRender;
+		bool renderInFlight = false;
+		bool pipelineSimulated = false; // A simulated frame waits to be extracted and rendered.
 		std::string lastFrameError;
 		bool deviceLossPending = false;
 		bool simulateDeviceLoss = false; // render_device_lost: the next frame throws a device loss.

@@ -121,6 +121,7 @@ namespace
 				return *linear;
 			};
 			Engine::RenderFeatureContext context(graph, feature.GetStage(), view, settings, color, depth, services);
+			feature.Extract();
 			feature.Record(context);
 			replaced = context.Color() != color;
 			graph.Export(context.Color(), S::ResourceState::ShaderRead);

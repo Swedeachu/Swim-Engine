@@ -319,7 +319,15 @@ namespace Game
 			.WriteBuffer("Arguments", arguments)
 			.Constants(constants)
 			.Dispatch(boxCount, viewCount);
-		return { { boxes, faceMinLod }, { arguments, counts }, { faceTexture } };
+		Engine::RenderGeometryResources resources{ { boxes, faceMinLod }, { arguments, counts }, { faceTexture } };
+		// Every box bobs, so its shadow moves; the field's box (BoxFieldCompute: heights 0.1 ..
+		// 1.1, half sizes up to 0.35) lets cached cascades redraw only around it.
+		constexpr float reach = 0.35f;
+		const float width = float(Columns - 1) * Spacing;
+		const float depth = float(Rows - 1) * Spacing;
+		resources.ShadowBounds = std::array<float, 6>{ Origin[0] - reach, Origin[1] + 0.1f - reach, Origin[2] - reach,
+			Origin[0] + width + reach, Origin[1] + 1.1f + reach, Origin[2] + depth + reach };
+		return resources;
 	}
 
 	void BoxField::CullGeometry(Engine::RenderFeatureContext& context, const Engine::RenderFeatureOcclusion& occlusion)

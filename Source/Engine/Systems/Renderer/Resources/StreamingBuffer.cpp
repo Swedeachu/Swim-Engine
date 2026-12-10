@@ -80,6 +80,8 @@ namespace Swim::Render
 			return std::nullopt;
 		}
 
+		++layoutVersion;
+
 		const auto [blockSize, offset] = *best;
 		freeBySize.erase(best);
 		freeByOffset.erase(offset);
@@ -95,6 +97,7 @@ namespace Swim::Render
 
 	void StreamingBuffer::ReleaseFree(std::uint64_t offset, std::uint64_t size)
 	{
+		++layoutVersion;
 		const auto eraseSized = [this](std::uint64_t blockOffset, std::uint64_t blockSize)
 		{
 			auto [first, last] = freeBySize.equal_range(blockSize);
@@ -208,6 +211,12 @@ namespace Swim::Render
 
 	void StreamingBuffer::Defragment(std::vector<Move>& moves)
 	{
+		// Nothing was allocated or freed since a scan that moved nothing: it would find nothing again.
+		if (layoutVersion == settledVersion || defragmentBudget == 0 || freeByOffset.size() <= 1)
+		{
+			return;
+		}
+
 		std::uint64_t moved = 0;
 		std::vector<std::pair<std::uint32_t, std::uint64_t>> reports;
 
@@ -288,6 +297,11 @@ namespace Swim::Render
 			moved += slot.Size;
 		}
 
+		if (reports.empty())
+		{
+			settledVersion = layoutVersion;
+		}
+
 		if (relocated)
 		{
 			for (const auto& [index, from] : reports)
@@ -342,7 +356,9 @@ namespace Swim::Render
 
 		carried.clear();
 
-		if (!moves.empty())
+		// The move and upload passes are declared every frame, idle or not (nothing to copy when
+		// idle): resources declared only on some frames change the graph's shape and shift every
+		// later resource's index, and each such frame compiles the graph again.
 		{
 			std::uint64_t total = 0;
 
@@ -352,7 +368,9 @@ namespace Swim::Render
 			}
 
 			Rhi::BufferDesc scratchDesc;
-			scratchDesc.Size = total;
+			// At least the move budget: one size from frame to frame keeps the graph's shape
+			// (and its compiled schedule) the same while the buffer defragments.
+			scratchDesc.Size = std::max({ total, defragmentBudget, std::uint64_t(256) });
 			scratchDesc.Usage = Rhi::BufferUsage::TransferSource | Rhi::BufferUsage::TransferDestination;
 			const std::string scratchName = desc.DebugName + " moves";
 			scratchDesc.DebugName = scratchName;
@@ -427,10 +445,9 @@ namespace Swim::Render
 			stats.PendingUploadBytes += write.Bytes.size();
 		}
 
-		if (!chunks->empty())
 		{
 			const std::string stagingName = desc.DebugName + " staging";
-			const auto staging = graph.CreateUpload({ staged, Rhi::BufferUsage::TransferSource, 16, stagingName },
+			const auto staging = graph.CreateUpload({ std::max<std::uint64_t>(staged, 16), Rhi::BufferUsage::TransferSource, 16, stagingName },
 				[chunks](std::span<std::byte> bytes)
 				{
 					for (const auto& chunk : *chunks)

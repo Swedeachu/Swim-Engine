@@ -277,7 +277,7 @@ namespace Swim::Render
 					write.BufferResource = range.Buffer;
 					write.BufferOffset = range.Offset;
 					write.BufferRange = range.Size;
-					table->Write({ &write, 1 });
+					table->WriteIfChanged({ &write, 1 });
 					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 					list.SetViewport({ 0, 0, float(width), float(height) });
 					list.SetScissor({ 0, 0, width, height });

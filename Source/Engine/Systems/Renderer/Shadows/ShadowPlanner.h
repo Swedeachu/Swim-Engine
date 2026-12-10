@@ -37,6 +37,9 @@ namespace Swim::Render
 		float SlopeBias = 1.5f;
 		float DepthBias = 0.0f;
 		std::uint32_t PcfRadius = 1;
+		// Casters whose bounding sphere spans fewer texels than this in a view's shadow map are
+		// not drawn into it: they cannot cover a texel centre reliably. 0 draws every caster.
+		float MinCasterTexels = 1.0f;
 	};
 
 	// A light that wants a shadow this frame. Light.ShadowIndex must equal Slot and

@@ -46,7 +46,7 @@ namespace Engine
 	{
 		const auto& view = context.View();
 
-		if (view.Width == 0 || view.Height == 0 || !(Settings.MaxBlurPixels > 0.0f))
+		if (view.Width == 0 || view.Height == 0 || !(rendered.MaxBlurPixels > 0.0f))
 		{
 			return;
 		}
@@ -60,24 +60,24 @@ namespace Engine
 		} constants{};
 
 		static_assert(sizeof(Constants) == 64);
-		const float sensor = std::clamp(Settings.SensorHeightMm, 1.0f, 100.0f);
+		const float sensor = std::clamp(rendered.SensorHeightMm, 1.0f, 100.0f);
 		const float focal = FocalLength(view.TanHalfFovY, sensor);
 		const float scale = float(view.Height) / 1080.0f;
 		constants.Lens[0] = focal;
-		constants.Lens[1] = focal / std::max(Settings.FNumber, 0.7f);
-		constants.Lens[2] = std::max(Settings.FocusDistance, 0.0f);
+		constants.Lens[1] = focal / std::max(rendered.FNumber, 0.7f);
+		constants.Lens[2] = std::max(rendered.FocusDistance, 0.0f);
 		constants.Lens[3] = float(view.Height) / (sensor * 1.0e-3f);
-		constants.Blur[0] = std::clamp(Settings.MaxBlurPixels, 0.0f, 64.0f) * scale;
+		constants.Blur[0] = std::clamp(rendered.MaxBlurPixels, 0.0f, 64.0f) * scale;
 		constants.Blur[1] = std::max(view.Projection[11], 1.0e-4f);
-		constants.Blur[2] = std::clamp(Settings.AnamorphicSqueeze, 1.0f, 3.0f);
-		constants.Blur[3] = std::max(Settings.MinFocusDistance, focal * 1.5f);
+		constants.Blur[2] = std::clamp(rendered.AnamorphicSqueeze, 1.0f, 3.0f);
+		constants.Blur[3] = std::max(rendered.MinFocusDistance, focal * 1.5f);
 		const std::uint32_t halfWidth = Half(view.Width);
 		const std::uint32_t halfHeight = Half(view.Height);
 		constants.Size[0] = view.Width;
 		constants.Size[1] = view.Height;
 		constants.Size[2] = halfWidth;
 		constants.Size[3] = halfHeight;
-		constants.Params[0] = std::clamp(Settings.Samples, 8u, 128u);
+		constants.Params[0] = std::clamp(rendered.Samples, 8u, 128u);
 		constants.Params[1] = view.Temporal ? view.Frame : 0u;
 
 		const auto half = context.CreateTexture(Swim::Rhi::Format::RGBA16Float, halfWidth, halfHeight, "Depth of field half");
@@ -131,7 +131,11 @@ namespace Engine
 
 	bool CameraLens::Active() const
 	{
-		const auto& s = Settings;
+		return Active(Settings);
+	}
+
+	bool CameraLens::Active(const SettingsData& s)
+	{
 		return s.Distortion != 0.0f || s.DistortionK2 != 0.0f || s.Fisheye > 0.0f || s.Zoom != 1.0f || s.ChromaticAberration != 0.0f ||
 			   s.Softness > 0.0f || s.Vignette > 0.0f || s.Halation > 0.0f || s.Filter[0] != 1.0f || s.Filter[1] != 1.0f ||
 			   s.Filter[2] != 1.0f;
@@ -141,7 +145,7 @@ namespace Engine
 	{
 		const auto& view = context.View();
 
-		if (view.Width == 0 || view.Height == 0 || !Active())
+		if (view.Width == 0 || view.Height == 0 || !Active(rendered))
 		{
 			return;
 		}
@@ -157,7 +161,7 @@ namespace Engine
 		} constants{};
 
 		static_assert(sizeof(Constants) == 96);
-		const auto& s = Settings;
+		const auto& s = rendered;
 		const float k1 = std::clamp(s.Distortion, -0.5f, 0.5f);
 		const float k2 = std::clamp(s.DistortionK2, -0.5f, 0.5f);
 		const float fisheye = Clamp01(s.Fisheye);
@@ -213,7 +217,7 @@ namespace Engine
 	{
 		const auto& view = context.View();
 
-		if (view.Width == 0 || view.Height == 0 || !Active())
+		if (view.Width == 0 || view.Height == 0 || !Active(rendered))
 		{
 			return;
 		}
@@ -225,10 +229,10 @@ namespace Engine
 		} constants{};
 
 		static_assert(sizeof(Constants) == 32);
-		constants.Params[0] = Clamp01(Settings.Sharpen);
-		constants.Params[1] = std::clamp(Settings.Grain, 0.0f, 0.5f);
-		constants.Params[2] = std::clamp(Settings.GrainSize, 0.5f, 8.0f) * float(view.Height) / 1080.0f;
-		constants.Params[3] = Clamp01(Settings.GrainColor);
+		constants.Params[0] = Clamp01(rendered.Sharpen);
+		constants.Params[1] = std::clamp(rendered.Grain, 0.0f, 0.5f);
+		constants.Params[2] = std::clamp(rendered.GrainSize, 0.5f, 8.0f) * float(view.Height) / 1080.0f;
+		constants.Params[3] = Clamp01(rendered.GrainColor);
 		constants.Size[0] = view.Width;
 		constants.Size[1] = view.Height;
 		constants.Size[2] = view.Frame;

@@ -31,6 +31,7 @@ namespace Game
 	// The grid (items 0..count-1) and the wall (item count, not culled).
 	void CullDemo::Build()
 	{
+		++builds;
 		count = Columns * Rows;
 		builtOrigin = Origin;
 		boxData.assign(count + 1, {});
@@ -78,6 +79,10 @@ namespace Game
 		culler.Early(context, items);
 		Engine::RenderGeometryResources resources{ { boxes } };
 		culler.Declare(resources);
+		// The grid and wall stand still until rebuilt: their shadow joins the cached static
+		// layer instead of redrawing every due cascade.
+		resources.StaticShadow = true;
+		resources.ShadowGeneration = builds;
 		return resources;
 	}
 

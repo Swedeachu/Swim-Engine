@@ -231,6 +231,7 @@ namespace Swim::RhiD3D12
 		std::shared_ptr<Rhi::DeviceDiagnostics> Diagnostics = std::make_shared<Rhi::DeviceDiagnostics>(true);
 		bool Debug = false;
 		bool Uma = false;
+		bool HighPriorityGraphicsQueue = false;
 		// Live committed resources per DXGI memory segment group (0 local, 1 non-local).
 		std::array<std::atomic<std::uint64_t>, 2> AllocationCount{};
 		std::array<std::atomic<std::uint64_t>, 2> AllocationBytes{};

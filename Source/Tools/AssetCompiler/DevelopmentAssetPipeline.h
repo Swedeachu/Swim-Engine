@@ -42,6 +42,7 @@ namespace Swim::AssetCompiler
 		std::size_t SourcesSkippedUnsupported = 0;
 		std::size_t RootModelsLoaded = 0;
 		std::size_t SassetsLoaded = 0;
+		std::size_t MeshLodLevels = 0; // Coarser mesh levels made by this run's cooks.
 	};
 
 	struct DevelopmentAssetBootstrapResult

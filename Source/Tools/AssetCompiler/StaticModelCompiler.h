@@ -49,6 +49,7 @@ namespace Swim::AssetCompiler
 		std::size_t Skeletons = 0;
 		std::size_t Animations = 0;
 		std::size_t SkinnedMeshes = 0;
+		std::size_t LodLevels = 0; // Coarser mesh levels made (MeshLodBuilder.h).
 		std::size_t MorphTargets = 0;
 	};
 

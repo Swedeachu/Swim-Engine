@@ -52,6 +52,13 @@ namespace Swim::Render
 		ClusterGraphResources Record(
 			RenderGraph& graph, const GpuLightGraphResources& lights, const ClusterGridDesc& grid, const ClusterView& view) const;
 
+		// For a frame with no local lights (GpuLightGraphResources::LocalCount == 0): a grid of
+		// one cluster with an empty record and mask, uploaded, and no passes. Shading reads the
+		// same Grid, Records and Indices and finds no lights; ViewLights, Bounds and Stats are
+		// left unwritten (diagnostics must use Record).
+		ClusterGraphResources RecordEmpty(
+			RenderGraph& graph, const GpuLightGraphResources& lights, const ClusterGridDesc& grid, const ClusterView& view) const;
+
 		// The debug heatmap (item 68): a viewport-sized RGBA8Unorm texture coloring
 		// each pixel by its cluster's light count (Clustering::HeatmapPixel). The depth
 		// must be a sampled single-sample 2D D32Float or R32Float texture of the viewport size.

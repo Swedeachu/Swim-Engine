@@ -214,8 +214,10 @@ namespace Swim::RhiD3D12
 
 		if (texture.GetDesc().ArrayLayers > 1 || range.BaseArrayLayer != 0)
 		{
+			// A 2D view is one layer; a 2D array view (RWTexture2DArray) its range of layers.
+			const auto layers = desc.Dimension == Rhi::TextureViewDimension::Texture2DArray ? range.ArrayLayerCount : 1u;
 			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-			uav.Texture2DArray = { range.BaseMipLevel, range.BaseArrayLayer, 1, 0 };
+			uav.Texture2DArray = { range.BaseMipLevel, range.BaseArrayLayer, layers, 0 };
 		}
 		else
 		{

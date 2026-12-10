@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderCommandContext.h"
+#include <mutex>
 #include "Engine/Systems/Renderer/RenderGraph/Internal/GraphExecutionState.h"
 #include "Engine/Systems/Renderer/RenderGraph/Internal/GraphValidation.h"
 #include <algorithm>
@@ -8,7 +9,7 @@ namespace Swim::Render
 
 	Rhi::CommandList& RenderCommandContext::Commands() const
 	{
-		return *state.Commands;
+		return commands;
 	}
 
 	Rhi::Device& RenderCommandContext::Device() const
@@ -104,9 +105,19 @@ namespace Swim::Render
 		return static_cast<Rhi::Texture&>(GetResource(r.Graph, r.Index, GraphKind::Texture, range));
 	}
 
+	namespace
+	{
+		// Shared executor state while passes record on several threads.
+		std::unique_lock<std::mutex> LockShared(Internal::GraphExecutionState& state)
+		{
+			return state.RecordingInParallel ? std::unique_lock<std::mutex>(state.Mutex) : std::unique_lock<std::mutex>();
+		}
+	} // namespace
+
 	Rhi::TextureView& RenderCommandContext::CreateView(GraphTexture resource, const Rhi::TextureViewDesc& desc)
 	{
 		auto& texture = Get(resource, { desc.BaseMipLevel, desc.MipLevelCount, desc.BaseArrayLayer, desc.ArrayLayerCount });
+		auto lock = LockShared(state);
 
 		if (state.Graph.definition->Resources[resource.Index].Poolable())
 		{
@@ -136,6 +147,11 @@ namespace Swim::Render
 			throw std::runtime_error("RenderGraph texture view allocation failed");
 		}
 
+		if (lock.owns_lock())
+		{
+			lock.unlock(); // Retain takes it again.
+		}
+
 		return static_cast<Rhi::TextureView&>(Retain(std::move(view)));
 	}
 
@@ -143,6 +159,7 @@ namespace Swim::Render
 	{
 		const std::uint64_t key = std::uint64_t(pass) << 32 | tables++;
 		std::unique_ptr<Rhi::DescriptorTable> table;
+		auto lock = LockShared(state);
 
 		if (desc.VariableDescriptorCount == 0)
 		{
@@ -189,6 +206,8 @@ namespace Swim::Render
 		{
 			throw std::invalid_argument("Cannot retain a null RenderGraph object");
 		}
+
+		auto lock = LockShared(state);
 
 		state.Retained.push_back(std::move(object));
 		return *state.Retained.back();

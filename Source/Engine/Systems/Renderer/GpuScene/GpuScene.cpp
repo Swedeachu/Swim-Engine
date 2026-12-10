@@ -1,6 +1,7 @@
 #include "Engine/Systems/Renderer/GpuScene/GpuScene.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -13,6 +14,7 @@ namespace Swim::Render
 		constexpr auto ProducerMask = static_cast<std::uint32_t>(RenderObjectFlags::ProducerMask);
 		constexpr auto LiveBit = static_cast<std::uint32_t>(RenderObjectFlags::Live);
 		constexpr auto HasMeshBit = static_cast<std::uint32_t>(RenderObjectFlags::HasMesh);
+		constexpr auto StaticBit = static_cast<std::uint32_t>(RenderObjectFlags::Static);
 
 		void WriteBounds(GpuInstanceRecord& record, const RenderBounds& bounds)
 		{
@@ -50,7 +52,10 @@ namespace Swim::Render
 
 	std::optional<RenderObjectHandle> GpuScene::TryCreate(const RenderObjectDesc& desc)
 	{
-		const auto handle = objects.TryCreate({ frame });
+		Internal::RenderObjectRecord created;
+		created.TransformFrame = frame;
+		created.CreatedFrame = frame;
+		const auto handle = objects.TryCreate(created);
 
 		if (!handle)
 		{
@@ -123,6 +128,7 @@ namespace Swim::Render
 			return true;
 		}
 
+		Unsettle(object);
 		TouchStatic(instances.Get(object.Index).Flags);
 		NoteChange(object.Index);
 		auto& row = transforms.Edit(object.Index);
@@ -155,6 +161,7 @@ namespace Swim::Render
 			return true;
 		}
 
+		Unsettle(object);
 		TouchStatic(current.Flags);
 		NoteChange(object.Index);
 		auto& row = EditInstance(object);
@@ -173,6 +180,7 @@ namespace Swim::Render
 
 		if (!SameBounds(instances.Get(object.Index), localBounds))
 		{
+			Unsettle(object);
 			TouchStatic(instances.Get(object.Index).Flags);
 			NoteChange(object.Index);
 			WriteBounds(EditInstance(object), localBounds);
@@ -207,7 +215,17 @@ namespace Swim::Render
 		}
 
 		const auto current = instances.Get(object.Index).Flags;
-		const auto updated = (current & ~ProducerMask) | (static_cast<std::uint32_t>(flags) & ProducerMask);
+		auto updated = (current & ~ProducerMask) | (static_cast<std::uint32_t>(flags) & ProducerMask);
+		auto* record = objects.Get(object);
+
+		if ((updated & StaticBit) == 0)
+		{
+			record->Unsettled = false; // No longer asks for the layer.
+		}
+		else if (record->Unsettled)
+		{
+			updated &= ~StaticBit; // Still settling: Resettle adds it.
+		}
 
 		if (updated != current)
 		{
@@ -340,6 +358,80 @@ namespace Swim::Render
 		return objects.IsValid(object) ? &transforms.Get(object.Index) : nullptr;
 	}
 
+	void GpuScene::SetClock(std::function<double()> newClock)
+	{
+		clock = std::move(newClock);
+	}
+
+	double GpuScene::Now() const
+	{
+		if (clock)
+		{
+			return clock();
+		}
+
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	void GpuScene::Unsettle(RenderObjectHandle object)
+	{
+		auto* record = objects.Get(object);
+		const auto flags = instances.Get(object.Index).Flags;
+
+		// The frame it was made in places it: still part of its creation, not a change.
+		if (!record || record->CreatedFrame == frame)
+		{
+			return;
+		}
+
+		if ((flags & StaticBit) != 0)
+		{
+			TouchStatic(flags);					 // The layer loses it.
+			NoteChange(object.Index);			 // Not static now: drawn where it is.
+			EditInstance(object).Flags &= ~StaticBit; // As a dynamic caster from here.
+			NoteChange(object.Index);
+			record->Settles = static_cast<std::uint8_t>(std::min(record->Settles + 1, 255));
+			record->Unsettled = true;
+			unsettled.push_back(object);
+		}
+
+		if (record->Unsettled)
+		{
+			record->SettleTime = Now() + (record->Settles > 2 ? RestlessSeconds : SettleSeconds);
+		}
+	}
+
+	void GpuScene::Resettle()
+	{
+		if (unsettled.empty())
+		{
+			return;
+		}
+
+		const double now = Now();
+		std::erase_if(unsettled,
+			[&](RenderObjectHandle object)
+			{
+				auto* record = objects.Get(object);
+
+				if (!record || !record->Unsettled)
+				{
+					return true; // Destroyed, or no longer asks for the layer.
+				}
+
+				if (record->SettleTime > now)
+				{
+					return false;
+				}
+
+				record->Unsettled = false;
+				NoteChange(object.Index); // Leaves the dynamic casters.
+				EditInstance(object).Flags |= StaticBit;
+				TouchStatic(StaticBit); // And joins the layer.
+				return true;
+			});
+	}
+
 	void GpuScene::Settle()
 	{
 		for (auto object : settling)
@@ -371,6 +463,7 @@ namespace Swim::Render
 		}
 
 		Settle();
+		Resettle();
 		GpuSceneGraphResources resources;
 		auto instanceImport = instances.Import(graph);
 		GpuRecordBuffer<GpuTransformRecord>::ImportResult transformImport;

@@ -36,6 +36,15 @@ namespace Engine
 		Headless, // No window: frames render to an offscreen target (capture/CI).
 	};
 
+	// Pipelined rendering: where the wait for the GPU to finish the frame that last used the
+	// next frame slot happens.
+	enum class PipelinedGpuWait : uint8_t
+	{
+		RenderJob,	  // In the render job, first thing (as unpipelined).
+		BeforeLaunch, // On the main thread, after extraction and before the job starts.
+		AtJoin,		  // On the main thread, right after the join (for the next frame).
+	};
+
 	struct EngineConfig
 	{
 		EngineConfig() { Window.Title = "Swim Engine"; }
@@ -60,6 +69,17 @@ namespace Engine
 		// Default of the saved look_sensitivity setting (0..100; 50 is one unit of look per
 		// unit of raw mouse motion, the curve is cubic so both ends stay usable).
 		double LookSensitivityDefault{ 50.0 };
+		// Job system compute workers (0: hardware threads - 1, or SWIM_JOB_WORKERS) and whether
+		// they run below normal priority so the main and render threads keep their cores
+		// (JobSystemDesc).
+		std::uint32_t JobWorkers{ 0 };
+		bool LowerJobWorkerPriority{ false };
+		// Renders frame N on a job thread while the main thread simulates frame N + 1
+		// (SwimEngine::DeferRender). Off: simulate, then render, on the main thread.
+		bool PipelinedRendering{ false };
+		// Where a pipelined frame waits for the GPU (SWIM_PIPELINED_GPU_WAIT=job|launch|join
+		// overrides it at startup).
+		PipelinedGpuWait PipelinedWait{ PipelinedGpuWait::AtJoin };
 		// Overrides the application's startup scene when non-empty.
 		std::string StartupScene;
 		// Loose-asset root (--assets). Empty: the repository's Assets/ folder in development
@@ -87,12 +107,17 @@ namespace Engine
 		// RenderDeviceDesc::Adapter) and whether presents run on their own thread (--present-thread).
 		std::string Adapter{ "auto" };
 		bool PresentThread{ true };
+		// --priority=high|normal. High (the default for games): the process runs above normal
+		// priority with Windows power throttling (EcoQoS) off, and the renderer asks for a
+		// high-priority graphics queue. Look and output are unchanged; only scheduling is.
+		bool HighPriority{ true };
 		// Present each frame after the next is submitted (--present-defer): see RenderDeviceDesc.
 		bool DeferPresent{ false };
 		// --present-split=auto|on|off: see RenderDeviceDesc::SplitPresent (0 auto, 1 on, 2 off).
 		std::uint8_t SplitPresent{ 0 };
 		// GPU validation layers (debug builds enable them by default).
 		bool Validation{ DefaultValidation };
+		bool SyncValidation = false; // With Validation: synchronization checks too (slow; for tests).
 		// Simulation fixed rate in Hz and initial time scale.
 		double FixedRate{ 60.0 };
 		double TimeScale{ 1.0 };

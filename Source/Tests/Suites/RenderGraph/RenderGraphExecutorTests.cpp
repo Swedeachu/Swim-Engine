@@ -211,8 +211,11 @@ SWIM_TEST("RenderGraph.Execute", "CompileCacheReusesAnUnchangedShapeAndInvalidat
 
 	// A resize changes the shape: compiled again and new allocations; descriptor tables
 	// (same layout and space) are shared across shapes.
+	SWIM_CHECK(cache.GetLastMissReason().empty());
+	cache.SetExplainMisses(true); // Names what changed on each miss.
 	const auto resized = frame(1024, false);
 	SWIM_CHECK_EQUAL(cache.GetMisses(), 2u);
+	SWIM_CHECK(cache.GetLastMissReason().find("buffer 0") != std::string::npos);
 	SWIM_CHECK(!resized.SharesShape(first));
 	SWIM_CHECK_EQUAL(device.DescriptorTableCreateCount, 1u);
 	SWIM_CHECK_EQUAL(device.BufferCreateCount, 2u);
@@ -223,6 +226,7 @@ SWIM_TEST("RenderGraph.Execute", "CompileCacheReusesAnUnchangedShapeAndInvalidat
 	// A pass added changes it too; going back finds the earlier shape still cached.
 	frame(1024, true);
 	SWIM_CHECK_EQUAL(cache.GetMisses(), 3u);
+	SWIM_CHECK(cache.GetLastMissReason().find("pass count") != std::string::npos);
 	frame(1024, false);
 	SWIM_CHECK_EQUAL(cache.GetMisses(), 3u);
 	SWIM_CHECK_EQUAL(cache.GetHits(), 4u);
@@ -239,4 +243,220 @@ SWIM_TEST("RenderGraph.Execute", "CompileCacheReusesAnUnchangedShapeAndInvalidat
 	frame(1024, false);
 	SWIM_CHECK_EQUAL(device.DescriptorTableCreateCount, 2u);
 	SWIM_CHECK_EQUAL(executor.GetCachedDescriptorTableCount(), 0u); // Handed back out to the last frame.
+}
+
+SWIM_TEST("RenderGraph.Execute", "ParallelRecordingSplitsTheScheduleIntoListsSubmittedInOrder")
+{
+	Testing::MockDevice device;
+	RenderGraphExecutor executor(device);
+	std::vector<const Rhi::CommandList*> listOf(6, nullptr);
+	std::vector<int> order;
+
+	const auto build = [&](bool fail)
+	{
+		RenderGraph graph;
+		auto buffer = graph.CreateBuffer({ 64, Rhi::BufferUsage::Storage, Rhi::MemoryPreference::DeviceLocal, {} });
+
+		for (int i = 0; i < 6; ++i)
+		{
+			graph.AddPass(
+				"pass " + std::to_string(i), Q::Compute,
+				[&, i](RenderGraphBuilder& b)
+				{
+					if (i == 0)
+					{
+						b.Write(buffer, S::ShaderWrite);
+					}
+					else
+					{
+						b.ReadWrite(buffer, S::ShaderRead | S::ShaderWrite);
+					}
+
+					b.SideEffect();
+
+					if (i % 2 == 0)
+					{
+						b.ParallelRecording();
+					}
+				},
+				[&, i, fail](RenderCommandContext& c)
+				{
+					listOf[i] = &c.Commands();
+					order.push_back(i);
+
+					if (fail && i == 4)
+					{
+						throw std::runtime_error("pass 4 failed");
+					}
+				});
+		}
+
+		return graph.Compile();
+	};
+
+	// Off by default: one list.
+	executor.Execute(build(false));
+	SWIM_CHECK_EQUAL(device.queue.LastCommandListCount, 1u);
+	SWIM_CHECK_EQUAL(executor.GetLastExecuteTimings().Lists, 1u);
+
+	// Three lists of two passes (no timings for a new shape yet: equal costs). The runs are
+	// recorded last first, as workers may: each pass still lands in its own run's list.
+	RenderGraphParallelRecording parallel;
+	parallel.MaxLists = 3;
+	parallel.MinListMilliseconds = 0.0;
+	std::uint32_t runs = 0;
+	parallel.Run = [&](std::uint32_t count, const std::function<void(std::uint32_t)>& task)
+	{
+		runs = count;
+
+		for (std::uint32_t i = count; i-- > 0;)
+		{
+			task(i);
+		}
+	};
+	executor.SetParallelRecording(parallel);
+	order.clear();
+	executor.Execute(build(false));
+	SWIM_CHECK_EQUAL(runs, 3u);
+	SWIM_CHECK_EQUAL(device.queue.LastCommandListCount, 3u);
+	SWIM_CHECK_EQUAL(executor.GetLastExecuteTimings().Lists, 3u);
+	SWIM_CHECK(order == (std::vector<int>{ 4, 5, 2, 3, 0, 1 }));
+	SWIM_CHECK(listOf[0] == listOf[1]);
+	SWIM_CHECK(listOf[2] == listOf[3]);
+	SWIM_CHECK(listOf[4] == listOf[5]);
+	SWIM_CHECK(listOf[0] != listOf[2] && listOf[2] != listOf[4]);
+	const auto& passes = executor.GetLastExecuteTimings().Passes;
+	SWIM_REQUIRE_EQUAL(passes.size(), std::size_t(6));
+	SWIM_CHECK_EQUAL(passes[0].Name, std::string("pass 0"));
+	SWIM_CHECK_EQUAL(passes[5].Name, std::string("pass 5"));
+
+	// A pass that throws fails the execution; the executor records again afterwards.
+	SWIM_CHECK_THROWS(executor.Execute(build(true)), std::runtime_error);
+	executor.Execute(build(false));
+	SWIM_CHECK_EQUAL(device.queue.LastCommandListCount, 3u);
+
+	// Back to one list.
+	parallel.MaxLists = 1;
+	executor.SetParallelRecording(parallel);
+	executor.Execute(build(false));
+	SWIM_CHECK_EQUAL(device.queue.LastCommandListCount, 1u);
+}
+
+SWIM_TEST("RenderGraph.Execute", "SwitchingBackToARecentShapeReusesItsAllocations")
+{
+	Testing::MockDevice device;
+	RenderGraphExecutor executor(device);
+	const auto run = [&](std::uint64_t size)
+	{
+		RenderGraph graph;
+		auto buffer = graph.CreateBuffer({ size, Rhi::BufferUsage::Storage, Rhi::MemoryPreference::DeviceLocal, {} });
+		graph.AddPass(
+			"write", Q::Compute,
+			[&](auto& b)
+			{
+				b.Write(buffer, S::ShaderWrite);
+			},
+			[](auto&)
+			{
+			});
+		graph.Export(buffer, S::ShaderRead);
+		executor.Execute(graph.Compile());
+	};
+
+	run(64);
+	run(1 << 20); // A different configuration: its own allocation, the first one kept as a spare.
+	SWIM_CHECK_EQUAL(device.BufferCreateCount, 2u);
+	SWIM_CHECK_EQUAL(executor.GetSpareResourceCount(), 1u);
+	run(64); // Back again: nothing new is created.
+	run(1 << 20);
+	SWIM_CHECK_EQUAL(device.BufferCreateCount, 2u);
+	SWIM_CHECK_EQUAL(executor.GetPooledResourceCount(), 1u);
+
+	executor.SetSpareLifetime(std::chrono::milliseconds(0));
+	run(1 << 20);
+	SWIM_CHECK_EQUAL(executor.GetSpareResourceCount(), 0u); // Unused spares age out.
+	executor.Trim();
+	SWIM_CHECK_EQUAL(executor.GetSpareResourceCount(), 0u);
+}
+
+SWIM_TEST("RenderGraph.Execute", "ReservedTransientsAreCreatedAheadAndTakenByTheFirstExecute")
+{
+	Testing::MockDevice device;
+	RenderGraphExecutor executor(device);
+	executor.SetSpareLifetime(std::chrono::milliseconds(0)); // Reserved spares stay regardless.
+	const auto build = [&](std::uint64_t size)
+	{
+		auto graph = std::make_unique<RenderGraph>();
+		auto buffer = graph->CreateBuffer({ size, Rhi::BufferUsage::Storage, Rhi::MemoryPreference::DeviceLocal, {} });
+		graph->AddPass(
+			"write", Q::Compute,
+			[&](auto& b)
+			{
+				b.Write(buffer, S::ShaderWrite);
+			},
+			[](auto&)
+			{
+			});
+		graph->Export(buffer, S::ShaderRead);
+		return graph;
+	};
+
+	auto small = build(64);
+	executor.Execute(small->Compile());
+	auto large = build(1 << 20);
+	const auto plan = large->Compile();
+	SWIM_CHECK_EQUAL(executor.Reserve(plan), 1u);
+	SWIM_CHECK_EQUAL(executor.Reserve(plan), 0u); // Already there.
+	SWIM_CHECK_EQUAL(device.BufferCreateCount, 2u);
+	executor.Execute(small->Compile()); // The reservation survives frames of the current shape.
+	SWIM_CHECK_EQUAL(executor.GetSpareResourceCount(), 1u);
+	executor.Execute(plan);
+	SWIM_CHECK_EQUAL(device.BufferCreateCount, 2u);
+}
+
+SWIM_TEST("RenderGraph.Execute", "RejectsAPassThatBindsAPipelineItsBarriersDoNotCover")
+{
+	Testing::MockDevice device;
+	device.CreateTextures = true;
+	Testing::MockComputePipeline compute;
+	Rhi::TextureDesc targetDesc;
+	targetDesc.Extent = { 4, 4, 1 };
+	targetDesc.PixelFormat = Rhi::Format::RGBA8Unorm;
+	targetDesc.Usage = Rhi::TextureUsage::ColorAttachment;
+	RenderGraphExecutor executor(device);
+
+	for (const bool attachments : { false, true })
+	{
+		RenderGraph graph;
+		auto target = graph.CreateTexture(targetDesc);
+		auto buffer = graph.CreateBuffer({ 64, Rhi::BufferUsage::Storage, Rhi::MemoryPreference::DeviceLocal, {} });
+		graph.AddPass(
+			"dispatch", Q::Graphics,
+			[&](auto& b)
+			{
+				b.Write(buffer, S::ShaderWrite);
+
+				if (attachments)
+				{
+					b.Write(target, S::ColorAttachment);
+				}
+
+				b.SideEffect();
+			},
+			[&](RenderCommandContext& c)
+			{
+				c.Commands().BindComputePipeline(compute);
+			});
+
+		if (attachments)
+		{
+			// A graphics pass with an attachment draws: its barriers name no compute stage.
+			SWIM_CHECK_THROWS(executor.Execute(graph.Compile()), std::logic_error);
+		}
+		else
+		{
+			// Without one it may do either.
+			executor.Execute(graph.Compile());
+		}
+	}
 }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace Swim::Render
@@ -114,6 +115,10 @@ namespace Swim::Render
 
 		// Rebuilds the source mips of cube `slot` and its prefiltered cube.
 		void RecordFilter(RenderGraph& graph, const Atlases& atlases, std::uint32_t slot, std::uint32_t sampleCount) const;
+
+		// Filters several slots together: one pass per source mip and one prefilter pass for all
+		// of them (at most 16 slots).
+		void RecordFilters(RenderGraph& graph, const Atlases& atlases, std::span<const std::uint32_t> slots, std::uint32_t sampleCount) const;
 
 		std::uint32_t GetResolution() const { return resolution; }
 

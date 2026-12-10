@@ -184,6 +184,8 @@ set(CMAKE_FOLDER "${SWIM_SAVED_CMAKE_FOLDER}")
 unset(SWIM_SAVED_CMAKE_FOLDER)
 
 include(cmake/AudioDependencies.cmake)
+# NVIDIA driver profile (optional, cmake/NvapiDependencies.cmake).
+include(cmake/NvapiDependencies.cmake)
 if(SWIM_WITH_VIDEO_EXPORT)
 	include(cmake/VideoDependencies.cmake)
 else()
@@ -625,6 +627,10 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(IndirectCullReset SOURCE Source/Shaders/Slang/Features/IndirectCull.slang DEFINES CULL_RESET=1)
 	swim_add_runtime_shader(IndirectCullEarly SOURCE Source/Shaders/Slang/Features/IndirectCull.slang)
 	swim_add_runtime_shader(IndirectCullLate SOURCE Source/Shaders/Slang/Features/IndirectCull.slang DEFINES CULL_LATE=1)
+	# Several cull lists in one dispatch per phase (Engine::IndirectCullBatch).
+	swim_add_runtime_shader(IndirectCullBatchReset SOURCE Source/Shaders/Slang/Features/IndirectCullBatch.slang DEFINES CULL_RESET=1)
+	swim_add_runtime_shader(IndirectCullBatchEarly SOURCE Source/Shaders/Slang/Features/IndirectCullBatch.slang)
+	swim_add_runtime_shader(IndirectCullBatchLate SOURCE Source/Shaders/Slang/Features/IndirectCullBatch.slang DEFINES CULL_LATE=1)
 	# Highlight outlines (Engine::Outline).
 	swim_add_runtime_shader(OutlineMask SOURCE Source/Shaders/Slang/Features/Outline.slang)
 	swim_add_runtime_shader(OutlineComposite SOURCE Source/Shaders/Slang/Features/Outline.slang DEFINES OUTLINE_COMPOSITE=1)
@@ -692,6 +698,9 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	# and the resolve to the single-sample targets.
 	swim_add_runtime_shader(ForwardDepthCoverage SOURCE Source/Shaders/Slang/ForwardPlus/ClusteredForward.slang DEFINES FORWARD_DEPTH_ONLY=1 FORWARD_DEPTH_COVERAGE=1)
 	swim_add_runtime_shader(ForwardMsaaResolve SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang)
+	swim_add_runtime_shader(ForwardMsaaResolveNormal SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang DEFINES MSAA_RESOLVE_TARGETS=4)
+	swim_add_runtime_shader(MsaaDepthFarthest SOURCE Source/Shaders/Slang/GpuScene/MsaaDepthFarthest.slang)
+	swim_add_runtime_shader(ForwardMsaaResolveColor SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang DEFINES MSAA_RESOLVE_TARGETS=1)
 	swim_add_runtime_shader(SkyCubemap SOURCE Source/Shaders/Slang/Runtime/SkyBackground.slang DEFINES SKY_CUBEMAP=1)
 	swim_add_runtime_shader(VolumetricCloudsEnvironment SOURCE Source/Shaders/Slang/Features/VolumetricClouds.slang DEFINES CLOUDS_ENVIRONMENT=1)
 	# Reflection probes (Engine/Systems/Renderer/Reflections): capture resolve and a
@@ -759,6 +768,13 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 		SOURCE Source/Shaders/Slang/Shadows/ShadowClear.slang
 		PROFILE spirv_1_5
 		INCLUDE_DIRECTORIES Source/Shaders/Slang
+	)
+	swim_add_slang_program(SwimShadowRestore
+		RUNTIME_NAME ShadowRestore
+		SOURCE Source/Shaders/Slang/Shadows/ShadowClear.slang
+		PROFILE spirv_1_5
+		INCLUDE_DIRECTORIES Source/Shaders/Slang
+		DEFINES SHADOW_RESTORE=1
 	)
 	# Post-processing (items 73-74): histogram, exposure, bloom and the composite.
 	swim_add_slang_program(SwimPostHistogram
@@ -985,6 +1001,7 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 			"${SwimShadowDepth_SPIRV}" "${SwimShadowDepth_REFLECTION}"
 			"${SwimShadowMasked_SPIRV}" "${SwimShadowMasked_REFLECTION}"
 			"${SwimShadowClear_SPIRV}" "${SwimShadowClear_REFLECTION}"
+			"${SwimShadowRestore_SPIRV}" "${SwimShadowRestore_REFLECTION}"
 			"${SwimPostHistogram_SPIRV}" "${SwimPostHistogram_REFLECTION}"
 			"${SwimPostExposure_SPIRV}" "${SwimPostExposure_REFLECTION}"
 			"${SwimPostBloomDownsample_SPIRV}" "${SwimPostBloomDownsample_REFLECTION}"
@@ -1546,6 +1563,10 @@ target_compile_definitions(SwimEngineRuntime
 )
 if(SWIM_VULKAN_RHI_AVAILABLE)
 	target_compile_definitions(SwimEngineRuntime PRIVATE ${SWIM_VULKAN_RHI_PRIVATE_DEFINITIONS})
+endif()
+target_compile_definitions(SwimEngineRuntime PRIVATE SWIM_WITH_NVAPI=$<BOOL:${SWIM_NVAPI_AVAILABLE}>)
+if(SWIM_NVAPI_AVAILABLE)
+	target_link_libraries(SwimEngineRuntime PRIVATE SwimNvapi)
 endif()
 if(SWIM_D3D12_RHI_AVAILABLE)
 	target_compile_definitions(SwimEngineRuntime PRIVATE ${SWIM_D3D12_RHI_PRIVATE_DEFINITIONS})

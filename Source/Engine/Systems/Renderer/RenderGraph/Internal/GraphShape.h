@@ -23,4 +23,8 @@ namespace Swim::Render::Internal
 	// Everything BuildGraphShape reads, flattened; equal keys give equal shapes.
 	void AppendGraphShapeKey(const GraphDefinition& definition, std::vector<std::uint64_t>& key);
 
+	// Names the first resource or pass of definition (whose key is key) that differs from previous.
+	std::string DescribeGraphShapeKeyDifference(const GraphDefinition& definition, const std::vector<std::uint64_t>& key,
+		const std::vector<std::uint64_t>& previous);
+
 } // namespace Swim::Render::Internal

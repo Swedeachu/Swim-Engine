@@ -1083,44 +1083,13 @@ namespace Swim::Render
 
 		if (!copies->empty())
 		{
-			// The barriers cover only the layers the copies touch, as contiguous runs (or the
-			// whole array past a run limit). A debug layer checks each transitioned
-			// subresource against the texture's other subresources: two whole-array
-			// transitions of a 1435-layer, 5-mip array measured about 230 ms there, a few
-			// layers well under 1 ms. Without a debug layer the cost is the same either way.
-			std::vector<std::uint32_t> touched;
-			touched.reserve(copies->size());
-
-			for (const auto& copy : *copies)
-			{
-				touched.push_back(copy.Layer);
-			}
-
-			std::sort(touched.begin(), touched.end());
-			touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
-			std::vector<Rhi::TextureSubresourceRange> runs;
-
-			for (const auto layer : touched)
-			{
-				if (!runs.empty() && runs.back().BaseArrayLayer + runs.back().ArrayLayerCount == layer)
-				{
-					++runs.back().ArrayLayerCount;
-				}
-				else
-				{
-					Rhi::TextureSubresourceRange range;
-					range.BaseArrayLayer = layer;
-					range.ArrayLayerCount = 1;
-					runs.push_back(range);
-				}
-			}
-
-			constexpr std::size_t maxRuns = 64; // Declaring a use per run costs per covered cell.
-
-			if (runs.size() > maxRuns)
-			{
-				runs.assign(1, Rhi::TextureSubresourceRange{});
-			}
+			// The barriers cover the whole array, whatever the copies touch: the layers a frame
+			// streams into change every frame, and declaring only those would change the graph's
+			// shape (compiled again) each time. Transitions keep the contents. A debug layer
+			// checks each transitioned subresource against the others, which makes whole-array
+			// transitions of a large array slow there (about 230 ms for two of a 1435-layer,
+			// 5-mip array); without one the cost is the same either way.
+			const std::vector<Rhi::TextureSubresourceRange> runs(1);
 
 			const std::string uploadName = desc.DebugName + " upload";
 			const auto staging = graph.CreateUpload({ staged, Rhi::BufferUsage::TransferSource, 16, uploadName },

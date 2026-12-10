@@ -37,6 +37,8 @@ struct ReflectionProbeRecord
 // otherwise): rgb = what replaced the specular IBL this frame, a = the weight it entered the
 // colour with (AO times the fog transmittance); ScreenSpaceReflectionTemporal.slang filters it.
 [[vk::binding(14, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> ReflectionTermOut;
+// The same probes as a 2D array of faces (layer = slot * 6 + face): their distances, gathered.
+[[vk::binding(17, 0)]] Texture2DArray<float4> ProbeFaces;
 
 // Planar reflections (PlanarCount > 0; 1x1 stand-ins otherwise): PlanarReflectionRenderer's
 // atlas (a layer per capture; alpha: the distance from the capture position) and the active
@@ -332,47 +334,39 @@ ProbeSelection SelectProbes(uint count, float3 position, float pixelObject)
 	return selection;
 }
 
-// The captured distances of the four probe texels around direction d (a gather without the
-// gather extension): d is snapped to the 2 x 2 texel centres around it on its cube face, and
-// each centre is read exactly (a bilinear read at a texel's centre is that texel).
+// The captured distances (alpha) of the four mip-0 texels around direction d on its cube face,
+// in any order (callers take their min or max). One gather from the faces as a 2D array:
+// the texel pair is clamped inside the face (a footprint never crosses a seam).
 float4 ProbeTexelDistances(float3 d, float slot)
 {
 	const float size = float(4u << (max(Params[0].ProbeMipCount, 1u) - 1u));
 	const float3 a = abs(d);
-	float3 major;
-	float3 sAxis;
-	float3 tAxis;
+	// The cube face and its (s, t) coordinates, as cube sampling defines them.
+	float face;
+	float2 sc;
+	float ma;
 	if (a.x >= a.y && a.x >= a.z)
 	{
-		major = float3(sign(d.x), 0.0, 0.0);
-		sAxis = float3(0.0, 0.0, 1.0);
-		tAxis = float3(0.0, 1.0, 0.0);
+		ma = a.x;
+		face = d.x >= 0.0 ? 0.0 : 1.0;
+		sc = float2(d.x >= 0.0 ? -d.z : d.z, -d.y);
 	}
 	else if (a.y >= a.z)
 	{
-		major = float3(0.0, sign(d.y), 0.0);
-		sAxis = float3(1.0, 0.0, 0.0);
-		tAxis = float3(0.0, 0.0, 1.0);
+		ma = a.y;
+		face = d.y >= 0.0 ? 2.0 : 3.0;
+		sc = float2(d.x, d.y >= 0.0 ? d.z : -d.z);
 	}
 	else
 	{
-		major = float3(0.0, 0.0, sign(d.z));
-		sAxis = float3(1.0, 0.0, 0.0);
-		tAxis = float3(0.0, 1.0, 0.0);
+		ma = a.z;
+		face = d.z >= 0.0 ? 4.0 : 5.0;
+		sc = float2(d.z >= 0.0 ? d.x : -d.x, -d.y);
 	}
-	const float ma = max(dot(a, abs(major)), 1.0e-6);
-	// Face coordinates in [0, size]: texel centres sit at i + 0.5 on every face, whichever
-	// way the face's axes point, so snapping needs no orientation.
-	const float2 st = (float2(dot(d, sAxis), dot(d, tAxis)) / ma * 0.5 + 0.5) * size;
-	const float2 base = clamp(floor(st - 0.5), float2(0.0, 0.0), float2(size - 2.0, size - 2.0)) + 0.5;
-	float4 result;
-	for (uint i = 0u; i < 4u; ++i)
-	{
-		const float2 centre = (base + float2(float(i & 1u), float(i >> 1u))) / size * 2.0 - 1.0;
-		const float3 direction = major + sAxis * centre.x + tAxis * centre.y;
-		result[i] = ProbeCubes.SampleLevel(ProbeSampler, float4(direction, slot), 0.0).a;
-	}
-	return result;
+	const float2 st = (sc / max(ma, 1.0e-6) * 0.5 + 0.5) * size;
+	// The corner the four texel centres around st share.
+	const float2 corner = clamp(floor(st - 0.5), float2(0.0, 0.0), float2(size - 2.0, size - 2.0)) + 1.0;
+	return ProbeFaces.GatherAlpha(ProbeSampler, float3(corner / size, slot * 6.0 + face));
 }
 
 // How far offset + direction * t lies beyond the captured surface in its direction (>= 0:

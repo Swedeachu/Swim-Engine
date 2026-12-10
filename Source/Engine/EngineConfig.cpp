@@ -460,6 +460,22 @@ namespace Engine
 						errors.emplace_back("Invalid --present-defer value (on or off).");
 					}
 				} },
+			{ "--priority",
+				[](EngineConfig& config, std::string_view value, bool hasValue, std::vector<std::string>& errors)
+				{
+					if (hasValue && value == "high")
+					{
+						config.HighPriority = true;
+					}
+					else if (hasValue && value == "normal")
+					{
+						config.HighPriority = false;
+					}
+					else
+					{
+						errors.emplace_back("Invalid --priority value (high or normal).");
+					}
+				} },
 			{ "--present-thread",
 				[](EngineConfig& config, std::string_view value, bool hasValue, std::vector<std::string>& errors)
 				{
@@ -719,6 +735,7 @@ namespace Engine
 			<< "  --frames=<n>                        Exit after n frames\n"
 			<< "  --frames-in-flight=1|2              Frames recorded ahead of the GPU (default 2)\n"
 			<< "  --adapter=auto|display|discrete|integrated|<index>|<name>  GPU to render with (auto: the display's if discrete)\n"
+			<< "  --priority=high|normal              Process and GPU queue priority (default high)\n"
 			<< "  --present-thread=on|off             Present on a dedicated thread (default on)\n"
 			<< "  --present-split=auto|on|off         Submit frames before acquiring their image (auto: cross-adapter displays)\n"
 			<< "  --capture=<file.ppm>                Save the last frame (implies --frames=60)\n"

@@ -197,12 +197,72 @@ namespace Engine
 
 	void MeshLibrary::MakeUrgent(MeshHandle mesh)
 	{
+		if (staging)
+		{
+			stagedOps.push_back([this, mesh] { residency.MakeUrgent(Resolve(mesh)); });
+			return;
+		}
+
 		residency.MakeUrgent(Resolve(mesh));
 	}
 
 	void MeshLibrary::MakeUrgent(TextureHandle texture)
 	{
+		if (staging)
+		{
+			stagedOps.push_back([this, texture] { residency.MakeUrgent(Resolve(texture)); });
+			return;
+		}
+
 		residency.MakeUrgent(Resolve(texture));
+	}
+
+	void MeshLibrary::SetStaging(bool value)
+	{
+		if (staging == value)
+		{
+			return;
+		}
+
+		staging = value;
+
+		if (staging)
+		{
+			return;
+		}
+
+		auto ops = std::move(stagedOps);
+		stagedOps.clear();
+		stagedMeshes.clear();
+		stagedTextures.clear();
+		stagedNames.clear();
+
+		for (auto& op : ops)
+		{
+			op();
+		}
+	}
+
+	void MeshLibrary::Stage(std::string path, MeshHandle mesh, std::function<void()> op)
+	{
+		if (mesh.IsValid())
+		{
+			stagedNames[mesh.GetId().Value] = path;
+		}
+
+		stagedMeshes[std::move(path)] = mesh;
+		stagedOps.push_back(std::move(op));
+	}
+
+	void MeshLibrary::Stage(std::string path, TextureHandle texture, std::function<void()> op)
+	{
+		if (texture.IsValid())
+		{
+			stagedNames[texture.GetId().Value] = path;
+		}
+
+		stagedTextures[std::move(path)] = texture;
+		stagedOps.push_back(std::move(op));
 	}
 
 	MeshLibrary::MeshLibrary(Swim::Assets::AssetSystem& assetSystem, Swim::Render::AssetResidencyService& residencyService,
@@ -218,6 +278,33 @@ namespace Engine
 	MeshLibrary::MeshHandle MeshLibrary::Register(std::string_view name, const ProceduralMeshes::MeshData& mesh)
 	{
 		const std::string path = ProceduralPath(name);
+		const std::string assetPath = path + "#" + std::to_string(revision++);
+		auto handle = assets.Declare<Swim::Assets::MeshAsset>(assetPath);
+
+		if (!assets.Publish(handle, ProceduralMeshes::ToMeshAsset(mesh)))
+		{
+			throw std::runtime_error("MeshLibrary: cannot publish " + assetPath);
+		}
+
+		if (staging)
+		{
+			Stage(path, handle, [this, path, handle] { AdoptMesh(path, handle); });
+		}
+		else
+		{
+			AdoptMesh(path, handle);
+		}
+
+		if (sourceObserver.Mesh)
+		{
+			sourceObserver.Mesh(handle, path, mesh);
+		}
+
+		return handle;
+	}
+
+	void MeshLibrary::AdoptMesh(const std::string& path, MeshHandle handle)
+	{
 		++meshesVersion;
 		auto& slot = meshes[path];
 
@@ -231,29 +318,25 @@ namespace Engine
 			++replacements;
 		}
 
-		const std::string assetPath = path + "#" + std::to_string(revision++);
-		auto handle = assets.Declare<Swim::Assets::MeshAsset>(assetPath);
-
-		if (!assets.Publish(handle, ProceduralMeshes::ToMeshAsset(mesh)))
-		{
-			throw std::runtime_error("MeshLibrary: cannot publish " + assetPath);
-		}
-
 		residency.RequestMesh(handle);
 		slot = handle;
 		names[handle.GetId().Value] = path;
-
-		if (sourceObserver.Mesh)
-		{
-			sourceObserver.Mesh(handle, path, mesh);
-		}
-
-		return handle;
 	}
 
 	void MeshLibrary::Unregister(std::string_view name)
 	{
-		const auto found = meshes.find(ProceduralPath(name));
+		if (staging)
+		{
+			Stage(ProceduralPath(name), MeshHandle{}, [this, path = ProceduralPath(name)] { DropMesh(path); });
+			return;
+		}
+
+		DropMesh(ProceduralPath(name));
+	}
+
+	void MeshLibrary::DropMesh(const std::string& path)
+	{
+		const auto found = meshes.find(path);
 
 		if (found != meshes.end())
 		{
@@ -337,17 +420,25 @@ namespace Engine
 		settle(retiringTextures, textures);
 	}
 
-	MeshLibrary::MeshHandle MeshLibrary::Find(std::string_view name) const
+	MeshLibrary::MeshHandle MeshLibrary::FindPath(const std::string& path) const
 	{
-		const auto found = meshes.find(ProceduralPath(name));
-
-		if (found != meshes.end())
+		if (const auto staged = stagedMeshes.find(path); staged != stagedMeshes.end())
 		{
-			return found->second;
+			return staged->second;
 		}
 
-		const auto cooked = meshes.find(std::string(name));
-		return cooked == meshes.end() ? MeshHandle{} : cooked->second;
+		const auto found = meshes.find(path);
+		return found == meshes.end() ? MeshHandle{} : found->second;
+	}
+
+	MeshLibrary::MeshHandle MeshLibrary::Find(std::string_view name) const
+	{
+		if (const auto procedural = FindPath(ProceduralPath(name)); procedural.IsValid())
+		{
+			return procedural;
+		}
+
+		return FindPath(std::string(name));
 	}
 
 	MeshLibrary::MeshHandle MeshLibrary::Load(std::string_view logicalPath)
@@ -359,10 +450,23 @@ namespace Engine
 			return {};
 		}
 
-		residency.RequestMesh(handle);
-		meshes[std::string(logicalPath)] = handle;
-		++meshesVersion;
-		names[handle.GetId().Value] = std::string(logicalPath);
+		const auto adopt = [this, path = std::string(logicalPath), handle]
+		{
+			residency.RequestMesh(handle);
+			meshes[path] = handle;
+			++meshesVersion;
+			names[handle.GetId().Value] = path;
+		};
+
+		if (staging)
+		{
+			Stage(std::string(logicalPath), handle, adopt);
+		}
+		else
+		{
+			adopt();
+		}
+
 		return handle;
 	}
 
@@ -370,6 +474,33 @@ namespace Engine
 		std::string_view name, std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8, bool srgb, bool mips)
 	{
 		const std::string path = ProceduralPath(name);
+		const std::string assetPath = path + "#" + std::to_string(revision++);
+		auto handle = assets.Declare<Swim::Assets::TextureAsset>(assetPath);
+
+		if (!assets.Publish(handle, MakeTextureAsset(width, height, rgba8, srgb, mips)))
+		{
+			throw std::runtime_error("MeshLibrary: cannot publish texture " + assetPath);
+		}
+
+		if (staging)
+		{
+			Stage(path, handle, [this, path, handle] { AdoptTexture(path, handle); });
+		}
+		else
+		{
+			AdoptTexture(path, handle);
+		}
+
+		if (sourceObserver.Texture)
+		{
+			sourceObserver.Texture(handle, path, width, height, rgba8, srgb, mips);
+		}
+
+		return handle;
+	}
+
+	void MeshLibrary::AdoptTexture(const std::string& path, TextureHandle handle)
+	{
 		auto& slot = textures[path];
 
 		// As with meshes, a replacement is a new asset; materials pointing at the old one keep
@@ -381,41 +512,43 @@ namespace Engine
 			++replacements;
 		}
 
-		const std::string assetPath = path + "#" + std::to_string(revision++);
-		auto handle = assets.Declare<Swim::Assets::TextureAsset>(assetPath);
-
-		if (!assets.Publish(handle, MakeTextureAsset(width, height, rgba8, srgb, mips)))
-		{
-			throw std::runtime_error("MeshLibrary: cannot publish texture " + assetPath);
-		}
-
 		residency.RequestTexture(handle);
 		slot = handle;
 		names[handle.GetId().Value] = path;
-
-		if (sourceObserver.Texture)
-		{
-			sourceObserver.Texture(handle, path, width, height, rgba8, srgb, mips);
-		}
-
-		return handle;
 	}
 
 	std::string_view MeshLibrary::FindName(MeshHandle mesh) const
 	{
+		if (const auto staged = stagedNames.find(mesh.GetId().Value); staged != stagedNames.end())
+		{
+			return staged->second;
+		}
+
 		const auto found = names.find(mesh.GetId().Value);
 		return found == names.end() ? std::string_view{} : std::string_view(found->second);
 	}
 
 	std::string_view MeshLibrary::FindTextureName(TextureHandle texture) const
 	{
+		if (const auto staged = stagedNames.find(texture.GetId().Value); staged != stagedNames.end())
+		{
+			return staged->second;
+		}
+
 		const auto found = names.find(texture.GetId().Value);
 		return found == names.end() ? std::string_view{} : std::string_view(found->second);
 	}
 
 	MeshLibrary::TextureHandle MeshLibrary::FindTexture(std::string_view name) const
 	{
-		const auto found = textures.find(ProceduralPath(name));
+		const std::string path = ProceduralPath(name);
+
+		if (const auto staged = stagedTextures.find(path); staged != stagedTextures.end())
+		{
+			return staged->second;
+		}
+
+		const auto found = textures.find(path);
 		return found == textures.end() ? TextureHandle{} : found->second;
 	}
 
@@ -456,7 +589,18 @@ namespace Engine
 
 	void MeshLibrary::UnregisterTexture(std::string_view name)
 	{
-		const auto found = textures.find(ProceduralPath(name));
+		if (staging)
+		{
+			Stage(ProceduralPath(name), TextureHandle{}, [this, path = ProceduralPath(name)] { DropTexture(path); });
+			return;
+		}
+
+		DropTexture(ProceduralPath(name));
+	}
+
+	void MeshLibrary::DropTexture(const std::string& path)
+	{
+		const auto found = textures.find(path);
 
 		if (found != textures.end())
 		{

@@ -124,6 +124,9 @@ namespace Engine
 		// Two-phase Hi-Z occlusion culling of the main view's scene draws: last frame's visible set
 		// is drawn first, its depth builds a hierarchical Z, and the rest is tested against it.
 		bool Occlusion = true;
+		// The main 3D view's sky after its opaque pass, only where no geometry is (off: a
+		// full-screen sky first, under the scene). The pixels are the same either way.
+		bool SkyAfterOpaque = true;
 		bool EnvironmentUpdates = true; // Re-record the environment for feature overlays (clouds); off freezes it.
 
 		// Effects.
@@ -310,6 +313,24 @@ namespace Engine
 		// the console variable render_upload_budget_mb).
 		std::uint64_t StreamingUploadBudget = 16ull << 20;
 
+		// Command lists the frame graph may record at once on job workers (1: one list on the
+		// render thread). Passes marked RenderGraphBuilder::ParallelRecording overlap; feature
+		// DrawGeometry calls inside them may then run on several threads at once.
+		std::uint32_t RecordingLists = 1;
+		// Compute passes marked RenderGraphBuilder::AsyncCompute run on the device's compute queue
+		// beside the graphics passes that touch none of their resources (toggle render.async-compute).
+		// No effect without a separate compute queue.
+		bool AsyncCompute = true;
+		// Feature pipelines the main view needs first mid-game are made on a worker while its
+		// draws skip a frame or two, instead of stalling the frame (captures still wait).
+		bool DeferFeaturePipelines = true;
+		// Recording time each extra list must have to be worth it (last frame's, per list).
+		float RecordingListMilliseconds = 0.25f;
+		// GPU pass timings (RenderStats::GpuPasses, GpuMilliseconds) on every Nth frame; the stats
+		// keep the last sampled values in between. Timestamps between passes can stop the GPU
+		// overlapping them, so 1 (every frame) is for profiling; 0 turns them off.
+		std::uint32_t GpuTimingInterval = 8;
+
 		// Overlays.
 		bool Ui = true;
 		Swim::Render::ForwardPlusDebugMode Debug = Swim::Render::ForwardPlusDebugMode::None;
@@ -329,6 +350,22 @@ namespace Engine
 		double GpuMilliseconds = 0.0; // Sum of pass timings (previous frame), 0 when unsupported.
 		bool GpuTimingsAvailable = false;
 		std::uint32_t Passes = 0;
+		// The frame graph's barriers after coalescing, and the points that wait for them (the
+		// scheduled passes with barriers before them, plus the final ones).
+		std::uint32_t Barriers = 0;
+		std::uint32_t BarrierPoints = 0;
+		// The frame graph's compile cache: this frame reused a compiled shape (pass order,
+		// barriers, aliasing) instead of compiling, and the totals since the renderer started.
+		std::uint32_t RecordingLists = 1; // Command lists the frame graph was recorded into.
+		std::uint32_t AsyncPasses = 0;	  // Passes the compute queue ran (RenderSettings::AsyncCompute).
+		std::uint32_t AsyncRuns = 0;	  // Its submissions.
+		std::uint32_t AsyncOverlapped = 0; // Graphics passes free to run beside them.
+		// Forward+ opaque colour targets this frame wrote (ForwardPlusOutputs): 7 all, 4 colour to
+		// normal, 1 colour alone (nothing later read the others).
+		std::uint32_t ForwardTargets = 7;
+		bool GraphCompileReused = false;
+		std::uint64_t GraphCompileHits = 0;
+		std::uint64_t GraphCompileMisses = 0;
 		std::uint32_t RenderObjects = 0; // Live GPU Scene objects.
 		std::uint32_t Materials = 0;
 		std::uint32_t DirectionalLights = 0;
@@ -341,6 +378,8 @@ namespace Engine
 		std::uint32_t UiQuads = 0;
 		std::uint32_t PageSlots = 0;
 		std::uint32_t ResidentMeshes = 0;
+		std::uint64_t GeometryVertexBytes = 0; // Allocated in the geometry heap (every LOD of every resident mesh).
+		std::uint64_t GeometryIndexBytes = 0;
 		std::uint32_t ResidentTextures = 0;
 		std::uint32_t PendingAssets = 0;
 		bool Rendered3D = false; // False until the first mesh is GPU-resident.

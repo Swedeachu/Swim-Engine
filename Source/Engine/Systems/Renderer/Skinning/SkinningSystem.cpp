@@ -552,7 +552,7 @@ namespace Swim::Render
 						writes[i].BufferRange = range.Size;
 					}
 
-					table->Write(writes);
+					table->WriteIfChanged(writes);
 					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 					list.BindDescriptorTable(0, retained);
 					const std::uint32_t firstRow = groups[index].FirstRow;

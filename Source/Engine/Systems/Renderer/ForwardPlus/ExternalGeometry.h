@@ -18,8 +18,33 @@ namespace Swim::Render
 		Opaque,		  // The seven Forward+ opaque targets + depth.
 		Transparent,  // The four Forward+ transparent targets, depth tested, not written.
 		Shadow,		  // One shadow-atlas tile per call (depth only).
+		// Transparent targets like Transparent, drawn before the scene copy is taken: what is
+		// seen through a surface that reads the copy (glass under water) is in it.
+		BeforeSceneCopy,
 		Count
 	};
+
+	// Which Forward+ targets a frame's opaque and transparent passes write (ForwardPlusTargets::Outputs).
+	// Each set is a prefix of the opaque attachments, so a pipeline drawn in it keeps the first
+	// ForwardPlusOpaqueTargetCount colour formats and drops the rest (fragment outputs with no
+	// attachment are discarded). Transparent passes write every transparent target with All,
+	// otherwise colour alone.
+	enum class ForwardPlusOutputs : std::uint8_t
+	{
+		All,			// Colour, object id, velocity, normal, indirect, reflectance, specular.
+		ColorAndNormal, // Colour, object id, velocity, normal.
+		Color,			// Colour alone.
+	};
+
+	constexpr std::uint32_t ForwardPlusOpaqueTargetCount(ForwardPlusOutputs outputs)
+	{
+		return outputs == ForwardPlusOutputs::All ? 7u : (outputs == ForwardPlusOutputs::ColorAndNormal ? 4u : 1u);
+	}
+
+	constexpr std::uint32_t ForwardPlusTransparentTargetCount(ForwardPlusOutputs outputs)
+	{
+		return outputs == ForwardPlusOutputs::All ? 4u : 1u;
+	}
 
 	constexpr std::uint32_t ExternalGeometryPassBit(ExternalGeometryPass pass)
 	{
@@ -51,6 +76,10 @@ namespace Swim::Render
 		// The pass's sample count: pipelines drawn in it must be created with it (the depth
 		// prepass and opaque passes of a multisampled frame; every other pass has one sample).
 		Rhi::SampleCount Samples = Rhi::SampleCount::X1;
+		// The targets bound in opaque and transparent passes (ForwardPlusTargets::Outputs):
+		// pipelines drawn in them must have that many colour formats
+		// (ForwardPlusRenderer::LeanPipelineDesc).
+		ForwardPlusOutputs Outputs = ForwardPlusOutputs::All;
 		// The engine's space-0 table for a pipeline layout whose space 0 follows
 		// ForwardPlusDrawBindings (forward passes) or ShadowDepthBindings (shadows).
 		std::function<Rhi::DescriptorTable&(Rhi::PipelineLayout& layout)> FrameTable;
@@ -60,6 +89,8 @@ namespace Swim::Render
 		std::array<float, 16> ShadowViewProjection{};
 		// Transparent: the opaque scene copy, when a drawer asked for one (SceneCopy).
 		ExternalSceneCopy Scene;
+		// The draw may skip while its pipeline is made on a worker (ExternalGeometryDraws::DeferPrograms).
+		bool DeferPrograms = false;
 	};
 
 	// Draws added to engine passes by something outside the renderer (a render feature).
@@ -69,13 +100,22 @@ namespace Swim::Render
 		std::uint32_t Passes = 0; // ExternalGeometryPassBit mask.
 		std::vector<GraphBuffer> Buffers;		  // ShaderRead (vertex and fragment stages).
 		std::vector<GraphBuffer> IndirectBuffers; // IndirectArgument (arguments and counts).
+		std::vector<GraphBuffer> IndexBuffers;	  // IndexBuffer (indexed draws' index data).
 		std::vector<GraphTexture> Textures;		  // ShaderRead.
 		bool SceneCopy = false;					  // Transparent draws read ExternalDrawContext::Scene.
 		// Shadow draws that cast the same depth until ShadowGeneration changes: a cached
 		// cascade keeps them in its static layer instead of redrawing them every frame.
 		bool StaticShadow = false;
 		std::uint64_t ShadowGeneration = 0;
+		// Not StaticShadow: the world box (min xyz, max xyz) of everything its shadow-pass draws
+		// cast this frame. Cached cascades then redraw only where it was and is; without one
+		// they redraw their whole tiles every time they are due.
+		std::optional<std::array<float, 6>> ShadowBounds;
 		bool InPortals = false; // Drawn again in each view through a portal (opaque and transparent passes).
+		// Drawn again every frame (the main view): a pipeline not made yet is made on a worker
+		// while the draws skip (ExternalDrawContext::DeferPrograms). Off for one-off draws
+		// (captures, the static shadow layer), which wait for theirs.
+		bool DeferPrograms = false;
 		std::function<void(ExternalDrawContext&)> Draw;
 	};
 

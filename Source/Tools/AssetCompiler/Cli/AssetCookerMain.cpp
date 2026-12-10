@@ -23,7 +23,8 @@ int main(int argc, char** argv)
 		<< ", current: " << result.Stats.SourcesCurrent
 		<< ", cooked: " << result.Stats.SourcesCooked
 		<< ", root models: " << result.Stats.RootModelsLoaded
-		<< ", loaded .sasset files: " << result.Stats.SassetsLoaded << ".\n";
+		<< ", loaded .sasset files: " << result.Stats.SassetsLoaded
+		<< ", mesh LOD levels made: " << result.Stats.MeshLodLevels << ".\n";
 
 	for (const auto& error : result.Errors)
 	{

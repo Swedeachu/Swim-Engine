@@ -3,6 +3,7 @@
 
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanPipelineUtils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -65,8 +66,8 @@ namespace Swim::RhiVulkan
 			return filter == Rhi::Filter::Nearest || filter == Rhi::Filter::Linear;
 		};
 
-		if (!validFilter(desc.MinFilter) || !validFilter(desc.MagFilter) || !validFilter(desc.MipFilter) || desc.EnableAnisotropy ||
-			!std::isfinite(desc.MinLod) || !std::isfinite(desc.MaxLod) || !std::isfinite(desc.MipLodBias) || desc.MinLod < 0 ||
+		if (!validFilter(desc.MinFilter) || !validFilter(desc.MagFilter) || !validFilter(desc.MipFilter) ||
+			(desc.EnableAnisotropy && !std::isfinite(desc.MaxAnisotropy)) || !std::isfinite(desc.MinLod) || !std::isfinite(desc.MaxLod) || !std::isfinite(desc.MipLodBias) || desc.MinLod < 0 ||
 			desc.MaxLod < desc.MinLod || std::abs(desc.MipLodBias) > limits.maxSamplerLodBias)
 		{
 			return nullptr;
@@ -93,7 +94,11 @@ namespace Swim::RhiVulkan
 		info.minLod = desc.MinLod;
 		info.maxLod = desc.MaxLod;
 		info.mipLodBias = desc.MipLodBias;
-		info.maxAnisotropy = 1.0f;
+		// Anisotropic when the device has the feature (enabled at device creation when present);
+		// without it, plain filtering rather than no sampler.
+		const bool anisotropic = desc.EnableAnisotropy && state->SamplerAnisotropyEnabled && limits.maxSamplerAnisotropy >= 1.0f;
+		info.anisotropyEnable = anisotropic ? VK_TRUE : VK_FALSE;
+		info.maxAnisotropy = anisotropic ? std::clamp(desc.MaxAnisotropy, 1.0f, limits.maxSamplerAnisotropy) : 1.0f;
 		info.compareEnable = desc.EnableComparison ? VK_TRUE : VK_FALSE;
 		info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
 		auto result = std::make_unique<VulkanSampler>(state, desc);

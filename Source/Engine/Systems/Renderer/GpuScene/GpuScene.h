@@ -10,6 +10,7 @@
 #include "Engine/Systems/Renderer/Resources/GpuResourceRegistry.h"
 
 #include <array>
+#include <functional>
 #include <optional>
 #include <span>
 
@@ -116,7 +117,20 @@ namespace Swim::Render
 
 		// Changes whenever a RenderObjectFlags::Static row is created, destroyed or changed
 		// (or a row gains or loses the flag): what a cached static shadow layer depends on.
+		//
+		// Settled casters: a Static object that moves, changes mesh or bounds after the frame
+		// it was created in leaves the static layer (its row loses the flag, one change) and
+		// draws as a dynamic caster until it has stayed unchanged for SettleSeconds, then
+		// rejoins (another). One that has rejoined and changed again twice is restless and
+		// waits RestlessSeconds. So a mislabelled moving or respawned object costs one static
+		// rebuild now and then, not one a frame. GetInstance shows the flag as the GPU sees it.
 		std::uint64_t GetStaticGeneration() const { return staticGeneration; }
+
+		static constexpr double SettleSeconds = 2.0;
+		static constexpr double RestlessSeconds = 30.0;
+
+		// Tests: the clock settled casters are timed on (seconds); default steady_clock.
+		void SetClock(std::function<double()> clock);
 
 		// Where the shadow-casting non-static objects of the frame last imported changed: the
 		// world bounds of each created, destroyed, moved or edited one (before and after) and
@@ -135,6 +149,13 @@ namespace Swim::Render
 		void Settle();
 
 		void TouchStatic(std::uint32_t flags);
+		// Before a shadow-changing edit of a live object: takes a settled Static row out of the
+		// static layer and restarts its settle time.
+		void Unsettle(RenderObjectHandle object);
+		void Resettle(); // Rows whose settle time has passed rejoin the static layer.
+		double Now() const;
+		std::function<double()> clock;
+		std::vector<RenderObjectHandle> unsettled;
 		void NoteChange(std::uint32_t row);
 		std::vector<GpuSceneBox> dynamicChanges;
 		std::vector<GpuSceneBox> importedChanges;

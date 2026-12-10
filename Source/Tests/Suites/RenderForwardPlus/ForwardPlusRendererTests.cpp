@@ -8,6 +8,8 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 using namespace Swim;
 using namespace Swim::Render;
@@ -474,8 +476,22 @@ SWIM_TEST("Render.ForwardPlusRenderer", "DefersLocalLightsToAComputePassAfterThe
 		if (storage)
 		{
 			SWIM_CHECK(graph.GetDesc(resources.Material).PixelFormat == ForwardPlusRenderer::MaterialFormat);
-			// One 8 x 8 group per tile of the grid's viewport.
-			const auto dispatches = world.Commands("Dispatch");
+			// One 8 x 8 group per tile of the grid's viewport, in the local light program.
+			std::vector<Testing::MockCommand> dispatches;
+			const void* bound = nullptr;
+
+			for (const auto& command : *world.fixture.device.Commands)
+			{
+				if (command.Kind == "BindComputePipeline")
+				{
+					bound = command.Source;
+				}
+				else if (command.Kind == "Dispatch" && bound == &localPipeline)
+				{
+					dispatches.push_back(command);
+				}
+			}
+
 			SWIM_REQUIRE(!dispatches.empty());
 			SWIM_CHECK_EQUAL(dispatches[0].SourceOffset, (ForwardWorld::Width + 7u) / 8u);
 			SWIM_CHECK_EQUAL(dispatches[0].DestinationOffset, (ForwardWorld::Height + 7u) / 8u);
@@ -664,4 +680,79 @@ SWIM_TEST("Render.ForwardPlusRenderer", "ABrdfLutWithoutAnEnvironmentStillFeedsT
 	world.fixture.executor->Wait();
 	// Six cube faces and the shadow atlas; no LUT stand-in.
 	SWIM_CHECK_EQUAL(world.Commands("CopyBufferToTexture").size(), std::size_t(7));
+}
+
+SWIM_TEST("Render.ForwardPlusRenderer", "SkyLayersAndSeeThroughGeometryLandBeforeTheSceneCopy")
+{
+	ForwardWorld world;
+	const ForwardPlusRenderer renderer(world.fixture.device, world.Desc());
+	RenderGraph graph;
+	ForwardPlusFrame frame;
+	world.Import(graph, frame, true);
+	const auto targets = world.Targets(graph);
+	std::vector<std::string> order;
+
+	// Sky layers (clouds) write the scene colour in place, first.
+	frame.BeforeTransparentLayers = [&](RenderGraph& g, GraphTexture color, GraphTexture)
+	{
+		g.AddPass(
+			"sky layers", Rhi::QueueType::Graphics,
+			[&](RenderGraphBuilder& b)
+			{
+				b.ReadWrite(color, Rhi::ResourceState::ColorAttachment);
+			},
+			[&](RenderCommandContext&)
+			{
+				order.push_back("sky layers");
+			});
+	};
+
+	// The copy reads the scene colour after the see-through layer.
+	frame.BeforeTransparent = [&](RenderGraph& g, GraphTexture color, GraphTexture)
+	{
+		Rhi::TextureDesc desc = g.GetDesc(color);
+		desc.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
+		ExternalSceneCopy scene;
+		scene.Color = g.CreateTexture(desc);
+		g.AddPass(
+			"scene copy", Rhi::QueueType::Graphics,
+			[&](RenderGraphBuilder& b)
+			{
+				b.Read(color, Rhi::ResourceState::CopySource);
+				b.Write(*scene.Color, Rhi::ResourceState::CopyDestination);
+			},
+			[&](RenderCommandContext&)
+			{
+				order.push_back("scene copy");
+			});
+		return scene;
+	};
+
+	const auto drawer = [&](ExternalGeometryPass pass, bool copy)
+	{
+		ExternalGeometryDraws draws;
+		draws.Passes = ExternalGeometryPassBit(pass);
+		draws.SceneCopy = copy;
+		draws.Draw = [&](ExternalDrawContext& context)
+		{
+			order.push_back(context.Pass == ExternalGeometryPass::BeforeSceneCopy ? "glass" : "water");
+
+			if (context.Pass == ExternalGeometryPass::Transparent)
+			{
+				SWIM_CHECK(context.Scene.Color.has_value());
+			}
+			else
+			{
+				SWIM_CHECK(!context.Scene.Color.has_value());
+			}
+		};
+		return draws;
+	};
+
+	frame.External = { drawer(ExternalGeometryPass::Transparent, true), drawer(ExternalGeometryPass::BeforeSceneCopy, false) };
+	renderer.Record(graph, frame, targets);
+	graph.Export(targets.Color, Rhi::ResourceState::ColorAttachment);
+	world.fixture.executor->Execute(graph.Compile());
+	world.fixture.executor->Wait();
+	SWIM_CHECK(order == (std::vector<std::string>{ "sky layers", "glass", "scene copy", "water" }));
 }

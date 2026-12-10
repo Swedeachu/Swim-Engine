@@ -5,6 +5,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphTransfers.h"
 
 #include <algorithm>
+#include <span>
 #include <array>
 #include <stdexcept>
 
@@ -42,7 +43,7 @@ namespace Swim::Render
 				throw std::runtime_error(label + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			return static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 		}
 
@@ -67,6 +68,17 @@ namespace Swim::Render
 			std::uint32_t Reserved0 = 0;
 			std::uint32_t Reserved1 = 0;
 		};
+
+		// Every slot's faces of one mip as a 2D array (the batched probe downsample / prefilter).
+		Rhi::TextureViewDesc LayersView(std::uint32_t mip, std::uint32_t layers)
+		{
+			Rhi::TextureViewDesc view;
+			view.Dimension = Rhi::TextureViewDimension::Texture2DArray;
+			view.PixelFormat = AtlasFormat;
+			view.BaseMipLevel = mip;
+			view.ArrayLayerCount = layers;
+			return view;
+		}
 
 		Rhi::TextureViewDesc CubeArrayView(std::uint32_t layers, std::uint32_t mips)
 		{
@@ -328,6 +340,7 @@ namespace Swim::Render
 		}
 
 		const std::uint32_t layer = slot * Environment::CubeFaceCount + face;
+		const std::uint32_t allLayers = maxProbes * Environment::CubeFaceCount;
 		const auto target = atlases.Source;
 		const auto environment = sky.Environment.value_or(atlases.EnvironmentStandIn);
 		const std::uint32_t environmentMips = graph.GetDesc(environment).MipLevels;
@@ -369,7 +382,10 @@ namespace Swim::Render
 					b.Read(probeCubes, S::ShaderRead);
 				}
 
-				b.Write(target, S::ShaderWrite, { 0, 1, layer, 1 });
+				// Every slot's layers of mip 0, kept (read-write), not just this face's: the graph's
+				// shape then depends on how many faces are captured, not which, so the frame's
+				// compiled graph is reused as captures move between probes.
+				b.ReadWrite(target, S::ShaderWrite, { 0, 1, 0, allLayers });
 			},
 			[program = desc.Resolve, sampler = desc.Sampler, label, targets, environment, environmentMips, probeCubes, probeRecords, probeLayers,
 				probeMips, target, layer, size = resolution, constants](RenderCommandContext& c)
@@ -405,14 +421,41 @@ namespace Swim::Render
 	void ReflectionProbeRenderer::RecordFilter(
 		RenderGraph& graph, const Atlases& atlases, std::uint32_t slot, std::uint32_t sampleCount) const
 	{
-		if (slot >= maxProbes)
+		const std::array<std::uint32_t, 1> slots{ slot };
+		RecordFilters(graph, atlases, slots, sampleCount);
+	}
+
+	void ReflectionProbeRenderer::RecordFilters(
+		RenderGraph& graph, const Atlases& atlases, std::span<const std::uint32_t> slots, std::uint32_t sampleCount) const
+	{
+		if (slots.empty())
 		{
-			throw std::invalid_argument(desc.DebugName + ": slot out of range");
+			return;
 		}
 
-		const std::uint32_t base = slot * Environment::CubeFaceCount;
+		// The slots ride in push constants, 4 bits each (MaxReflectionProbes is 16).
+		std::array<std::uint32_t, 2> packed{};
+
+		for (std::size_t i = 0; i < slots.size(); ++i)
+		{
+			if (slots[i] >= maxProbes || slots[i] > 15u || i >= 16u)
+			{
+				throw std::invalid_argument(desc.DebugName + ": slot out of range");
+			}
+
+			packed[i / 8] |= slots[i] << ((i % 8) * 4);
+		}
+
+		const auto count = static_cast<std::uint32_t>(slots.size());
+		const std::uint32_t layers = count * Environment::CubeFaceCount;
+		// Every slot's layers are declared (kept, read-write): see RecordResolve. All the
+		// probes filtered this frame share one pass per mip and one prefilter pass, so the
+		// graph's shape does not depend on which or how many probes are filtered, and the
+		// small mips of many probes fill one dispatch instead of a barrier each.
+		const std::uint32_t allLayers = maxProbes * Environment::CubeFaceCount;
 		const auto source = atlases.Source;
 		const auto destination = atlases.Prefiltered;
+
 		// Source mips 1..: 2x2 box averages (radiance and distance alike).
 		for (std::uint32_t mip = 1; mip < mipCount; ++mip)
 		{
@@ -422,74 +465,69 @@ namespace Swim::Render
 				label, Rhi::QueueType::Compute,
 				[&](RenderGraphBuilder& b)
 				{
-					b.Read(source, S::ShaderRead, { mip - 1, 1, base, Environment::CubeFaceCount });
-					b.Write(source, S::ShaderWrite, { mip, 1, base, Environment::CubeFaceCount });
+					b.Read(source, S::ShaderRead, { mip - 1, 1, 0, allLayers });
+					b.ReadWrite(source, S::ShaderWrite, { mip, 1, 0, allLayers });
+					b.AsyncCompute();
 				},
-				[program = desc.Downsample, label, source, base, mip, size](RenderCommandContext& c)
+				[program = desc.Downsample, label, source, allLayers, mip, size, packed, count, layers](RenderCommandContext& c)
 				{
 					auto& list = c.Commands();
 					list.BindComputePipeline(*program.Pipeline);
-
-					for (std::uint32_t face = 0; face < Environment::CubeFaceCount; ++face)
-					{
-						std::array<Rhi::DescriptorWrite, 2> writes{};
-						writes[0].Binding = EnvironmentDownsampleBindings::Source;
-						writes[0].TextureResource = &c.CreateView(source, FaceView(mip - 1, base + face));
-						writes[1].Binding = EnvironmentDownsampleBindings::Destination;
-						writes[1].TextureResource = &c.CreateView(source, FaceView(mip, base + face));
-						list.BindDescriptorTable(program.Space, Table(c, program, label, writes));
-						Push(list, std::array<std::uint32_t, 4>{ size, 0, 0, 0 });
-						constexpr auto group = EnvironmentDownsampleBindings::ThreadGroupSize;
-						list.Dispatch(Groups(size, group), Groups(size, group), 1);
-					}
-
+					std::array<Rhi::DescriptorWrite, 2> writes{};
+					writes[0].Binding = EnvironmentDownsampleBindings::Source;
+					writes[0].TextureResource = &c.CreateView(source, LayersView(mip - 1, allLayers));
+					writes[1].Binding = EnvironmentDownsampleBindings::Destination;
+					writes[1].TextureResource = &c.CreateView(source, LayersView(mip, allLayers));
+					list.BindDescriptorTable(program.Space, Table(c, program, label, writes));
+					Push(list, std::array<std::uint32_t, 4>{ size, packed[0], packed[1], count });
+					constexpr auto group = EnvironmentDownsampleBindings::ThreadGroupSize;
+					list.Dispatch(Groups(size, group), Groups(size, group), layers);
 				});
 		}
 
 		// Prefiltered mips: GGX per roughness, alpha = the captured distance.
-		Rhi::TextureViewDesc cubeView;
-		cubeView.Dimension = Rhi::TextureViewDimension::TextureCube;
-		cubeView.PixelFormat = AtlasFormat;
-		cubeView.MipLevelCount = mipCount;
-		cubeView.BaseArrayLayer = base;
-		cubeView.ArrayLayerCount = Environment::CubeFaceCount;
+		Rhi::TextureViewDesc cubesView;
+		cubesView.Dimension = Rhi::TextureViewDimension::TextureCubeArray;
+		cubesView.PixelFormat = AtlasFormat;
+		cubesView.MipLevelCount = mipCount;
+		cubesView.ArrayLayerCount = allLayers;
 		const std::string label = desc.DebugName + " prefilter";
 		graph.AddPass(
 			label, Rhi::QueueType::Compute,
 			[&](RenderGraphBuilder& b)
 			{
-				b.Read(source, S::ShaderRead, { 0, mipCount, base, Environment::CubeFaceCount });
-				b.Write(destination, S::ShaderWrite, { 0, mipCount, base, Environment::CubeFaceCount });
+				b.Read(source, S::ShaderRead, { 0, mipCount, 0, allLayers });
+				b.ReadWrite(destination, S::ShaderWrite, { 0, mipCount, 0, allLayers });
+				// Filtering is long and touches only the atlases: the main view's passes before
+				// the first that samples the probes run beside it.
+				b.AsyncCompute();
 			},
-			[program = desc.Prefilter, sampler = desc.Sampler, label, source, destination, cubeView, base, mips = mipCount,
-				size = resolution, sampleCount](RenderCommandContext& c)
+			[program = desc.Prefilter, sampler = desc.Sampler, label, source, destination, cubesView, allLayers, mips = mipCount,
+				size = resolution, sampleCount, packed, layers](RenderCommandContext& c)
 			{
 				auto& list = c.Commands();
 				list.BindComputePipeline(*program.Pipeline);
-				auto& sourceView = c.CreateView(source, cubeView);
+				auto& sourceView = c.CreateView(source, cubesView);
 
 				for (std::uint32_t mip = 0; mip < mips; ++mip)
 				{
 					const std::uint32_t mipSize = std::max(size >> mip, 1u);
-
-					for (std::uint32_t face = 0; face < Environment::CubeFaceCount; ++face)
-					{
-						std::array<Rhi::DescriptorWrite, 3> writes{};
-						writes[0].Binding = EnvironmentPrefilterBindings::Source;
-						writes[0].TextureResource = &sourceView;
-						writes[1].Binding = EnvironmentPrefilterBindings::Sampler;
-						writes[1].SamplerResource = sampler;
-						writes[2].Binding = EnvironmentPrefilterBindings::Destination;
-						writes[2].TextureResource = &c.CreateView(destination, FaceView(mip, base + face));
-						list.BindDescriptorTable(program.Space, Table(c, program, label, writes));
-						const EnvironmentPrefilterConstants constants{ face, mipSize, Environment::PrefilterMipRoughness(mip, mips),
-							sampleCount, size, mips, {} };
-						Push(list, constants);
-						constexpr auto group = EnvironmentPrefilterBindings::ThreadGroupSize;
-						list.Dispatch(Groups(mipSize, group), Groups(mipSize, group), 1);
-					}
+					std::array<Rhi::DescriptorWrite, 3> writes{};
+					writes[0].Binding = EnvironmentPrefilterBindings::Source;
+					writes[0].TextureResource = &sourceView;
+					writes[1].Binding = EnvironmentPrefilterBindings::Sampler;
+					writes[1].SamplerResource = sampler;
+					writes[2].Binding = EnvironmentPrefilterBindings::Destination;
+					writes[2].TextureResource = &c.CreateView(destination, LayersView(mip, allLayers));
+					list.BindDescriptorTable(program.Space, Table(c, program, label, writes));
+					EnvironmentPrefilterConstants constants{ 0, mipSize, Environment::PrefilterMipRoughness(mip, mips), sampleCount, size,
+						mips, {} };
+					constants.Slots[0] = packed[0];
+					constants.Slots[1] = packed[1];
+					Push(list, constants);
+					constexpr auto group = EnvironmentPrefilterBindings::ThreadGroupSize;
+					list.Dispatch(Groups(mipSize, group), Groups(mipSize, group), layers);
 				}
-
 			});
 	}
 

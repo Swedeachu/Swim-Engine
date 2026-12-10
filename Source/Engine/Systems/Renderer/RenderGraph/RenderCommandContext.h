@@ -7,6 +7,7 @@ namespace Swim::Render::Internal
 {
 
 	struct GraphExecutionState;
+	struct GraphAsyncPlan;
 
 }
 
@@ -49,12 +50,16 @@ namespace Swim::Render
 
 		friend class RenderGraphExecutor;
 
-		RenderCommandContext(Internal::GraphExecutionState& state, std::uint32_t pass) : state(state), pass(pass) {}
+		RenderCommandContext(Internal::GraphExecutionState& state, std::uint32_t pass, Rhi::CommandList& commands)
+			: state(state), pass(pass), commands(commands)
+		{
+		}
 
 		Rhi::RhiObject& GetResource(std::uint64_t graph, std::uint32_t index, GraphKind kind, Rhi::TextureSubresourceRange range) const;
 
 		Internal::GraphExecutionState& state;
 		std::uint32_t pass;
+		Rhi::CommandList& commands;
 		std::uint32_t tables = 0;
 
 	};

@@ -319,7 +319,11 @@ namespace Swim::RhiD3D12
 		const bool magPoint = desc.MagFilter == Rhi::Filter::Nearest;
 		const bool mipPoint = desc.MipFilter == Rhi::Filter::Nearest;
 		const int filter = (point ? 0 : 0x10) | (magPoint ? 0 : 0x4) | (mipPoint ? 0 : 0x1);
-		sampler.Filter = desc.EnableAnisotropy ? D3D12_FILTER_ANISOTROPIC : static_cast<D3D12_FILTER>(filter);
+		// D3D12's anisotropic filter is linear when magnifying too: with Nearest magnification
+		// (pixel art) the sampler keeps its min/mag/mip filter and drops anisotropy instead of
+		// blurring close-ups. Vulkan applies anisotropy with a Nearest magnification filter.
+		const bool anisotropic = desc.EnableAnisotropy && !magPoint;
+		sampler.Filter = anisotropic ? D3D12_FILTER_ANISOTROPIC : static_cast<D3D12_FILTER>(filter);
 
 		if (desc.EnableComparison)
 		{
@@ -330,7 +334,7 @@ namespace Swim::RhiD3D12
 		sampler.AddressV = AddressMode(desc.AddressV);
 		sampler.AddressW = AddressMode(desc.AddressW);
 		sampler.MipLODBias = desc.MipLodBias;
-		sampler.MaxAnisotropy = desc.EnableAnisotropy ? std::clamp(static_cast<UINT>(desc.MaxAnisotropy), 1u, 16u) : 1u;
+		sampler.MaxAnisotropy = anisotropic ? std::clamp(static_cast<UINT>(desc.MaxAnisotropy), 1u, 16u) : 1u;
 		sampler.ComparisonFunc = desc.EnableComparison ? ToComparison(desc.Comparison) : D3D12_COMPARISON_FUNC_NEVER;
 		sampler.MinLOD = desc.MinLod;
 		sampler.MaxLOD = desc.MaxLod;

@@ -110,13 +110,13 @@ SWIM_TEST("ShaderCompiler.ScreenSpaceLayout", "ProgramsMatchTheBindingContract")
 	CheckProgram(Load(SWIM_SCREEN_SPACE_COMPOSITE_REFLECTION_PATH),
 		{ T::SampledTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture, T::ReadOnlyStorageBuffer, T::StorageTexture,
 			T::SampledTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture, T::Sampler,
-			T::ReadOnlyStorageBuffer, T::SampledTexture, T::StorageTexture, T::SampledTexture, T::ReadOnlyStorageBuffer },
+			T::ReadOnlyStorageBuffer, T::SampledTexture, T::StorageTexture, T::SampledTexture, T::ReadOnlyStorageBuffer, T::SampledTexture },
 		Render::ScreenSpaceCompositeBindings::Params);
 	CheckProgram(Load(SWIM_SCREEN_SPACE_REFLECTION_REFLECTION_PATH),
 		{ T::SampledTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture, T::ReadOnlyStorageBuffer,
 			T::StorageTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture, T::SampledTexture },
 		Render::ScreenSpaceReflectionBindings::Params);
 	static_assert(Render::ScreenSpaceAoBindings::Count == 4 && Render::ScreenSpaceBlurBindings::Count == 4 &&
-		Render::ScreenSpaceCompositeBindings::Count == 17 && Render::ScreenSpaceReflectionBindings::Count == 11);
+		Render::ScreenSpaceCompositeBindings::Count == 18 && Render::ScreenSpaceReflectionBindings::Count == 11);
 }
 #endif

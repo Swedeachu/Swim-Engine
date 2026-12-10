@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/Runtime/RenderFeature.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -44,14 +45,18 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; for (auto& bolt : pendingBolts) { bolts.push_back(std::move(bolt)); } pendingBolts.clear(); }
+
 		// Starts a strike; it is drawn from the next frame on.
 		void Strike(const StrikeDesc& desc);
 
 		// The combined brightness envelope (about 0..1 per strike at its peak) of the last
 		// rendered frame.
-		float GetFlash() const { return flash; }
+		float GetFlash() const { return flash.load(std::memory_order_relaxed); }
 
-		std::size_t GetActiveStrikes() const { return bolts.size(); }
+		std::size_t GetActiveStrikes() const { return activeStrikes.load(std::memory_order_relaxed) + pendingBolts.size(); }
 
 		std::string_view GetName() const override { return "Lightning"; }
 
@@ -85,7 +90,13 @@ namespace Engine
 		std::vector<std::array<float, 4>> upload;
 		Swim::Render::GraphBuffer segments{};
 		std::uint32_t segmentCount = 0;
-		float flash = 0.0f;
+		std::atomic<float> flash{ 0.0f };				// Written by the frame, read by the game.
+		std::atomic<std::size_t> activeStrikes{ 0 };
+		std::vector<Bolt> pendingBolts; // Struck since the last extraction.
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 

@@ -9,6 +9,7 @@ namespace Swim::RhiVulkan
 
 	void VulkanCommandList::BindGraphicsPipeline(Rhi::GraphicsPipeline& pipeline)
 	{
+		NoteBoundStages(Rhi::ShaderStageMask::AllGraphics);
 		RequireRecording();
 		RequireGraphicsQueue();
 		auto& native = RequireResource<VulkanGraphicsPipeline>(pipeline, GetState());

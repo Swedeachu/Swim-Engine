@@ -37,6 +37,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		DepthOfField() { Enabled = false; }
 
 		std::string_view GetName() const override { return "Depth of field"; }
@@ -55,6 +59,10 @@ namespace Engine
 
 		// Signed thin-lens CoC diameter on the sensor (metres): < 0 in front of the focus.
 		static float CircleOfConfusion(float focalLength, float fNumber, float focus, float distance);
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 
@@ -82,6 +90,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		CameraLens() { Enabled = false; }
 
 		std::string_view GetName() const override { return "Camera lens"; }
@@ -97,11 +109,17 @@ namespace Engine
 		// Whether any setting changes the image (else Record adds nothing).
 		bool Active() const;
 
+		static bool Active(const SettingsData& s);
+
 		// The output radius (1 = half-diagonal) -> source radius mapping of CameraLens.slang
 		// before the zoom, and the zoom that maps the corners onto the frame's corners.
 		static float SourceRadius(float r, float k1, float k2, float fisheye);
 
 		static float FitZoom(float k1, float k2, float fisheye);
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 
@@ -121,6 +139,10 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; }
+
 		FilmSensor() { Enabled = false; }
 
 		std::string_view GetName() const override { return "Film sensor"; }
@@ -133,7 +155,13 @@ namespace Engine
 
 		void Record(RenderFeatureContext& context) override;
 
-		bool Active() const { return Settings.Sharpen > 0.0f || Settings.Grain > 0.0f; }
+		bool Active() const { return Active(Settings); }
+
+		static bool Active(const SettingsData& s) { return s.Sharpen > 0.0f || s.Grain > 0.0f; }
+
+	  private:
+
+		SettingsData rendered;
 
 	};
 

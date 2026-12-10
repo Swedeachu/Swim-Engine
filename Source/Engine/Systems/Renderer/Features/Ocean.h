@@ -85,6 +85,10 @@ namespace Engine
 		// stage that samples them).
 		const OceanMaps& Update(RenderFeatureContext& context);
 
+		// Copies Settings for the frame about to render (OceanSurface::Extract calls it); Update
+		// and the readbacks read only the copy.
+		void Extract() { rendered = Settings; }
+
 		// Seconds of simulated time (wrapped to the spectrum's repeat period).
 		float GetTime() const { return static_cast<float>(time); }
 
@@ -119,6 +123,7 @@ namespace Engine
 
 		void RequestReadback(RenderFeatureContext& context, std::uint32_t frameNumber);
 
+		SettingsData rendered;
 		OceanHeightField field;
 		std::array<Readback, 3> readbacks{};
 		std::uint64_t nextReadbackId = 1;
@@ -194,6 +199,19 @@ namespace Engine
 
 		std::shared_ptr<OceanSimulation> Simulation = std::make_shared<OceanSimulation>();
 
+		// Copies Settings and the simulation's settings for the frame about to render; the
+		// render callbacks read only the copies.
+		void Extract() override
+		{
+			rendered = Settings;
+			renderedSimulation = Simulation;
+
+			if (renderedSimulation)
+			{
+				renderedSimulation->Extract();
+			}
+		}
+
 		std::string_view GetName() const override { return "Ocean surface"; }
 
 		std::uint32_t GetGeometryPasses() const override;
@@ -205,6 +223,8 @@ namespace Engine
 	  private:
 
 		OceanMaps maps;
+		SettingsData rendered;
+		std::shared_ptr<OceanSimulation> renderedSimulation;
 		Swim::Render::GraphBuffer params{};
 		std::uint32_t quads = 0;
 		std::uint32_t farVertices = 0;

@@ -201,6 +201,25 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		}
 	}
 
+	// VisibilityMath::TooSmall, line for line; counted with the frustum culls.
+	if (!unbounded && !overlay && view.MinSizeSquared != 0.0)
+	{
+		const float radiusSquared = radius * radius;
+		const float3 toCenter = center - view.CameraPosition;
+		const float distanceSquared = dot(toCenter, toCenter);
+		const bool tooSmall = view.MinSizeSquared < 0.0 ? radiusSquared < -view.MinSizeSquared
+			: distanceSquared > radiusSquared && radiusSquared < view.MinSizeSquared * distanceSquared;
+		if (tooSmall)
+		{
+			Count(VisibilityStatFrustumCulled);
+			if (late)
+			{
+				OcclusionHistory[row] = 0;
+			}
+			return;
+		}
+	}
+
 	// Two-phase occlusion: early draws last frame's visible set, late the rest.
 	const bool visibleLastFrame =
 		overlay || (viewFlags & GpuViewFlagResetOcclusionHistory) != 0 || OcclusionHistory[row] == instance.Generation;

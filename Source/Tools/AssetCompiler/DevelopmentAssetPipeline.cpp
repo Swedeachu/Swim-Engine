@@ -728,6 +728,7 @@ namespace Swim::AssetCompiler
 			}
 
 			++result.Stats.SourcesCooked;
+			result.Stats.MeshLodLevels += compiled.Stats.LodLevels;
 			rootsToLoad.push_back(inspection.RootSasset);
 
 			if (!compiled.Assets.empty())

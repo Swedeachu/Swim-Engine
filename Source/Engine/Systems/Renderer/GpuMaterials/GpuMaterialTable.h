@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 #include "Engine/Systems/Renderer/GpuMaterials/GpuMaterialGraphResources.h"
 #include "Engine/Systems/Renderer/GpuMaterials/GpuMaterialTableDesc.h"
 #include "Engine/Systems/Renderer/GpuScene/Internal/GpuDirtyRowSet.h"
@@ -7,6 +8,7 @@
 #include "Engine/Systems/Renderer/Resources/GpuResourceRegistry.h"
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -29,8 +31,10 @@ namespace Swim::Render
 	// - Release retires a row after its last GPU use; Collect then resets it to
 	//   the defaults and frees the index (FIFO), like the bindless table.
 	//
-	// Owner thread, externally synchronized. Instances are shared: edits made on
-	// them are picked up by the next Import.
+	// Owner thread, externally synchronized, except that rows may be created, looked up
+	// and released from one other thread while Import runs (a pipelined render: the
+	// calls lock). Instances are shared: edits made on them are picked up by the next
+	// Import, so an instance in the table is only edited while no Import runs.
 	class GpuMaterialTable
 	{
 
@@ -78,6 +82,11 @@ namespace Swim::Render
 
 		GpuMaterialTableStats GetStats() const;
 
+		// Rows (every row, released ones hold the defaults) whose Uint parameter has any bit of
+		// mask set, e.g. how many materials blend. Cached until a row changes; 0 when the
+		// template has no such parameter.
+		std::uint32_t CountRowsWithFlags(std::string_view parameter, std::uint32_t mask) const;
+
 	  private:
 
 		struct Entry
@@ -105,6 +114,10 @@ namespace Swim::Render
 		std::uint32_t lastRows = 0;
 		std::uint32_t lastRuns = 0;
 		std::uint64_t lastBytes = 0;
+		std::uint64_t rowWrites = 0; // Bumped by WriteRow: invalidates the flag count.
+		mutable std::uint64_t flagCountWrites = ~0ull;
+		mutable std::uint32_t flagCountOffset = 0, flagCountMask = 0, flagCount = 0;
+		mutable std::recursive_mutex mutex;
 
 	};
 

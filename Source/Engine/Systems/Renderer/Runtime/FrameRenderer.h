@@ -201,7 +201,9 @@ namespace Engine
 
 		const RenderSettings& GetSettings() const { return settings; }
 
-		const RenderStats& GetStats() const { return stats; }
+		// The stats of the last finished frame (published when Render returns, or, while a
+		// pipelined frame renders, when SetRenderInFlight(false) ends it).
+		const RenderStats& GetStats() const { return publishedStats; }
 
 		// The RenderSettings::MsaaSamples values the device supports, as a mask of the counts
 		// (bit 1 = off, then 2, 4, 8, 16): a count the device lacks is lowered to the next one below.
@@ -259,8 +261,45 @@ namespace Engine
 
 		void BeginFrame();
 
+		// Owner thread, before Render, with no frame rendering: sanitizes the settings and
+		// takes the copy the frame renders with, snapshots the enabled features (calling
+		// RenderFeature::Extract on each) and what the frame reads from the mesh and material
+		// libraries. Render calls it itself when it was not called for the frame.
+		void ExtractFeatures();
+
+		// Pipelined rendering: true while Render runs on another thread. The owner thread may
+		// then keep calling GetSettings (the frame renders a copy), AddFeature, RemoveFeature,
+		// FindFeature, the engine features' settings, the MeshLibrary, MaterialLibrary and
+		// SceneViewports (they stage their changes, hand out ids at once and apply the rest
+		// when the flight ends), and SetGlintTexture, Set/ClearSkyCubemap and Set/ClearOverlay
+		// (the latest value is applied when it ends). Anything else that changes the renderer goes through RenderServices::DeferRender.
+		// false (after the render returned): applies the staged changes and publishes the stats.
+		void SetRenderInFlight(bool inFlight);
+
+		bool IsRenderInFlight() const { return renderInFlight; }
+
+		// Owner thread, with no frame rendering: collects the last frame's viewport readbacks,
+		// moves to the next frame slot and waits for the GPU to finish the frame that last used
+		// it, which Render otherwise does first. Pipelined rendering can call it before launching
+		// the render (or right after the join) so the render job does not wait for the GPU. The
+		// next Render skips what it did; calling it again before that does nothing.
+		void WaitForFrameSlot();
+
 		// False when the frame was skipped (minimized, swapchain rebuilding, zero size).
 		bool Render(const RenderFrameInput& input);
+
+		// Owner thread, with no frame rendering, after a frame was rendered: records and compiles
+		// the frame the given settings would draw, without executing it, so a later switch to
+		// them is not a hitch. Their programs, pipelines and persistent resources are created,
+		// their graph shape is cached and their transients are created as spares in every frame
+		// slot (kept until first used). Costs about one first frame of that configuration, and
+		// the next frame restarts temporal histories (like a camera cut): call it at a loading
+		// screen, at startup or when a settings menu opens. The current settings are untouched.
+		// Returns the transients it created, or nothing when it could not run yet.
+		std::optional<std::size_t> Prewarm(const RenderSettings& target);
+
+		// The settings the last extracted frame renders with (sanitized).
+		const RenderSettings& GetFrameSettings() const { return frameSettings; }
 
 		// A sky background from a cube map instead of the procedural sky, drawn behind
 		// everything (the main view, multisampled or not, reflection probes and planar
@@ -331,12 +370,21 @@ namespace Engine
 
 		void GatherTimings(); // Waits for the previous submission and reads its pass timings.
 
+		bool RenderExtracted(const RenderFrameInput& input);
+
 		struct Impl;
 		RenderDevice& device;
-		RenderSettings settings;
-		RenderStats stats;
+		RenderSettings settings;	  // The owner thread's.
+		RenderSettings frameSettings; // The copy the extracted frame renders with.
+		RenderStats stats;			  // Written by Render.
+		RenderStats publishedStats;	  // GetStats.
 		std::unique_ptr<Impl> impl;
-		std::vector<std::shared_ptr<RenderFeature>> features;
+		std::vector<std::shared_ptr<RenderFeature>> features;	   // The owner thread's.
+		std::vector<std::shared_ptr<RenderFeature>> frameFeatures; // Enabled at extraction; what the frame runs.
+		bool extracted = false;
+		bool renderInFlight = false;
+		bool slotPrepared = false; // WaitForFrameSlot ran for the next Render.
+		double slotWaitMilliseconds = 0.0;
 		Swim::Rhi::TimelinePoint lastCompletion{};
 		std::vector<std::uint8_t> capture;
 		std::optional<std::array<std::uint32_t, 2>> sceneSize;

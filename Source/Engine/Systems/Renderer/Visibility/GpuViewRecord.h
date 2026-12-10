@@ -60,9 +60,15 @@ namespace Swim::Render
 		// Capture views (reflection probes): the GPU Scene row whose ObjectId + 1 equals this
 		// is culled (0: none), so a probe inside its owner does not see the owner.
 		std::uint32_t ExcludedObjectId = 0;
+		// Size culling of bounded, non-overlay objects (VisibilityMath::TooSmall). Positive: the
+		// squared radius-to-distance ratio below which an object is dropped (perspective views).
+		// Negative: minus the squared world radius below which it is dropped (orthographic views).
+		// Zero: off.
+		float MinSizeSquared = 0.0f;
+		std::uint32_t Reserved[3] = {};
 	};
 
-	static_assert(sizeof(GpuViewRecord) == 192);
+	static_assert(sizeof(GpuViewRecord) == 208);
 	static_assert(offsetof(GpuViewRecord, CameraPosition) == 160);
 
 } // namespace Swim::Render

@@ -96,7 +96,11 @@ namespace Swim::Render
 		void SetRelocationCallback(RelocationCallback callback) { relocated = std::move(callback); }
 
 		// Bytes moved per Import while the free space is fragmented; 0 turns moves off.
-		void SetDefragmentBudget(std::uint64_t bytes) { defragmentBudget = bytes; }
+		void SetDefragmentBudget(std::uint64_t bytes)
+		{
+			defragmentBudget = bytes;
+			settledVersion = ~0ull;
+		}
 
 		// Imports the buffer (ShaderRead outside this frame's copies) and records this
 		// frame's moves and uploads. Call once per frame before the passes that read it.
@@ -156,6 +160,10 @@ namespace Swim::Render
 		std::vector<Carried> carried;
 		RelocationCallback relocated;
 		std::uint64_t defragmentBudget = 4ull << 20;
+		// Bumped by every change to the free list. Defragment skips its scan while the layout is
+		// the one its last scan could not improve (no candidate fit any hole beneath it).
+		std::uint64_t layoutVersion = 0;
+		std::uint64_t settledVersion = ~0ull;
 		StreamingBufferStats stats;
 
 	};

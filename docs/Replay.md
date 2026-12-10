@@ -46,6 +46,9 @@ recorder.Stop();
 
 A source fills `ReplayCapture` with three calls:
 - `Node(id)` returns the node's state from the last frame, which the source then updates. Nodes it doesn't touch disappear.
+- `Keep(id)` keeps a node unchanged for this frame without copying or comparing it.
+- `Persist(id)` makes (or updates) a node that stays in every frame until `Remove(id)`, with no per-frame call: static content such as a streamed world's sections. Frames cost nothing for persistent nodes that did not change; deltas carry only the ones that did, and keyframes write them all like any node. `Remove(id)` takes any node out from this frame on.
+- The recorder keeps the scene in place and encodes each frame from what changed. The bytes are the same as before, so files and rolling clips read as they always have.
 - `Asset(kind, key, bytes)`
 - `Event(...)`
 

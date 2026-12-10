@@ -7,6 +7,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 #include "Engine/Systems/Renderer/Resources/GpuHandle.h"
 
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <span>
@@ -30,7 +31,9 @@ namespace Swim::Render
 	//   when counts changed). CommitUploads after a successful Execute; AbortUploads
 	//   marks them dirty again.
 	//
-	// Owner thread, externally synchronized.
+	// Locked: the owner thread may create, update and release lights while a frame records on
+	// another thread (pipelined rendering). GetRecords and GetHeader are for the owner with no
+	// frame recording.
 	class GpuLightBuffer
 	{
 
@@ -122,6 +125,9 @@ namespace Swim::Render
 		std::uint32_t lastRuns = 0;
 		std::uint64_t lastBytes = 0;
 		bool lastHeader = false;
+		// Every public call locks it: the owner thread may create, change and release while a
+		// frame records on another thread (pipelined rendering).
+		mutable std::recursive_mutex mutex;
 
 	};
 

@@ -75,7 +75,7 @@ heap.DestroyMesh(handle, lastFrameUsingIt);
 
 ### MeshAsset → GeometryHeap
 
-`BuildMeshGeometryPayload(mesh)` produces a `MeshGeometryPayload` for `GeometryHeap::CreateMesh`: vertex streams interleaved into one packed stride (a single stream is copied as-is), a stable FNV-1a layout id over stride and packed attribute offsets/semantics/formats (identical packed layouts hash identically regardless of stream split), primitives as submeshes with their material slots, `MeshLod` primitive ranges as submesh-range LODs (screen coverage stored as the LOD metric; at most eight levels, finest first), and meshlets packed behind a 32-byte `GpuMeshletPayloadHeader` with 16-byte-aligned descriptor, meshlet-vertex and triangle sections. Inconsistent streams, attributes outside their stream, and LODs without primitives throw `std::invalid_argument`.
+`BuildMeshGeometryPayload(mesh)` produces a `MeshGeometryPayload` for `GeometryHeap::CreateMesh`: vertex streams interleaved into one packed stride (a single stream is copied as-is), a stable FNV-1a layout id over stride and packed attribute offsets/semantics/formats (identical packed layouts hash identically regardless of stream split), primitives as submeshes with their material slots, `MeshLod` primitive ranges as submesh-range LODs (`MeshLod::ScreenCoverage` carries the level's world-space error, the LOD metric; at most eight levels, finest first), and meshlets packed behind a 32-byte `GpuMeshletPayloadHeader` with 16-byte-aligned descriptor, meshlet-vertex and triangle sections. Inconsistent streams, attributes outside their stream, and LODs without primitives throw `std::invalid_argument`.
 
 ### TextureResidency
 

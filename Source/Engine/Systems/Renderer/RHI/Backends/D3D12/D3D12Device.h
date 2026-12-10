@@ -14,6 +14,7 @@ namespace Swim::RhiD3D12
 		std::shared_ptr<Rhi::DiagnosticLog> Log;
 		bool Validation = false;
 		bool Echo = true;
+		bool HighPriorityGraphicsQueue = false;
 		Rhi::ValidationChecks Checks{};
 	};
 

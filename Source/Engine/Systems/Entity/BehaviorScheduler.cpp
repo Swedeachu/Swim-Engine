@@ -1,6 +1,9 @@
 #include "Engine/Systems/Entity/BehaviorScheduler.h"
 
+#include "Engine/Runtime/FrameProfiler.h"
 #include "Engine/Systems/Entity/Behavior.h"
+
+#include <typeinfo>
 
 namespace Engine
 {
@@ -113,9 +116,47 @@ namespace Engine
 			});
 	}
 
-	void BehaviorScheduler::RunUpdate(EngineState state, double dt, double realDelta)
+	std::string_view BehaviorScheduler::TypeName(const Behavior& behavior)
+	{
+		std::string_view name = typeid(behavior).name();
+
+		for (const std::string_view prefix : { std::string_view("class "), std::string_view("struct ") })
+		{
+			if (name.substr(0, prefix.size()) == prefix)
+			{
+				name.remove_prefix(prefix.size());
+				break;
+			}
+		}
+
+		return name;
+	}
+
+	void BehaviorScheduler::RunUpdate(EngineState state, double dt, double realDelta, FrameProfiler* profiler)
 	{
 		InitPending(state);
+
+		if (profiler && profiler->IsMeasuring())
+		{
+			Run(update,
+				[&](Slot& slot)
+				{
+					if (!HasAnyEngineStates(slot.States, state))
+					{
+						return;
+					}
+
+					Behavior& behavior = *slot.Instance;
+					const double delta = slot.RealTime ? realDelta : dt;
+					const auto start = FrameProfiler::Clock::now();
+					behavior.InitIfNeeded();
+					behavior.Update(delta);
+					profiler->Add("behaviour", TypeName(behavior),
+						std::chrono::duration<double, std::milli>(FrameProfiler::Clock::now() - start).count());
+				});
+			return;
+		}
+
 		Run(update,
 			[&](Slot& slot)
 			{
@@ -131,9 +172,30 @@ namespace Engine
 			});
 	}
 
-	void BehaviorScheduler::RunFixedUpdate(EngineState state, unsigned int tick)
+	void BehaviorScheduler::RunFixedUpdate(EngineState state, unsigned int tick, FrameProfiler* profiler)
 	{
 		InitPending(state);
+
+		if (profiler && profiler->IsMeasuring())
+		{
+			Run(fixed,
+				[&](Slot& slot)
+				{
+					if (!HasAnyEngineStates(slot.States, state))
+					{
+						return;
+					}
+
+					Behavior& behavior = *slot.Instance;
+					const auto start = FrameProfiler::Clock::now();
+					behavior.InitIfNeeded();
+					behavior.FixedUpdate(tick);
+					profiler->Add("behaviour_fixed", TypeName(behavior),
+						std::chrono::duration<double, std::milli>(FrameProfiler::Clock::now() - start).count());
+				});
+			return;
+		}
+
 		Run(fixed,
 			[&](Slot& slot)
 			{

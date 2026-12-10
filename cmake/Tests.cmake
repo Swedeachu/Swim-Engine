@@ -395,7 +395,11 @@ function(swim_configure_tests)
 			# development engine build: no copied Assets/ folder next to the test binary.
 			SWIM_DEVELOPMENT_ASSET_ROOT="${PROJECT_SOURCE_DIR}/Assets"
 			$<$<CONFIG:Debug>:_SWIM_DEBUG>
+			SWIM_WITH_NVAPI=$<BOOL:${SWIM_NVAPI_AVAILABLE}>
 		)
+		if(SWIM_NVAPI_AVAILABLE)
+			target_link_libraries(SwimTests PRIVATE SwimNvapi)
+		endif()
 		if(SWIM_TEST_DECODES_AUDIO)
 			target_compile_definitions(SwimTests PRIVATE SWIM_AUDIO_DECODE_MINIAUDIO=1)
 		endif()

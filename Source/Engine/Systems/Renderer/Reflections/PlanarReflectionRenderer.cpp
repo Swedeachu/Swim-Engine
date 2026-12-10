@@ -100,7 +100,7 @@ namespace Swim::Render
 				throw std::runtime_error(label + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			return static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 		}
 

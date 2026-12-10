@@ -162,6 +162,8 @@ namespace Swim::RhiD3D12
 		caps.RayTracingPipeline = features.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0;
 		caps.MemoryBudget = true;
 		caps.BcTextureCompression = true;
+		caps.SamplerAnisotropy = true; // Every feature level the backend accepts.
+		caps.MaxSamplerAnisotropy = 16.0f;
 		caps.HdrSwapchain = true;
 		caps.SampledCubeArray = true;
 		caps.StorageImageExtendedFormats = features.TypedUavLoadAdditionalFormats;

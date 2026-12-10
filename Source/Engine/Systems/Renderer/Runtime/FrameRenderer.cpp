@@ -1,9 +1,13 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
+#include "Engine/Systems/Renderer/Runtime/PipelineCheck.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
 
+#include "Engine/Jobs/JobSystem.h"
 #include "Engine/Logging/Log.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <string>
 
 namespace Engine
@@ -109,23 +113,6 @@ namespace Engine
 			return text;
 		}
 
-		// The view's right and up, scaled by the half-angle tangents (the sky's ray basis).
-		std::pair<std::array<float, 3>, std::array<float, 3>> SkyRays(const RenderCamera& camera)
-		{
-			const float tanY = std::tan(camera.VerticalFov * 0.5f);
-			const float tanX = tanY * camera.Aspect;
-			std::array<float, 3> right{};
-			std::array<float, 3> up{};
-
-			for (int c = 0; c < 3; ++c)
-			{
-				right[c] = camera.Right[c] * tanX;
-				up[c] = camera.Up[c] * tanY;
-			}
-
-			return { right, up };
-		}
-
 		R::GraphTexture CreateBackDepth(R::RenderGraph& graph, std::uint32_t width, std::uint32_t height)
 		{
 			S::TextureDesc backDesc;
@@ -169,6 +156,32 @@ namespace Engine
 			}
 
 			return lists;
+		}
+
+		// Lists recorded at once by job workers: a parallel for on the job system (the calling
+		// thread joins in).
+		void SetRecordingLists(R::RenderGraphExecutor& executor, Swim::Jobs::JobSystem* jobs, std::uint32_t lists, float listMilliseconds)
+		{
+			R::RenderGraphParallelRecording parallel;
+			parallel.MaxLists = std::max(lists, 1u);
+			parallel.MinListMilliseconds = listMilliseconds;
+
+			if (jobs && jobs->IsRunning() && parallel.MaxLists > 1)
+			{
+				parallel.Run = [jobs](std::uint32_t count, const std::function<void(std::uint32_t)>& task)
+				{
+					jobs->ParallelFor(count, 1,
+						[&task](std::size_t begin, std::size_t end, std::uint32_t)
+						{
+							for (std::size_t i = begin; i < end; ++i)
+							{
+								task(static_cast<std::uint32_t>(i));
+							}
+						});
+				};
+			}
+
+			executor.SetParallelRecording(std::move(parallel));
 		}
 
 		R::CompiledRenderGraph CompileGraph(R::RenderGraph& graph, R::RenderGraphCompileCache& cache)
@@ -294,7 +307,7 @@ namespace Engine
 		auto& lap = in.Lap;
 
 		// Which GeometryHeap pages this frame's draws come from.
-		const auto& pageSlots = meshes->CollectPageSlots();
+		const auto& pageSlots = framePageSlots; // Taken at extraction.
 		const bool draw3D = !pageSlots.empty();
 		const auto slots = SplitPageSlots(pageSlots);
 
@@ -321,6 +334,8 @@ namespace Engine
 		lap("Build: Environment");
 		// --- Frame targets ----------------------------------------------------------
 		R::ForwardPlusTargets targets = CreateForwardTargets(graph, in.Width, in.Height, "");
+		// Targets nothing reads this frame are neither attached nor allocated.
+		targets.Outputs = ForwardOutputs(settings, in.Input, in.Features, draw3D, in.Temporal);
 		// Multisampled scene geometry (RenderSettings::MsaaSamples): the sky and the opaque passes
 		// draw into these, resolved into targets before anything else reads them.
 		std::optional<R::ForwardPlusTargets> msaaTargets;
@@ -328,7 +343,14 @@ namespace Engine
 
 		if (msaaSamples != S::SampleCount::X1)
 		{
+			// Without the lean resolve variant for the set, keep every target.
+			if (!msaaResolvePipelines[static_cast<std::uint32_t>(targets.Outputs)])
+			{
+				targets.Outputs = R::ForwardPlusOutputs::All;
+			}
+
 			msaaTargets = CreateMsaaTargets(graph, in.Width, in.Height, msaaSamples);
+			msaaTargets->Outputs = targets.Outputs;
 		}
 
 		if (draw3D && settings.ScreenSpace.Reflections.Enabled && settings.ScreenSpace.Reflections.BackFaces &&
@@ -339,16 +361,28 @@ namespace Engine
 
 		lap("Build: Frame targets");
 		const auto& camera = in.Input.Camera;
-		const auto [right, up] = SkyRays(camera);
-		RecordSky(graph, settings, msaaTargets ? *msaaTargets : targets, right, up, camera.Forward, in.Width, in.Height);
+
+		if (draw3D && settings.SkyAfterOpaque)
+		{
+			// The opaque pass clears colour and depth itself; the sky follows it (RecordForward).
+			auto& skyTargets = msaaTargets ? *msaaTargets : targets;
+			skyTargets.Clear = true;
+			skyTargets.ClearColor = SkyClearOnly(settings).value_or(std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f });
+		}
+		else
+		{
+			const auto [right, up] = SkyRays(camera);
+			RecordSky(graph, settings, msaaTargets ? *msaaTargets : targets, right, up, camera.Forward, in.Width, in.Height);
+		}
 
 		R::RenderViewDesc viewDesc;
 		viewDesc.ViewProjection = in.ViewProjection;
 		viewDesc.CameraPosition = camera.Position;
+		viewDesc.LodScale = LodScale(camera, in.Height);
 		viewDesc.Flags = (camera.Cut ? std::uint32_t(R::GpuViewFlags::CameraCut) : 0u) | std::uint32_t(R::GpuViewFlags::Overlay);
 		ResetSceneStats(in.Stats, in.Input, draw3D, pageSlots.size());
 		in.Stats.MsaaSamples = static_cast<std::uint32_t>(msaaSamples);
-		in.Stats.SkyCubemap = skyCubeImport && skyCubeImportGraph == &graph && skyCubeImportFrame == frameIndex;
+		in.Stats.ForwardTargets = R::ForwardPlusOpaqueTargetCount(targets.Outputs);
 		std::optional<R::ScreenSpaceFrame::ProbeInputs> probeInputs;
 		std::optional<R::ScreenSpaceFrame::PlanarInputs> planarInputs;
 
@@ -362,14 +396,21 @@ namespace Engine
 			RecordScene(sceneInputs, featureGeometry, lap, probeInputs, planarInputs);
 		}
 
+		in.Stats.SkyCubemap = skyCubeImport && skyCubeImportGraph == &graph && skyCubeImportFrame == frameIndex;
+
 		lap("Build: Reflection probes");
 		// --- Particles (simulation; drawn after the composite, below) ---------------
 		const auto simulatedParticles = SimulateParticles(in, out.Pending);
 
 		lap("Build: Particles");
 		// --- Screen-space effects, TAA and post -------------------------------------
-		const auto screen = RecordScreenSpace(
-			{ graph, settings, camera, in.Width, in.Height, in.Jitter, in.Temporal, draw3D, targets, probeInputs, planarInputs });
+		const bool beforeTemporalFeatures = std::any_of(in.Features.begin(), in.Features.end(),
+			[](const std::shared_ptr<RenderFeature>& feature)
+			{
+				return feature && feature->Enabled && feature->GetStage() == RenderFeatureStage::BeforeTemporal;
+			});
+		const auto screen = RecordScreenSpace({ graph, settings, camera, in.Width, in.Height, in.Jitter, in.Temporal, draw3D, targets,
+			probeInputs, planarInputs, in.Temporal && !simulatedParticles && !beforeTemporalFeatures });
 
 		auto postOutput = RecordPost(sceneInputs, screen.Output, simulatedParticles);
 
@@ -415,13 +456,61 @@ namespace Engine
 		RecordPresentation(graph, in.Frame, in.LateAcquire, postOutput, frameWidth, frameHeight);
 
 		lap("Build: capture and presentation");
+		const auto hitsBefore = graphCache.GetHits();
+		const auto missesBefore = graphCache.GetMisses();
+		const bool explain = Logging::GetDebugLevel() >= 2;
+		graphCache.SetExplainMisses(explain);
 		const auto compiled = CompileGraph(graph, graphCache);
 		lap("Graph compile");
+
+		if (explain && graphCache.GetMisses() != missesBefore)
+		{
+			Logging::Write(Logging::Level::Debug, "[Render] Frame graph compiled again: " + graphCache.GetLastMissReason());
+		}
+
+		in.Stats.Barriers = static_cast<std::uint32_t>(compiled.GetFinalBarriers().size());
+		in.Stats.BarrierPoints = compiled.GetFinalBarriers().empty() ? 0u : 1u;
+
+		for (const auto& scheduled : compiled.GetSchedule())
+		{
+			in.Stats.Barriers += static_cast<std::uint32_t>(scheduled.Barriers.size());
+			in.Stats.BarrierPoints += scheduled.Barriers.empty() ? 0u : 1u;
+		}
+
+		in.Stats.GraphCompileReused = graphCache.GetHits() != hitsBefore;
+		in.Stats.GraphCompileHits = graphCache.GetHits();
+		in.Stats.GraphCompileMisses = graphCache.GetMisses();
+		if (in.DryRun)
+		{
+			for (std::uint32_t slot = 0; slot < in.Device.GetFramesInFlight(); ++slot)
+			{
+				out.Reserved += in.Device.GetExecutor(slot).Reserve(compiled);
+			}
+
+			return {};
+		}
+
 		auto& executor = in.Device.GetExecutor();
+		if (const auto& current = executor.GetParallelRecording(); current.MaxLists != std::max(in.Settings.RecordingLists, 1u) ||
+			current.MinListMilliseconds != double(in.Settings.RecordingListMilliseconds))
+		{
+			SetRecordingLists(executor, jobs, in.Settings.RecordingLists, in.Settings.RecordingListMilliseconds);
+		}
+
+		executor.SetTimestampInterval(in.Settings.GpuTimingInterval);
+		// SWIM_ASYNC_COMPUTE=off runs every pass on the graphics queue (diagnostics: compare the
+		// two; read every frame, so a test can alternate them).
+		const char* asyncValue = std::getenv("SWIM_ASYNC_COMPUTE");
+		const bool asyncAllowed = !asyncValue || std::string_view(asyncValue) != "off";
+		executor.SetAsyncCompute(in.Settings.AsyncCompute && asyncAllowed);
 		const auto completion = executor.Execute(compiled, in.Device.GetSubmit(in.Frame));
 		out.Submitted = completion;
 		lap("Record and submit");
 		CopyExecuteTimings(in.Stats, executor.GetLastExecuteTimings());
+		in.Stats.RecordingLists = executor.GetLastExecuteTimings().Lists;
+		in.Stats.AsyncPasses = executor.GetLastExecuteTimings().AsyncPasses;
+		in.Stats.AsyncRuns = executor.GetLastExecuteTimings().AsyncRuns;
+		in.Stats.AsyncOverlapped = executor.GetLastExecuteTimings().Overlapped;
 		return completion;
 	}
 
@@ -468,7 +557,7 @@ namespace Engine
 		return (device.GetCapabilities().SampleCounts & 0x1Fu) | 1u;
 	}
 
-	bool FrameRenderer::Render(const RenderFrameInput& requested)
+	bool FrameRenderer::RenderExtracted(const RenderFrameInput& requested)
 	{
 		using Clock = std::chrono::steady_clock;
 		const auto cpuStart = Clock::now();
@@ -510,20 +599,32 @@ namespace Engine
 		const RenderFrameInput& input = *checked;
 		// Offscreen viewport readbacks of the last frame, through the last frame's executor (each
 		// frame slot has its own; the readbacks' handles belong to the graph it executed).
-		I.viewports->CollectReadbacks(device.GetExecutor());
 		// This frame's slot: its previous frame (FramesInFlight frames ago) must be complete
 		// before the slot's executor, staging and acquire semaphore are reused (GatherTimings
 		// waits for it). With two slots the GPU still renders the last frame while this one
-		// is built and recorded.
-		device.AdvanceFrameSlot();
-		settings.Sanitize();
+		// is built and recorded. WaitForFrameSlot may have done this already.
+		const bool prepared = std::exchange(slotPrepared, false);
+
+		if (!prepared)
+		{
+			I.viewports->CollectReadbacks(device.GetExecutor());
+			device.AdvanceFrameSlot();
+		}
+
 		const float glintTime = std::chrono::duration<float>(Clock::now() - I.glintEpoch).count();
-		const auto glint = Engine::PackGlint(settings.Glint, glintTime, I.GlintIndex(), I.materialSampler);
+		const auto glint = Engine::PackGlint(frameSettings.Glint, glintTime, I.GlintIndex(), I.materialSampler);
 		stats.CpuPhases.clear();
 		stats.FeaturePhases.clear();
 		Impl::CpuLaps lap{ stats.CpuPhases, cpuStart };
-		GatherTimings();
-		lap("Wait for the previous frame (GPU)");
+		if (prepared)
+		{
+			stats.CpuPhases.push_back({ "Wait for the previous frame (GPU, before the render)", slotWaitMilliseconds });
+		}
+		else
+		{
+			GatherTimings();
+			lap("Wait for the previous frame (GPU)");
+		}
 
 		if (!impl->pendingPrograms.empty())
 		{
@@ -592,11 +693,11 @@ namespace Engine
 		// next frame starts like a camera cut.
 		const bool historyBroken = std::exchange(I.historyBroken, false);
 		const bool cut = camera.Cut || historyBroken || !I.previousViewProjection;
-		const bool temporalOn = settings.TemporalAntiAliasing && settings.AntiAliasing == AntiAliasingMode::Taa;
+		const bool temporalOn = frameSettings.TemporalAntiAliasing && frameSettings.AntiAliasing == AntiAliasingMode::Taa;
 		I.ResetHistories(camera.Cut || historyBroken, temporalOn);
 		I.ApplyCameraWarp();
 		const std::array<float, 2> jitter =
-			temporalOn ? I.temporal->GetJitterNdc(settings.Temporal, sceneWidth, sceneHeight) : std::array<float, 2>{ 0.0f, 0.0f };
+			temporalOn ? I.temporal->GetJitterNdc(frameSettings.Temporal, sceneWidth, sceneHeight) : std::array<float, 2>{ 0.0f, 0.0f };
 		const auto viewProjection = R::MultiplyRowMajor(camera.Projection, camera.View);
 		R::RenderGraph graph;
 		Impl::FrameBuildOutputs built;
@@ -605,7 +706,7 @@ namespace Engine
 		try
 		{
 			completion =
-				I.BuildAndExecute({ graph, device, frame, settings, input, stats, features, sceneWidth, sceneHeight, viewProjection, jitter,
+				I.BuildAndExecute({ graph, device, frame, frameSettings, input, stats, frameFeatures, sceneWidth, sceneHeight, viewProjection, jitter,
 									  glint, lastCompletion, lap, lateAcquire, cut, temporalOn, width, height, viewport },
 					built);
 		}
@@ -617,7 +718,7 @@ namespace Engine
 				lastCompletion = *built.Submitted;
 				device.SetLastCompletion(*built.Submitted);
 				I.CommitFrame(built.Pending, *built.Submitted);
-				I.FinishFrame(settings, built, viewProjection);
+				I.FinishFrame(frameSettings, built, viewProjection);
 
 				if (!lateAcquire)
 				{
@@ -655,7 +756,7 @@ namespace Engine
 				lastCompletion = completion;
 				device.SetLastCompletion(completion);
 				I.CommitFrame(built.Pending, completion);
-				I.FinishFrame(settings, built, viewProjection);
+				I.FinishFrame(frameSettings, built, viewProjection);
 				I.ReturnImage(frame, width, height);
 				throw;
 			}
@@ -664,7 +765,7 @@ namespace Engine
 		lastCompletion = completion;
 		device.SetLastCompletion(deviceCompletion);
 		I.CommitFrame(built.Pending, completion);
-		I.FinishFrame(settings, built, viewProjection);
+		I.FinishFrame(frameSettings, built, viewProjection);
 
 		lap("Commit uploads");
 		stats.Presented = device.Present(frame) && frame.Valid;
@@ -682,11 +783,176 @@ namespace Engine
 		return true;
 	}
 
+	std::optional<std::size_t> FrameRenderer::Prewarm(const RenderSettings& target)
+	{
+		auto& I = *impl;
+		const auto extent = device.GetExtent();
+
+		if (renderInFlight || !I.lastValidCamera || extent.Width == 0 || extent.Height == 0)
+		{
+			return std::nullopt;
+		}
+
+		RenderSettings warm = target;
+		warm.Sanitize();
+		RenderFrameInput input;
+		input.Camera = *I.lastValidCamera;
+		input.Camera.Cut = true;
+		RenderStats scratch;
+		Impl::CpuLaps lap{ scratch.CpuPhases, std::chrono::steady_clock::now() };
+		const RenderDevice::Frame frame{};
+		const bool temporalOn = warm.TemporalAntiAliasing && warm.AntiAliasing == AntiAliasingMode::Taa;
+		const std::array<float, 2> jitter{ 0.0f, 0.0f };
+		const auto glint = Engine::PackGlint(warm.Glint, 0.0f, I.GlintIndex(), I.materialSampler);
+		const auto viewProjection = R::MultiplyRowMajor(input.Camera.Projection, input.Camera.View);
+		R::RenderGraph graph;
+		Impl::FrameBuildOutputs built;
+		Impl::FrameBuildInputs in{ graph, device, frame, warm, input, scratch, frameFeatures, extent.Width, extent.Height,
+			viewProjection, jitter, glint, lastCompletion, lap, device.CanAcquireLate(), true, temporalOn, extent.Width, extent.Height,
+			std::nullopt };
+		in.DryRun = true;
+
+		// Whatever the recording changed is put back as for a frame that never ran; the next frame
+		// starts its histories over, like after a camera cut.
+		const auto undo = [&]
+		{
+			graph.Abandon();
+			I.AbortFrame(built.Pending);
+			I.historyBroken = true;
+		};
+
+		try
+		{
+			I.BuildAndExecute(in, built);
+		}
+		catch (...)
+		{
+			undo();
+			throw;
+		}
+
+		undo();
+		return built.Reserved;
+	}
+
 	void FrameRenderer::AddFeature(std::shared_ptr<RenderFeature> feature)
 	{
 		if (feature && std::find(features.begin(), features.end(), feature) == features.end())
 		{
 			features.push_back(std::move(feature));
+		}
+	}
+
+	void FrameRenderer::ExtractFeatures()
+	{
+		settings.Sanitize();
+		frameSettings = settings;
+
+		for (const auto* removed : impl->removedFeatures)
+		{
+			impl->environmentFeatureFailures.erase(removed);
+		}
+
+		impl->removedFeatures.clear();
+		frameFeatures.clear();
+
+		for (const auto& feature : features)
+		{
+			if (!feature->Enabled)
+			{
+				continue;
+			}
+
+			try
+			{
+				feature->Extract();
+				frameFeatures.push_back(feature);
+			}
+			catch (const std::exception& error)
+			{
+				// Like a failing Record: the feature is turned off, the frame goes on.
+				feature->Enabled = false;
+				Logging::Write(Logging::Level::Warning,
+					"[Render] Feature '" + std::string(feature->GetName()) + "' failed to extract and was disabled: " + error.what());
+			}
+		}
+
+		impl->ExtractLibraries();
+		extracted = true;
+	}
+
+	void FrameRenderer::SetRenderInFlight(bool inFlight)
+	{
+		if (inFlight == renderInFlight)
+		{
+			return;
+		}
+
+		renderInFlight = inFlight;
+		impl->materials->SetStaging(inFlight);
+		impl->meshes->SetStaging(inFlight);
+		impl->viewports->SetStaging(inFlight);
+
+		if (!inFlight)
+		{
+			// The latest glint, sky and overlay set meanwhile.
+			for (auto* staged : { &impl->stagedGlint, &impl->stagedSky, &impl->stagedOverlay })
+			{
+				if (auto apply = std::exchange(*staged, {}))
+				{
+					apply();
+				}
+			}
+
+			impl->stagedSkyOn.reset();
+			publishedStats = stats;
+		}
+	}
+
+	void FrameRenderer::WaitForFrameSlot()
+	{
+		if (slotPrepared || renderInFlight)
+		{
+			return;
+		}
+
+		const auto start = std::chrono::steady_clock::now();
+		// The last frame's viewport readbacks go through its executor, before the slot moves on.
+		impl->viewports->CollectReadbacks(device.GetExecutor());
+		device.AdvanceFrameSlot();
+		GatherTimings();
+		slotWaitMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		slotPrepared = true;
+	}
+
+	bool FrameRenderer::Render(const RenderFrameInput& input)
+	{
+		if (!extracted)
+		{
+			ExtractFeatures();
+		}
+
+		extracted = false;
+
+		try
+		{
+			const bool rendered = RenderExtracted(input);
+
+			if (!renderInFlight)
+			{
+				publishedStats = stats;
+			}
+
+			return rendered;
+		}
+		catch (...)
+		{
+			if (!renderInFlight)
+			{
+				publishedStats = stats;
+			}
+
+			throw;
 		}
 	}
 
@@ -703,7 +969,7 @@ namespace Engine
 			return false;
 		}
 
-		impl->environmentFeatureFailures.erase(feature);
+		impl->removedFeatures.push_back(feature); // Forgotten at the next extraction.
 		features.erase(found);
 		return true;
 	}

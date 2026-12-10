@@ -3,6 +3,7 @@
 #include "Engine/Platform/Window.h"
 
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanDeviceState.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanQueuePriority.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanQueueFamilies.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanAdapter.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanGraphicsSystem.h"
@@ -82,6 +83,7 @@ namespace Swim::RhiVulkan
 		instance->Diagnostics.Log = log;
 		instance->Diagnostics.Echo = desc.EchoDiagnostics;
 		instance->RequestDeviceFaultDiagnostics = desc.DeviceFaultDiagnostics;
+		instance->HighPriorityGraphicsQueue = desc.HighPriorityGraphicsQueue;
 
 		auto getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(Platform::Internal::GetVulkanInstanceProcAddress());
 
@@ -101,10 +103,17 @@ namespace Swim::RhiVulkan
 
 		volk::volkInitializeCustom(getInstanceProcAddr);
 
-		// vk-bootstrap caches its global entry points for the process lifetime.
-		// Let it own a loader reference: SDL releases its reference on platform
-		// shutdown, and a later load need not map the DLL at the same address.
+		// vk-bootstrap caches its global entry points for the process lifetime, so whoever gives
+		// them must hold a loader reference that long: SDL releases its reference on platform
+		// shutdown, and a later load need not map the DLL at the same address. On Windows the
+		// wrapped lookup holds its own reference and adds the global queue priority at device
+		// creation (VulkanQueuePriority.h); elsewhere vk-bootstrap loads the loader itself.
+#ifdef _WIN32
+		const PFN_vkGetInstanceProcAddr bootstrapProcAddr = WrapInstanceProcAddr(getInstanceProcAddr);
+		vkb::InstanceBuilder instanceBuilder{ bootstrapProcAddr };
+#else
 		vkb::InstanceBuilder instanceBuilder;
+#endif
 		instanceBuilder.set_app_name("Swim Engine").set_engine_name("Swim Engine").require_api_version(1, 3, 0).set_headless(true);
 
 		for (const char* extension : requiredExtensions)
@@ -117,7 +126,12 @@ namespace Swim::RhiVulkan
 			return nullptr;
 		}
 
+		// The first vk-bootstrap call fixes its entry points for the process: give it the same lookup.
+#ifdef _WIN32
+		const auto systemInfo = vkb::SystemInfo::get_system_info(bootstrapProcAddr);
+#else
 		const auto systemInfo = vkb::SystemInfo::get_system_info();
+#endif
 
 		if (!systemInfo)
 		{

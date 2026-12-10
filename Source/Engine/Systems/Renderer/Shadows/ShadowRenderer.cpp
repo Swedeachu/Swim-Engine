@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <span>
 #include <string>
 #include <stdexcept>
@@ -54,6 +55,11 @@ namespace Swim::Render
 					b.Read(buffer, S::IndirectArgument);
 				}
 
+				for (const auto buffer : draws.IndexBuffers)
+				{
+					b.Read(buffer, S::IndexBuffer);
+				}
+
 				for (const auto texture : draws.Textures)
 				{
 					b.Read(texture, S::ShaderRead);
@@ -97,6 +103,8 @@ namespace Swim::Render
 			std::string Label;
 			std::array<ShadowProgram, 2> Programs; // Opaque, masked.
 			ShadowProgram Clear;				   // Null pipeline: the tiles are not cleared first.
+			ShadowProgram Restore;				   // With Static: kept (not Whole) views get its depth drawn first.
+			std::optional<GraphTexture> Static;
 			VisibilityBinLayout Bins;
 			std::vector<DrawView> Views;
 			std::vector<GraphBuffer> VertexPages;
@@ -163,7 +171,7 @@ namespace Swim::Render
 						throw std::runtime_error(pass.Label + " descriptor table could not be created");
 					}
 
-					table->Write(DepthWrites(c, pass, view, pass.VertexPages[slot]));
+					table->WriteIfChanged(DepthWrites(c, pass, view, pass.VertexPages[slot]));
 					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 					list.BindDescriptorTable(0, retained);
 
@@ -197,7 +205,7 @@ namespace Swim::Render
 					throw std::runtime_error(pass.Label + " external descriptor table could not be created");
 				}
 
-				table->Write(DepthWrites(c, pass, view, pass.VertexPages.front()));
+				table->WriteIfChanged(DepthWrites(c, pass, view, pass.VertexPages.front()));
 				return static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 			};
 
@@ -214,6 +222,8 @@ namespace Swim::Render
 
 					if (draws.Draw)
 					{
+						// The static layer is drawn once and kept: it waits for its pipelines.
+						context.DeferPrograms = draws.DeferPrograms && list == &pass.External;
 						draws.Draw(context);
 					}
 				}
@@ -227,6 +237,8 @@ namespace Swim::Render
 				passName, Rhi::QueueType::Graphics,
 				[&](RenderGraphBuilder& b)
 				{
+					b.ParallelRecording(); // Records from its captures and the context only.
+
 					for (const auto& view : pass.Views)
 					{
 						b.Read(view.Commands, S::IndirectArgument);
@@ -241,6 +253,11 @@ namespace Swim::Render
 
 					DeclareGeometryReads(b, pass.VertexPages, pass.IndexPages, pass.External);
 					DeclareGeometryReads(b, {}, {}, pass.StaticExternal);
+
+					if (pass.Static)
+					{
+						b.Read(*pass.Static, S::ShaderRead);
+					}
 
 					if (pass.LoadAtlas)
 					{
@@ -268,6 +285,27 @@ namespace Swim::Render
 							// The tile's old depth goes: a full-tile triangle at the far depth.
 							list.BindGraphicsPipeline(*pass.Clear.Pipeline);
 							SetTile(list, view);
+							list.Draw(3);
+						}
+						else if (pass.Static && !view.Whole)
+						{
+							// The static layer's depth back into the kept tile's region (SetTile's scissor).
+							list.BindGraphicsPipeline(*pass.Restore.Pipeline);
+							SetTile(list, view);
+							auto table = c.CreateDescriptorTable({ pass.Restore.Layout, 0, 0, pass.Label + " restore" });
+
+							if (!table)
+							{
+								throw std::runtime_error(pass.Label + " restore descriptor table could not be created");
+							}
+
+							Rhi::TextureViewDesc staticView;
+							staticView.PixelFormat = ShadowRenderer::AtlasFormat;
+							Rhi::DescriptorWrite write;
+							write.Binding = 0;
+							write.TextureResource = &c.CreateView(*pass.Static, staticView);
+							table->WriteIfChanged(std::span(&write, 1));
+							list.BindDescriptorTable(0, static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table))));
 							list.Draw(3);
 						}
 
@@ -338,6 +376,13 @@ namespace Swim::Render
 		Rhi::GraphicsPipelineDesc pipeline = PipelineDesc(program, layout);
 		pipeline.DepthStencil.DepthCompare = Rhi::CompareOp::Always;
 		pipeline.DebugName = "Shadow tile clear";
+		return pipeline;
+	}
+
+	Rhi::GraphicsPipelineDesc ShadowRenderer::RestorePipelineDesc(Rhi::ShaderProgram& program, Rhi::PipelineLayout& layout)
+	{
+		Rhi::GraphicsPipelineDesc pipeline = ClearPipelineDesc(program, layout);
+		pipeline.DebugName = "Shadow tile restore";
 		return pipeline;
 	}
 
@@ -583,7 +628,13 @@ namespace Swim::Render
 
 			copied = !regions.empty();
 
-			if (copied)
+			if (copied && desc.Restore.Pipeline)
+			{
+				pass.Static = *frame.StaticAtlas; // Drawn back in the depth pass below.
+				pass.Restore = desc.Restore;
+				copied = false;
+			}
+			else if (copied)
 			{
 				AddStaticCopy(graph, name, *frame.StaticAtlas, resources.Atlas, std::move(regions), loadAtlas);
 			}

@@ -181,6 +181,10 @@ namespace Swim::Render
 				draw.Visibility.ViewProjection = viewProjection;
 				draw.Visibility.CameraPosition = lodCenter;
 				draw.Visibility.Flags = GpuViewFlags::ShadowCasters | GpuViewFlags::ResetLodHistory;
+				// texelWorldSize is a texel's width at distance 1 for perspective views and in world
+				// units for orthographic ones; a sphere spans 2 * radius.
+				const float minRadius = 0.5f * std::max(settings.MinCasterTexels, 0.0f) * texelWorldSize;
+				(perspective ? draw.Visibility.MinRadiusRatio : draw.Visibility.MinWorldRadius) = minRadius;
 				plan.Views.push_back(draw.View);
 				plan.Draws.push_back(draw);
 			};

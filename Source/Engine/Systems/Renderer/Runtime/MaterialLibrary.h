@@ -47,6 +47,14 @@ namespace Engine
 		float AlphaCutoff = 0.5f;
 		bool DoubleSided = false;
 		bool PointSampled = false; // Nearest texel filtering (pixel art); mips still blend.
+		// Opt-in pixel art: nearest texels at every distance, blending only between mips, with
+		// gradients that stay smooth across merged tiles (PixelArtSampling.slang). Takes
+		// precedence over PointSampled.
+		bool PixelArt = false;
+		// With PixelArt: trilinear 16x anisotropic filtering when minified instead (chosen per
+		// pixel by the uv derivatives, the same on every backend). Softer up close on slanted
+		// surfaces.
+		bool PixelArtSmooth = false;
 		float OcclusionStrength = 1.0f;
 		float NormalScale = 1.0f;
 		// Enchanted-style sheen (RenderSettings::Glint): 0 none, 1 full; e.g. lower for armour.
@@ -63,6 +71,12 @@ namespace Engine
 	// become resident (the row is re-uploaded then), and every set routed to the right
 	// visibility bins (Forward+ opaque/transparent, shadow opaque/masked/excluded)
 	// through the routing callback. Owner thread only.
+	//
+	// While a pipelined frame renders (SetStaging(true), set by the renderer) every call
+	// stays valid: Create and GetOrCreate return their set at once (the row is filled before
+	// the table sees it), while Update, Release and the routing are staged and applied when
+	// staging ends, before the next frame is extracted. Find and FindByName see the staged
+	// state.
 	class MaterialLibrary
 	{
 
@@ -71,7 +85,8 @@ namespace Engine
 		using Router = std::function<void(std::uint32_t materialSet, const Swim::Render::StandardPbr::Parameters& parameters)>;
 
 		MaterialLibrary(Swim::Render::GpuMaterialTable& table, std::shared_ptr<const Swim::Render::MaterialTemplate> materialTemplate,
-			Swim::Render::AssetResidencyService& residency, std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex);
+			Swim::Render::AssetResidencyService& residency, std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex,
+			std::uint32_t pixelArtMinifiedSamplerIndex = 0);
 
 		~MaterialLibrary();
 
@@ -109,6 +124,10 @@ namespace Engine
 		// Bindless sampler indices materials use (repeat addressing, linear or point filtered).
 		std::uint32_t GetSamplerIndex(bool pointSampled) const { return pointSampled ? pointSampler : sampler; }
 
+		// The packed MaterialSampler of a pixel-art material (StandardPbr::FlagPixelArt), for
+		// feature shaders that sample with PixelArtSample: point index low, minification high.
+		std::uint32_t GetPixelArtSamplers() const { return pointSampler | (pixelArtMinifiedSampler << 16); }
+
 		std::uint32_t GetCount() const { return static_cast<std::uint32_t>(entries.size()); }
 
 		// Material rows the table holds in total (the fallback row included); Create returns
@@ -120,6 +139,11 @@ namespace Engine
 
 		// Resolves textures that became resident since the last call.
 		void Update();
+
+		// See the class comment. Ending staging applies what was staged.
+		void SetStaging(bool staging);
+
+		bool IsStaging() const { return staging; }
 
 		static Swim::Render::StandardPbr::Parameters ToParameters(const MaterialDesc& desc);
 
@@ -135,16 +159,25 @@ namespace Engine
 
 		void Write(Entry& entry, bool force);
 
+		void Route(std::uint32_t materialSet, const MaterialDesc& desc);
+
+		void ApplyStaged();
+
 		Swim::Render::GpuMaterialTable& table;
 		std::shared_ptr<const Swim::Render::MaterialTemplate> materialTemplate;
 		Swim::Render::AssetResidencyService& residency;
 		std::uint32_t sampler = 0;
 		std::uint32_t pointSampler = 0;
+		std::uint32_t pixelArtMinifiedSampler = 0;
 		Router router;
 		TextureResolver textureResolver;
 		std::unordered_map<std::uint32_t, Entry> entries;
 		std::uint32_t defaultSet = 0;
 		std::uint64_t exhausted = 0;
+		bool staging = false;
+		std::vector<std::uint32_t> stagedWrites;  // Sets whose instance is written when staging ends.
+		std::vector<std::uint32_t> stagedRoutes;  // Sets routed when staging ends.
+		std::vector<Swim::Render::GpuMaterialHandle> stagedReleases;
 	};
 
 } // namespace Engine

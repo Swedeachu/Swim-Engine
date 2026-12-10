@@ -24,10 +24,37 @@ namespace Swim::RhiD3D12
 			return Rhi::HasAny(state, State::ShaderWrite);
 		}
 
-		// Enhanced barriers: the RHI state as sync scope, access and texture layout.
-		BarrierScope ToAccess(State state, bool texture)
+		// The shader sync scope of the given shaders (All: every shading stage).
+		D3D12_BARRIER_SYNC Shading(Rhi::ShaderStageMask shaders)
+		{
+			const auto known = Rhi::ShaderStageMask::AllGraphics | Rhi::ShaderStageMask::Compute;
+
+			if (shaders == Rhi::ShaderStageMask::None || Rhi::EnumAnd(shaders, known) != shaders)
+			{
+				return D3D12_BARRIER_SYNC_ALL_SHADING;
+			}
+
+			D3D12_BARRIER_SYNC sync = D3D12_BARRIER_SYNC_NONE;
+
+			if (Rhi::EnumAnd(shaders, Rhi::ShaderStageMask::AllGraphics) != Rhi::ShaderStageMask::None)
+			{
+				sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING | D3D12_BARRIER_SYNC_PIXEL_SHADING;
+			}
+
+			if (Rhi::EnumAnd(shaders, Rhi::ShaderStageMask::Compute) != Rhi::ShaderStageMask::None)
+			{
+				sync |= D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+			}
+
+			return sync;
+		}
+
+		// Enhanced barriers: the RHI state as sync scope, access and texture layout; shaders
+		// narrows the shader states' sync to those stages.
+		BarrierScope ToAccess(State state, bool texture, Rhi::ShaderStageMask shaders = Rhi::ShaderStageMask::All)
 		{
 			BarrierScope result;
+			const auto shading = Shading(shaders);
 			const auto add = [&](State flag, D3D12_BARRIER_SYNC sync, D3D12_BARRIER_ACCESS access)
 			{
 				if (Rhi::HasAny(state, flag))
@@ -56,7 +83,7 @@ namespace Swim::RhiD3D12
 			add(State::CopyDestination, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST);
 			add(State::VertexBuffer, D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_BARRIER_ACCESS_VERTEX_BUFFER);
 			add(State::IndexBuffer, D3D12_BARRIER_SYNC_INDEX_INPUT, D3D12_BARRIER_ACCESS_INDEX_BUFFER);
-			add(State::UniformBuffer, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_ACCESS_CONSTANT_BUFFER);
+			add(State::UniformBuffer, shading, D3D12_BARRIER_ACCESS_CONSTANT_BUFFER);
 			add(State::IndirectArgument, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT, D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT);
 			add(State::ColorAttachment, D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_ACCESS_RENDER_TARGET);
 			add(State::DepthStencilRead, D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ);
@@ -68,11 +95,11 @@ namespace Swim::RhiD3D12
 
 			if (Storage(state))
 			{
-				add(State::ShaderWrite, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS);
+				add(State::ShaderWrite, shading, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS);
 			}
 			else
 			{
-				add(State::ShaderRead, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
+				add(State::ShaderRead, shading, D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
 			}
 
 			// NO_ACCESS excludes every other bit, so it marks only states without GPU
@@ -185,6 +212,12 @@ namespace Swim::RhiD3D12
 			into = into == D3D12_BARRIER_ACCESS_NO_ACCESS ? access : into | access;
 		};
 
+		// Graphics stages exist only on graphics lists: elsewhere every barrier keeps all shading.
+		const auto stages = [graphics = type == Rhi::QueueType::Graphics](Rhi::ShaderStageMask shaders)
+		{
+			return graphics ? shaders : Rhi::ShaderStageMask::All;
+		};
+
 		for (const auto& transition : buffers)
 		{
 			if (transition.Buffer->IsHostHeap())
@@ -192,8 +225,8 @@ namespace Swim::RhiD3D12
 				continue; // Upload/readback memory: the fence orders host access.
 			}
 
-			const auto before = ToAccess(transition.Before, false);
-			const auto after = ToAccess(transition.After, false);
+			const auto before = ToAccess(transition.Before, false, stages(transition.BeforeStages));
+			const auto after = ToAccess(transition.After, false, stages(transition.AfterStages));
 			D3D12_BUFFER_BARRIER barrier{};
 			barrier.SyncBefore = before.Sync;
 			barrier.SyncAfter = after.Sync;
@@ -207,8 +240,18 @@ namespace Swim::RhiD3D12
 
 		for (const auto& transition : textures)
 		{
-			auto before = ToAccess(transition.Before, true);
-			auto after = ToAccess(transition.After, true);
+			// Render-target and depth writes are ordered with earlier ones to the same subresource
+			// without a barrier (as the legacy path, which records none for a same-state
+			// transition): one between two attachment passes only waits.
+			if (transition.Before == transition.After &&
+				(transition.After == State::ColorAttachment || transition.After == State::DepthStencilWrite ||
+					transition.After == (State::DepthStencilRead | State::DepthStencilWrite)))
+			{
+				continue;
+			}
+
+			auto before = ToAccess(transition.Before, true, stages(transition.BeforeStages));
+			auto after = ToAccess(transition.After, true, stages(transition.AfterStages));
 
 			if (transition.Texture->KeepsCommonLayout())
 			{
@@ -372,12 +415,14 @@ namespace Swim::RhiD3D12
 
 		for (const auto& barrier : buffers)
 		{
-			bufferTransitions.push_back({ &static_cast<D3D12Buffer&>(*barrier.Resource), barrier.Before, barrier.After });
+			bufferTransitions.push_back(
+				{ &static_cast<D3D12Buffer&>(*barrier.Resource), barrier.Before, barrier.After, barrier.BeforeStages, barrier.AfterStages });
 		}
 
 		for (const auto& barrier : textures)
 		{
-			textureTransitions.push_back({ &static_cast<D3D12Texture&>(*barrier.Resource), barrier.Before, barrier.After, barrier.Range });
+			textureTransitions.push_back({ &static_cast<D3D12Texture&>(*barrier.Resource), barrier.Before, barrier.After, barrier.Range,
+				barrier.BeforeStages, barrier.AfterStages });
 			textureTransitions.back().Texture->LastState = barrier.After;
 		}
 

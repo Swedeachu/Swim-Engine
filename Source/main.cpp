@@ -1,10 +1,13 @@
 #include "Engine/Logging/Log.h"
+#include "Engine/Runtime/HighPerformanceGpu.h"
 #include "Engine/Systems/Scene/SceneSystem.h"
 #include "Engine/SwimEngine.h"
 #include "Game/Game.h"
 
 #include <exception>
 #include <iostream>
+
+SWIM_REQUEST_HIGH_PERFORMANCE_GPU()
 
 namespace
 {

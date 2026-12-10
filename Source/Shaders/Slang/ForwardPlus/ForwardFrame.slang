@@ -11,6 +11,7 @@
 #include "ForwardPlus/ForwardPlusRecords.slang"
 #include "GpuScene/GpuSceneRecords.slang"
 #include "GpuScene/VisibilityRecords.slang"
+#include "Materials/PixelArtSampling.slang"
 #include "Shadows/ShadowRecords.slang"
 
 // ClusteredForward's deferred variant leaves the local lights to a later pass.
@@ -38,6 +39,38 @@
 [[vk::binding(17, 0)]] StructuredBuffer<GpuShadowView> ShadowViews;
 [[vk::binding(0, 1)]] SamplerState Samplers[];
 [[vk::binding(1, 1)]] Texture2D<float4> Textures[];
+
+// A pixel-art sampler pair from the bindless table, packed as MaterialLibrary::GetPixelArtSamplers
+// gives it (point index low 16 bits, minification index high 16 bits): feature programs pass
+// it in their constants and sample their own textures with PixelArtSample.
+SamplerState ForwardPixelArtPoint(uint packed)
+{
+	return Samplers[NonUniformResourceIndex(packed & 0xFFFFu)];
+}
+
+SamplerState ForwardPixelArtMinified(uint packed)
+{
+	return Samplers[NonUniformResourceIndex(packed >> 16)];
+}
+
+// One texel of a standard material's texture with its sampler: implicit derivatives, or for
+// pixel-art materials (StandardMaterialFlagPixelArt) PixelArtSample with the given gradients.
+float4 ForwardMaterialTexel(StandardMaterialParameters material, uint texture, float2 uv, float2 dx, float2 dy)
+{
+	if ((material.Flags & StandardMaterialFlagPixelArt) != 0)
+	{
+		if ((material.Flags & StandardMaterialFlagPixelArtSmooth) != 0)
+		{
+			return PixelArtSampleSmooth(Textures[NonUniformResourceIndex(texture)], ForwardPixelArtPoint(material.MaterialSampler),
+				ForwardPixelArtMinified(material.MaterialSampler), uv, dx, dy);
+		}
+
+		return PixelArtSample(Textures[NonUniformResourceIndex(texture)], ForwardPixelArtPoint(material.MaterialSampler),
+			ForwardPixelArtMinified(material.MaterialSampler), uv, dx, dy);
+	}
+
+	return Textures[NonUniformResourceIndex(texture)].Sample(Samplers[NonUniformResourceIndex(material.MaterialSampler)], uv);
+}
 
 StandardMaterialParameters ForwardMaterial(uint row)
 {

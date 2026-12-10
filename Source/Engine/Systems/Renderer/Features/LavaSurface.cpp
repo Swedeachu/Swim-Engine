@@ -69,15 +69,15 @@ namespace Engine
 	{
 		count = 0;
 
-		if (Quads.empty())
+		if (renderedQuads.empty())
 		{
 			return {};
 		}
 
 		std::vector<QuadRecord> records;
-		records.reserve(std::min<std::size_t>(Quads.size(), MaxQuads));
+		records.reserve(std::min<std::size_t>(renderedQuads.size(), MaxQuads));
 
-		for (const auto& quad : Quads)
+		for (const auto& quad : renderedQuads)
 		{
 			if (records.size() == MaxQuads)
 			{
@@ -112,7 +112,7 @@ namespace Engine
 			return {};
 		}
 
-		const auto& look = Settings;
+		const auto& look = rendered;
 		Params p{};
 		p.Misc[0] = std::fmod(context.View().Time, 3600.0f);
 		p.Misc[1] = std::clamp(look.Intensity, 0.0f, 1000.0f);

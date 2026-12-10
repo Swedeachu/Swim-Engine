@@ -196,7 +196,7 @@ namespace
 		for (int attempt = 0; attempt < 2; ++attempt)
 		{
 			failingPass->Armed = true;
-			SWIM_CHECK_EQUAL(render(CameraInput(camera)), std::string("injected pass failure"));
+			SWIM_CHECK_EQUAL(render(CameraInput(camera)), std::string("Pass 'Failing pass': injected pass failure"));
 
 			for (int i = 0; i < 3; ++i)
 			{

@@ -27,8 +27,50 @@ namespace Engine
 			Float4 Stars, Night;
 			std::array<Float4, 4> MeteorStart;
 			std::array<Float4, 4> MeteorEnd;
-			std::uint32_t Size[4];
+			std::uint32_t Size[4]; // xy: viewport; zw: the dispatch's first pixel.
 		};
+
+		// Pixel bounds [x0, x1) x [y0, y1) of the view.
+		struct PixelRect
+		{
+			std::uint32_t X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
+
+			bool Empty() const { return X0 >= X1 || Y0 >= Y1; }
+		};
+
+		// The pixels a small disc around direction d (angular radius radians) can cover, or the
+		// whole view when it reaches too far to the side to bound (nothing when behind the view).
+		PixelRect DiscPixels(const RenderFeatureView& view, const glm::vec3& d, float radius)
+		{
+			const glm::vec3 forward = ::Engine::ToGlm(view.Forward);
+			const glm::vec3 right = ::Engine::ToGlm(view.Right);
+			const glm::vec3 up = ::Engine::ToGlm(view.Up);
+			const float w = float(view.Width);
+			const float h = float(view.Height);
+			const float along = glm::dot(d, forward);
+
+			if (along < -std::sin(radius))
+			{
+				return {};
+			}
+
+			if (along < 0.25f)
+			{
+				return { 0, 0, view.Width, view.Height };
+			}
+
+			// In tangent space a disc at angle t off the axis is stretched by at most 1 / cos^2 t.
+			const float x = (1.0f + glm::dot(d, right) / along / view.TanHalfFovX) * 0.5f * w;
+			const float y = (1.0f - glm::dot(d, up) / along / view.TanHalfFovY) * 0.5f * h;
+			const float pixels = std::tan(std::min(radius, 1.2f)) / (along * along) *
+				std::max(0.5f * w / view.TanHalfFovX, 0.5f * h / view.TanHalfFovY) + 3.0f;
+			const auto clampTo = [](float value, float high)
+			{
+				return static_cast<std::uint32_t>(std::clamp(value, 0.0f, high));
+			};
+			return { clampTo(std::floor(x - pixels), w), clampTo(std::floor(y - pixels), h), clampTo(std::ceil(x + pixels), w),
+				clampTo(std::ceil(y + pixels), h) };
+		}
 
 		glm::vec3 Normalize(const glm::vec3& v)
 		{
@@ -86,7 +128,7 @@ namespace Engine
 	void CelestialSky::Record(RenderFeatureContext& context)
 	{
 		const auto& view = context.View();
-		const auto& s = Settings;
+		const auto& s = rendered;
 		auto* device = context.Device();
 
 		if (!device)
@@ -229,6 +271,41 @@ namespace Engine
 		params.Size[0] = view.Width;
 		params.Size[1] = view.Height;
 
+		// By day nothing but the sun and moon discs can add light (stars, the galaxy and
+		// meteors are drawn only at night): one pass every frame, over just the discs' pixels.
+		PixelRect area{ 0, 0, view.Width, view.Height };
+
+		if (params.Night[0] * params.Night[1] <= 0.0f)
+		{
+			// The shader's edge reaches two pixel spreads past the radius.
+			const float margin = 4.0f * std::max(view.TanHalfFovX / std::max(float(view.Width), 1.0f),
+				view.TanHalfFovY / std::max(float(view.Height), 1.0f));
+			area = {};
+			const auto add = [&](bool drawn, const glm::vec3& direction, float radius)
+			{
+				const auto disc = drawn ? DiscPixels(view, direction, radius + margin) : PixelRect{};
+
+				if (disc.Empty())
+				{
+					return;
+				}
+
+				area = area.Empty() ? disc
+									: PixelRect{ std::min(area.X0, disc.X0), std::min(area.Y0, disc.Y0), std::max(area.X1, disc.X1),
+										  std::max(area.Y1, disc.Y1) };
+			};
+			add(params.MoonParams[2] > 0.0f, moon, moonRadius);
+			add(params.MoonParams[3] > 0.0f, sun, sunRadius);
+
+			if (area.Empty())
+			{
+				area = { 0, 0, 1, 1 }; // Nothing to draw: one pixel keeps the pass (and the graph's shape).
+			}
+		}
+
+		params.Size[2] = area.X0;
+		params.Size[3] = area.Y0;
+
 		const auto buffer = graph.CreateUpload(std::as_bytes(std::span(&params, 1)), "Celestial params", Swim::Rhi::BufferUsage::Storage, 16);
 		// Drawn in place over the sky pixels; a colour without storage use is copied first.
 		auto color = context.Color();
@@ -244,7 +321,7 @@ namespace Engine
 			.Texture("DeepSky", deep)
 			.Sampler("LinearRepeat", "LinearRepeat")
 			.ReadWriteStorage("Output", color)
-			.Dispatch(view.Width, view.Height);
+			.Dispatch(area.X1 - area.X0, area.Y1 - area.Y0);
 		context.SetColor(color);
 	}
 

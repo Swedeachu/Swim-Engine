@@ -15,7 +15,7 @@ namespace Swim::Render
 		static constexpr std::uint32_t MaxLods = 8;
 
 		std::uint32_t Tested = 0;		 // Live rows examined.
-		std::uint32_t FrustumCulled = 0; // Live, drawable, outside the view.
+		std::uint32_t FrustumCulled = 0; // Live, drawable, outside the view or too small (MinSizeSquared).
 		std::uint32_t NotDrawable = 0;	 // Live but hidden or without a mesh.
 		std::uint32_t Visible = 0;		 // Instances that emitted draws (or tried to) in this phase.
 		std::uint32_t Draws = 0;		 // Draw commands written.

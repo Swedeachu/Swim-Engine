@@ -41,6 +41,10 @@ namespace Swim::Render
 		ShadowProgram Opaque; // SwimShadowDepth.
 		ShadowProgram Masked; // SwimShadowMasked (SHADOW_ALPHA_TEST=1).
 		ShadowProgram Clear;  // Optional: SwimShadowClear with ClearPipelineDesc (needed for ShadowFrame::Atlas).
+		// Optional: SwimShadowRestore with RestorePipelineDesc. Kept tiles get the static layer's
+		// depth drawn back in the depth pass; without it they are copied (slower: a copy into a
+		// depth attachment decompresses the whole atlas).
+		ShadowProgram Restore;
 		VisibilityDrawPath DrawPath = VisibilityDrawPath::IndirectCount;
 		std::string DebugName = "Shadows";
 	};
@@ -114,6 +118,7 @@ namespace Swim::Render
 
 		// The tile clear: depth test Always with writes, no colour.
 		static Rhi::GraphicsPipelineDesc ClearPipelineDesc(Rhi::ShaderProgram& program, Rhi::PipelineLayout& layout);
+		static Rhi::GraphicsPipelineDesc RestorePipelineDesc(Rhi::ShaderProgram& program, Rhi::PipelineLayout& layout);
 
 		bool SupportsPersistentAtlas() const { return desc.Clear.Pipeline != nullptr; }
 

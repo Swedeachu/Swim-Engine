@@ -49,10 +49,43 @@ namespace Swim::Render
 	{
 		std::memcpy(mirror.data() + std::size_t(row) * recordSize, record.data(), recordSize);
 		dirty.Mark(row);
+		++rowWrites;
+	}
+
+	std::uint32_t GpuMaterialTable::CountRowsWithFlags(std::string_view parameter, std::uint32_t mask) const
+	{
+		std::scoped_lock lock(mutex);
+		const auto* found = materialTemplate->FindParameter(parameter);
+
+		if (!found || found->Type != MaterialParameterType::Uint || found->Offset + sizeof(std::uint32_t) > recordSize)
+		{
+			return 0;
+		}
+
+		if (flagCountWrites == rowWrites && flagCountOffset == found->Offset && flagCountMask == mask)
+		{
+			return flagCount;
+		}
+
+		std::uint32_t count = 0;
+
+		for (std::uint32_t row = 0; row < capacity; ++row)
+		{
+			std::uint32_t value;
+			std::memcpy(&value, mirror.data() + std::size_t(row) * recordSize + found->Offset, sizeof(value));
+			count += (value & mask) != 0 ? 1u : 0u;
+		}
+
+		flagCountWrites = rowWrites;
+		flagCountOffset = found->Offset;
+		flagCountMask = mask;
+		flagCount = count;
+		return count;
 	}
 
 	std::optional<GpuMaterialHandle> GpuMaterialTable::TryCreate(std::shared_ptr<const MaterialInstance> instance)
 	{
+		std::scoped_lock lock(mutex);
 		if (!instance || &instance->GetTemplate() != materialTemplate.get())
 		{
 			throw std::invalid_argument(name + " only holds instances of template " + materialTemplate->GetName());
@@ -82,6 +115,7 @@ namespace Swim::Render
 
 	bool GpuMaterialTable::IsValid(GpuMaterialHandle material) const
 	{
+		std::scoped_lock lock(mutex);
 		return material.Index != FallbackIndex && registry->IsValid(material);
 	}
 
@@ -92,6 +126,7 @@ namespace Swim::Render
 
 	bool GpuMaterialTable::Release(GpuMaterialHandle material, Rhi::TimelinePoint lastUse)
 	{
+		std::scoped_lock lock(mutex);
 		return IsValid(material) && registry->Release(material, lastUse);
 	}
 
@@ -102,6 +137,7 @@ namespace Swim::Render
 
 	std::size_t GpuMaterialTable::Collect()
 	{
+		std::scoped_lock lock(mutex);
 		return registry->CollectRetired(
 			[this](GpuMaterialHandle released, Entry& entry)
 			{
@@ -111,6 +147,7 @@ namespace Swim::Render
 
 	std::size_t GpuMaterialTable::Drain()
 	{
+		std::scoped_lock lock(mutex);
 		return registry->Drain(
 			[this](GpuMaterialHandle released, Entry& entry)
 			{
@@ -120,6 +157,7 @@ namespace Swim::Render
 
 	GpuMaterialGraphResources GpuMaterialTable::Import(RenderGraph& graph)
 	{
+		std::scoped_lock lock(mutex);
 		if (pending)
 		{
 			throw std::logic_error(name + " has an import awaiting CommitUploads/AbortUploads");
@@ -139,6 +177,7 @@ namespace Swim::Render
 
 		GpuMaterialGraphResources resources;
 		resources.Materials = graph.ImportBuffer(*buffer, Rhi::ResourceState::ShaderRead);
+		graph.ImportWrittenByGraphsOnly(resources.Materials); // Only its upload passes write it.
 		resources.MaterialCount = capacity;
 		resources.RecordSize = recordSize;
 		lastRows = lastRuns = 0;
@@ -147,6 +186,7 @@ namespace Swim::Render
 
 		if (rows.empty())
 		{
+			DeclareIdleRowUpload(graph, name + " upload", resources.Materials); // Same graph shape as an upload frame.
 			return resources;
 		}
 
@@ -183,12 +223,14 @@ namespace Swim::Render
 
 	void GpuMaterialTable::CommitUploads()
 	{
+		std::scoped_lock lock(mutex);
 		recorded.clear();
 		pending = false;
 	}
 
 	void GpuMaterialTable::AbortUploads()
 	{
+		std::scoped_lock lock(mutex);
 		for (auto row : recorded)
 		{
 			dirty.Mark(row);
@@ -199,6 +241,7 @@ namespace Swim::Render
 
 	GpuMaterialTableStats GpuMaterialTable::GetStats() const
 	{
+		std::scoped_lock lock(mutex);
 		const auto registryStats = registry->GetStats();
 		GpuMaterialTableStats stats;
 		stats.Capacity = capacity;

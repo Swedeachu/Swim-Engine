@@ -121,7 +121,7 @@ namespace Engine
 
 		addChannel(
 			addChannel, ToGlm(desc.Start), ToGlm(desc.End), std::max(desc.Width, 0.01f), 0, 7, std::clamp(desc.Branching, 0.0f, 1.0f));
-		bolts.push_back(std::move(bolt));
+		pendingBolts.push_back(std::move(bolt)); // The frame's list takes it at extraction.
 	}
 
 	float Lightning::Envelope(const Bolt& bolt, std::uint32_t level)
@@ -161,11 +161,11 @@ namespace Engine
 	RenderGeometryResources Lightning::PrepareGeometry(RenderFeatureContext& context)
 	{
 		upload.clear();
-		flash = 0.0f;
+		float flashSum = 0.0f;
 
 		for (const auto& bolt : bolts)
 		{
-			flash += Envelope(bolt, 0);
+			flashSum += Envelope(bolt, 0);
 			const float main = Envelope(bolt, 0);
 			const float branch = Envelope(bolt, 1);
 
@@ -183,6 +183,7 @@ namespace Engine
 			}
 		}
 
+		flash.store(flashSum, std::memory_order_relaxed);
 		const float dt = context.View().DeltaTime;
 
 		for (auto& bolt : bolts)
@@ -195,6 +196,7 @@ namespace Engine
 			{
 				return bolt.Age >= std::max(bolt.Desc.Duration, 0.05f);
 			});
+		activeStrikes.store(bolts.size(), std::memory_order_relaxed);
 		segmentCount = static_cast<std::uint32_t>(upload.size() / 2);
 
 		if (segmentCount == 0)
@@ -219,10 +221,10 @@ namespace Engine
 			std::array<float, 4> Glow;
 		} constants{};
 
-		const float intensity = std::max(Settings.Intensity, 0.0f);
-		constants.Color = { Settings.Color[0] * intensity, Settings.Color[1] * intensity, Settings.Color[2] * intensity,
-			std::max(Settings.GlowWidth, 1.0f) };
-		constants.Glow = { std::max(Settings.GlowIntensity, 0.0f), std::max(Settings.CoreSharpness, 0.1f), 0.0f, 0.0f };
+		const float intensity = std::max(rendered.Intensity, 0.0f);
+		constants.Color = { rendered.Color[0] * intensity, rendered.Color[1] * intensity, rendered.Color[2] * intensity,
+			std::max(rendered.GlowWidth, 1.0f) };
+		constants.Glow = { std::max(rendered.GlowIntensity, 0.0f), std::max(rendered.CoreSharpness, 0.1f), 0.0f, 0.0f };
 		context.Program("Lightning").Buffer("Segments", segments).Constants(constants).Draw(segmentCount * 6);
 	}
 

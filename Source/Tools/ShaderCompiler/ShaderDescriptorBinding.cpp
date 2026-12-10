@@ -40,8 +40,10 @@ namespace Swim::ShaderCompiler
 			type = Rhi::DescriptorType::UniformBuffer;
 		}
 		else if (typeKind == "resource" && parameter.ResourceAccess == "readWrite" && parameter.ResourceShape == "texture2D" &&
-			stages == Rhi::ShaderStageMask::Compute && !parameter.ResourceArray && !parameter.ResourceMultisample)
+			stages == Rhi::ShaderStageMask::Compute && !parameter.ResourceMultisample)
 		{
+			// RWTexture2DArray: layers of one mip (a cube's faces), z-indexed.
+			sampledDimension = parameter.ResourceArray ? Rhi::TextureViewDimension::Texture2DArray : Rhi::TextureViewDimension::Texture2D;
 			storageFormat = GetRhiStorageTextureFormat(parameter);
 
 			if (storageFormat == Rhi::Format::Undefined)

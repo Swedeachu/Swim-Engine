@@ -14,7 +14,11 @@ namespace Swim::RhiVulkan
 		VkImageLayout Layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	};
 
-	VulkanResourceState GetBufferState(const Rhi::BufferDesc& desc, Rhi::ResourceState state);
-	VulkanResourceState GetTextureState(const Rhi::TextureDesc& desc, Rhi::ResourceState state);
+	// shaders narrows the shader states (uniform, shader read and write, sampled depth) to
+	// those pipeline stages; All keeps every command.
+	VulkanResourceState GetBufferState(
+		const Rhi::BufferDesc& desc, Rhi::ResourceState state, Rhi::ShaderStageMask shaders = Rhi::ShaderStageMask::All);
+	VulkanResourceState GetTextureState(
+		const Rhi::TextureDesc& desc, Rhi::ResourceState state, Rhi::ShaderStageMask shaders = Rhi::ShaderStageMask::All);
 
 } // namespace Swim::RhiVulkan

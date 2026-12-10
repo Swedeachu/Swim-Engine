@@ -137,10 +137,15 @@ namespace Swim::RhiVulkan
 
 		void RequireImageQueue() const;
 
-		VkImageMemoryBarrier2 MakeImageBarrier(
-			Rhi::Texture& texture, Rhi::ResourceState before, Rhi::ResourceState after, const Rhi::TextureSubresourceRange& range) const;
+		VkImageMemoryBarrier2 MakeImageBarrier(Rhi::Texture& texture, Rhi::ResourceState before, Rhi::ResourceState after,
+			const Rhi::TextureSubresourceRange& range, Rhi::ShaderStageMask beforeStages = Rhi::ShaderStageMask::All,
+			Rhi::ShaderStageMask afterStages = Rhi::ShaderStageMask::All) const;
 
-		VkBufferMemoryBarrier2 MakeBufferBarrier(Rhi::Buffer& buffer, Rhi::ResourceState before, Rhi::ResourceState after) const;
+		VkBufferMemoryBarrier2 MakeBufferBarrier(Rhi::Buffer& buffer, Rhi::ResourceState before, Rhi::ResourceState after,
+			Rhi::ShaderStageMask beforeStages = Rhi::ShaderStageMask::All, Rhi::ShaderStageMask afterStages = Rhi::ShaderStageMask::All) const;
+
+		// Graphics stages exist only on the graphics family: elsewhere every barrier keeps all stages.
+		Rhi::ShaderStageMask BarrierStages(Rhi::ShaderStageMask stages) const;
 
 		const VulkanPipelineLayoutState& RequireActivePipeline() const;
 

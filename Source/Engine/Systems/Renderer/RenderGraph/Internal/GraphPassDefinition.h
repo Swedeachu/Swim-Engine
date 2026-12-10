@@ -17,6 +17,8 @@ namespace Swim::Render::Internal
 		std::string Name;
 		Rhi::QueueType Type = Rhi::QueueType::Graphics;
 		bool SideEffect = false;
+		bool ParallelRecording = false; // RenderGraphBuilder::ParallelRecording.
+		bool Async = false;				// RenderGraphBuilder::AsyncCompute.
 		std::vector<GraphUse> Uses;
 		std::vector<std::uint32_t> Dependencies;
 		std::function<void(RenderCommandContext&)> Execute;

@@ -84,12 +84,12 @@ SWIM_TEST("ShaderCompiler.EnvironmentLayout", "EnvironmentProgramsMatchTheirCppC
 	CheckProgram(SWIM_ENVIRONMENT_SKY_REFLECTION_PATH, 8, 8, Render::EnvironmentSkyBindings::PushConstantBytes,
 		{ { Render::EnvironmentSkyBindings::Destination, { T::StorageTexture, D::Texture2D, rgba16 } } });
 	CheckProgram(SWIM_ENVIRONMENT_DOWNSAMPLE_REFLECTION_PATH, 8, 8, Render::EnvironmentDownsampleBindings::PushConstantBytes,
-		{ { Render::EnvironmentDownsampleBindings::Source, { T::SampledTexture, D::Texture2D } },
-			{ Render::EnvironmentDownsampleBindings::Destination, { T::StorageTexture, D::Texture2D, rgba16 } } });
+		{ { Render::EnvironmentDownsampleBindings::Source, { T::SampledTexture, D::Texture2DArray } },
+			{ Render::EnvironmentDownsampleBindings::Destination, { T::StorageTexture, D::Texture2DArray, rgba16 } } });
 	CheckProgram(SWIM_ENVIRONMENT_PREFILTER_REFLECTION_PATH, 8, 8, Render::EnvironmentPrefilterBindings::PushConstantBytes,
 		{ { Render::EnvironmentPrefilterBindings::Source, { T::SampledTexture, D::TextureCube } },
 			{ Render::EnvironmentPrefilterBindings::Sampler, { T::Sampler } },
-			{ Render::EnvironmentPrefilterBindings::Destination, { T::StorageTexture, D::Texture2D, rgba16 } } });
+			{ Render::EnvironmentPrefilterBindings::Destination, { T::StorageTexture, D::Texture2DArray, rgba16 } } });
 	CheckProgram(SWIM_ENVIRONMENT_IRRADIANCE_REFLECTION_PATH, Render::EnvironmentIrradianceBindings::ThreadGroupSize, 1,
 		Render::EnvironmentIrradianceBindings::PushConstantBytes,
 		{ { Render::EnvironmentIrradianceBindings::Source, { T::SampledTexture, D::Texture2DArray } },

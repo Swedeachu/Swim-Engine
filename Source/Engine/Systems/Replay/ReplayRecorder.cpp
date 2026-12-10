@@ -31,12 +31,24 @@ namespace Swim::Replay
 
 	NodeState& ReplayCapture::Node(NodeId id)
 	{
-		return recorder->TouchNode(id);
+		return recorder->TouchNode(id, true).State;
 	}
 
 	void ReplayCapture::Keep(NodeId id)
 	{
-		recorder->TouchNode(id);
+		recorder->TouchNode(id, false);
+	}
+
+	NodeState& ReplayCapture::Persist(NodeId id)
+	{
+		ReplayRecorder::Slot& slot = recorder->TouchNode(id, true);
+		slot.Persistent = true;
+		return slot.State;
+	}
+
+	void ReplayCapture::Remove(NodeId id)
+	{
+		recorder->RemoveNode(id);
 	}
 
 	AssetId ReplayCapture::Asset(AssetKind kind, std::string_view key, std::span<const std::uint8_t> data, std::uint64_t hash)
@@ -108,8 +120,7 @@ namespace Swim::Replay
 		desc = std::move(recorderDesc);
 		names = {};
 		namesWritten = 0;
-		previous.clear();
-		current.clear();
+		ClearNodes();
 		events.clear();
 		assetLookup.clear();
 		cachedByHash.clear();
@@ -184,7 +195,7 @@ namespace Swim::Replay
 			rollingBytes = 0;
 			written.clear();
 			written.shrink_to_fit();
-			previous.clear();
+			ClearNodes();
 			return true;
 		}
 
@@ -248,29 +259,233 @@ namespace Swim::Replay
 		writer.WriteMarker(marker);
 	}
 
-	NodeState& ReplayRecorder::TouchNode(NodeId id)
+	void ReplayRecorder::ClearNodes()
 	{
-		const auto found = current.find(id);
+		slots.clear();
+		order.clear();
+		transient.clear();
+		dirty.clear();
+		doomed.clear();
+		befores.clear();
+		beforesUsed = 0;
+	}
 
-		if (found != current.end())
+	ReplayRecorder::Slot& ReplayRecorder::TouchNode(NodeId id, bool modify)
+	{
+		auto [it, added] = slots.try_emplace(id);
+		Slot& slot = it->second;
+
+		if (added)
 		{
-			return found->second;
+			slot.State.Id = id;
+			slot.Added = true;
+			slot.Dirty = true;
+			dirty.push_back(&slot);
+		}
+		else if (modify && !slot.Dirty)
+		{
+			if (beforesUsed == befores.size())
+			{
+				befores.emplace_back();
+			}
+
+			slot.Before = static_cast<std::uint32_t>(beforesUsed);
+			befores[beforesUsed++] = slot.State; // Reuses its buffers: one copy per changed node.
+			slot.Dirty = true;
+			dirty.push_back(&slot);
 		}
 
-		const auto before = std::lower_bound(previous.begin(), previous.end(), id,
-			[](const NodeState& n, NodeId k)
+		slot.Touched = touchStamp;
+
+		if (slot.Doomed) // Removed earlier this frame, then made again.
+		{
+			slot.Doomed = false;
+			std::erase(doomed, &slot);
+		}
+
+		if (!slot.Transient)
+		{
+			slot.Transient = true; // Checked at the end of the frame (persistent ones leave then).
+			transient.push_back(&slot);
+		}
+
+		return slot;
+	}
+
+	void ReplayRecorder::RemoveNode(NodeId id)
+	{
+		const auto found = slots.find(id);
+
+		if (found == slots.end() || found->second.Doomed)
+		{
+			return;
+		}
+
+		Slot& slot = found->second;
+		slot.Persistent = false;
+		slot.Doomed = true;
+		doomed.push_back(&slot);
+	}
+
+	std::vector<std::uint8_t> ReplayRecorder::EndFrame(double time, bool keyframe, bool encode, std::vector<const NodeState*>* written)
+	{
+		// Untouched transient nodes go; persistent ones leave the transient list.
+		std::erase_if(transient,
+			[&](Slot* slot)
 			{
-				return n.Id < k;
+				if (slot->Doomed)
+				{
+					return true;
+				}
+
+				if (slot->Persistent)
+				{
+					slot->Transient = false;
+					return true;
+				}
+
+				if (slot->Touched != touchStamp)
+				{
+					slot->Doomed = true;
+					slot->Transient = false;
+					doomed.push_back(slot);
+					return true;
+				}
+
+				return false;
 			});
 
-		if (before != previous.end() && before->Id == id)
+		for (Slot* slot : doomed)
 		{
-			return current.emplace(id, *before).first->second;
+			slot->Transient = false;
 		}
 
-		NodeState node;
-		node.Id = id;
-		return current.emplace(id, std::move(node)).first->second;
+		std::erase_if(transient,
+			[](const Slot* slot)
+			{
+				return slot->Doomed;
+			});
+
+		const auto byId = [](const Slot* a, const Slot* b)
+		{
+			return a->State.Id < b->State.Id;
+		};
+
+		// The id order follows the frame's additions and removals (only when there are any).
+		std::vector<Slot*> born;
+
+		for (Slot* slot : dirty)
+		{
+			if (slot->Added && !slot->Doomed)
+			{
+				born.push_back(slot);
+			}
+		}
+
+		if (!doomed.empty())
+		{
+			std::erase_if(order,
+				[](const Slot* slot)
+				{
+					return slot->Doomed;
+				});
+		}
+
+		if (!born.empty())
+		{
+			std::sort(born.begin(), born.end(), byId);
+			const auto middle = static_cast<std::ptrdiff_t>(order.size());
+			order.insert(order.end(), born.begin(), born.end());
+			std::inplace_merge(order.begin(), order.begin() + middle, order.end(), byId);
+		}
+
+		std::vector<std::uint8_t> payload;
+
+		if (encode)
+		{
+			// The same bytes ReplayWriter::EncodeFrame makes from the whole frame.
+			ReplayCodec::Writer w;
+			w.Raw(time);
+			const NodeState empty;
+
+			if (keyframe)
+			{
+				w.Varint(order.size());
+
+				for (const Slot* slot : order)
+				{
+					ReplayCodec::WriteNodeDelta(w, empty, slot->State);
+
+					if (written)
+					{
+						written->push_back(&slot->State);
+					}
+				}
+			}
+			else
+			{
+				std::vector<NodeId> removed;
+
+				for (const Slot* slot : doomed)
+				{
+					if (!slot->Added)
+					{
+						removed.push_back(slot->State.Id);
+					}
+				}
+
+				std::sort(removed.begin(), removed.end());
+				std::vector<const Slot*> changed;
+
+				for (const Slot* slot : dirty)
+				{
+					if (!slot->Doomed && (slot->Added || !(befores[slot->Before] == slot->State)))
+					{
+						changed.push_back(slot);
+					}
+				}
+
+				std::sort(changed.begin(), changed.end(), byId);
+				w.Varint(removed.size());
+
+				for (const NodeId id : removed)
+				{
+					w.Varint(id);
+				}
+
+				w.Varint(changed.size());
+
+				for (const Slot* slot : changed)
+				{
+					ReplayCodec::WriteNodeDelta(w, slot->Added ? empty : befores[slot->Before], slot->State);
+
+					if (written)
+					{
+						written->push_back(&slot->State);
+					}
+				}
+			}
+
+			ReplayCodec::WriteEvents(w, events);
+			payload = std::move(w.Bytes);
+		}
+
+		for (Slot* slot : dirty)
+		{
+			slot->Added = false;
+			slot->Dirty = false;
+		}
+
+		dirty.clear();
+		beforesUsed = 0;
+
+		for (const Slot* slot : doomed)
+		{
+			slots.erase(slot->State.Id);
+		}
+
+		doomed.clear();
+		return payload;
 	}
 
 	AssetId ReplayRecorder::Asset(AssetKind kind, std::string_view key, std::span<const std::uint8_t> data, std::uint64_t hash)
@@ -361,7 +576,7 @@ namespace Swim::Replay
 			return;
 		}
 
-		current.clear();
+		++touchStamp;
 		lastCapture = time;
 		ReplayCapture capture;
 		capture.recorder = this;
@@ -372,17 +587,6 @@ namespace Swim::Replay
 		{
 			source->Capture(capture);
 		}
-
-		ReplayFrame frame;
-		frame.Time = time;
-		frame.Nodes.reserve(current.size());
-
-		for (auto& [id, node] : current)
-		{
-			frame.Nodes.push_back(std::move(node));
-		}
-
-		current.clear();
 
 		if (first)
 		{
@@ -397,27 +601,25 @@ namespace Swim::Replay
 
 			if (waiting && since < desc.MaxStartWait)
 			{
-				previous = std::move(frame.Nodes); // Sources keep building on it; events stay queued.
+				EndFrame(time, true, false, nullptr); // Sources keep building on it; events stay queued.
 				return;
 			}
 		}
 
-		frame.Events.swap(events);
 		const bool keyframe = first || time - lastKeyframe >= desc.KeyframeInterval;
 
 		if (rolling)
 		{
 			// Kept encoded; the nodes and events it stores mark their assets used.
 			written.clear();
-			auto payload = std::make_shared<const std::vector<std::uint8_t>>(
-				ReplayWriter::EncodeFrame(frame, first ? nullptr : &previous, keyframe, &written));
+			auto payload = std::make_shared<const std::vector<std::uint8_t>>(EndFrame(time, keyframe, true, &written));
 
 			for (const NodeState* node : written)
 			{
 				UseAssets(*node, time);
 			}
 
-			for (const ReplayEvent& event : frame.Events)
+			for (const ReplayEvent& event : events)
 			{
 				UseAsset(event.Asset, time);
 
@@ -439,9 +641,11 @@ namespace Swim::Replay
 		{
 			writer.WriteNames(names, namesWritten);
 			namesWritten = names.Size();
-			writer.WriteFrame(frame, first ? nullptr : &previous, keyframe);
+			writer.WriteEncodedFrame(time, keyframe, EndFrame(time, keyframe, true, nullptr));
 			stats.FileBytes = writer.GetBytesWritten();
 		}
+
+		events.clear();
 
 		if (keyframe)
 		{
@@ -451,8 +655,7 @@ namespace Swim::Replay
 
 		first = false;
 		++stats.Frames;
-		stats.Nodes = frame.Nodes.size();
-		previous = std::move(frame.Nodes);
+		stats.Nodes = slots.size();
 	}
 
 	void ReplayRecorder::UseAsset(AssetId id, double time)

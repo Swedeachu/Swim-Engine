@@ -84,6 +84,13 @@ namespace
 		samplerDesc.AddressU = samplerDesc.AddressV = Rhi::SamplerAddressMode::ClampToEdge;
 		auto sampler = device->CreateSampler(samplerDesc);
 		SWIM_REQUIRE(sampler);
+		// Anisotropic samplers exist on a real device (desktop GPUs have the feature), up to its limit.
+		const Rhi::GraphicsCapabilities& caps = graphics->GetAdapter(0).GetInfo().Capabilities;
+		SWIM_CHECK(caps.SamplerAnisotropy && caps.MaxSamplerAnisotropy >= 8.0f);
+		Rhi::SamplerDesc anisotropicDesc{};
+		anisotropicDesc.EnableAnisotropy = true;
+		anisotropicDesc.MaxAnisotropy = 64.0f; // Clamped to the device's limit.
+		SWIM_CHECK(device->CreateSampler(anisotropicDesc) != nullptr);
 		const std::array<std::uint8_t, 16> texels{ 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 };
 		auto upload = device->CreateBuffer({ 32, Rhi::BufferUsage::TransferSource, Rhi::MemoryPreference::CpuToGpu, {} });
 		SWIM_REQUIRE(upload);

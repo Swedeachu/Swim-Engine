@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 
 // FrameRenderer's private state, shared by the FrameRenderer*.cpp files.
 
@@ -49,7 +50,10 @@
 #include "Engine/Systems/UI/UiDocument.h"
 
 #include <algorithm>
+#include <functional>
+#include <optional>
 #include <utility>
+#include <future>
 #include <map>
 #include <tuple>
 #include <unordered_map>
@@ -189,6 +193,9 @@ namespace Engine
 			uiQuad, sceneViewport, skyBackground, present;
 		std::unique_ptr<S::GraphicsPipeline> forwardOpaquePipeline, forwardTransparentPipeline, forwardDepthPipeline,
 			forwardPrepassedPipeline, shadowDepthPipeline, shadowMaskedPipeline;
+		// Lean Forward+ pipelines (ForwardPlusRendererDesc::OpaqueLean): [0] colour and normal, [1] colour.
+		std::array<std::unique_ptr<S::GraphicsPipeline>, 2> forwardOpaqueLeanPipelines, forwardPrepassedLeanPipelines;
+		std::unique_ptr<S::GraphicsPipeline> forwardTransparentLeanPipeline;
 		std::unique_ptr<S::GraphicsPipeline> particleAdditive, particleAlpha, uiPipeline, uiDepthPipeline, uiInvertPipeline,
 			uiInvertDepthPipeline, skyPipeline, sceneViewportPipeline, sceneViewportTranslucentPipeline, sceneViewportOverlayPipeline,
 			sceneViewportOverlayDepthPipeline, sceneOverlayPipeline;
@@ -198,10 +205,11 @@ namespace Engine
 		// Shared resources.
 		std::unique_ptr<S::Texture> whiteTexture;
 		std::unique_ptr<S::TextureView> whiteView;
-		std::unique_ptr<S::Sampler> linearRepeat, pointRepeat, linearClamp, presentSampler;
+		std::unique_ptr<S::Sampler> linearRepeat, pointRepeat, linearClamp, presentSampler, pixelArtMinified;
 		std::unique_ptr<R::BindlessResourceTable> bindless;
 		std::uint32_t materialSampler = 0;
 		std::uint32_t pointMaterialSampler = 0;
+		std::uint32_t pixelArtMinifiedSampler = 0;
 		bool whiteUploaded = false;
 		std::optional<R::BindlessTextureHandle> glintTexture;
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> glintAsset;
@@ -268,6 +276,8 @@ namespace Engine
 		// (slot, cascade), the view last drawn into its tile.
 		RuntimeGraphicsProgram shadowClear;
 		std::unique_ptr<S::GraphicsPipeline> shadowClearPipeline;
+		RuntimeGraphicsProgram shadowRestore;
+		std::unique_ptr<S::GraphicsPipeline> shadowRestorePipeline;
 		std::unique_ptr<S::Texture> shadowAtlasTexture;
 		bool shadowAtlasWritten = false;
 		// The static layer (RenderSettings::ShadowStaticLayer) and what its depth was drawn from:
@@ -277,7 +287,11 @@ namespace Engine
 		std::uint64_t shadowStaticScene = 0;
 		std::uint64_t shadowStaticExternal = 0;
 		bool shadowStaticDirty = true;
-		bool shadowDynamicExternal = true; // Last frame had shadow draws outside the static layer.
+		bool shadowDynamicExternal = true; // Last frame had shadow draws outside the static layer with no ShadowBounds.
+		std::vector<R::GpuSceneBox> shadowExternalBoxes; // Last frame's ShadowBounds of moving feature casters.
+		// Views PlanShadowCache left for FinishShadowRects: due cached cascades whose rect waits
+		// for this frame's feature bounds (and the rect of everything else that changed).
+		std::vector<std::pair<std::size_t, std::optional<R::ShadowRect>>> shadowPendingRects;
 
 		struct CachedShadowView
 		{
@@ -325,6 +339,9 @@ namespace Engine
 		// After the features prepared their shadow draws: a change in the static external draws
 		// redraws the static layer next frame.
 		void NoteStaticShadowDraws(std::span<const R::ExternalGeometryDraws> draws);
+		// After the features' geometry: widens the pending cascades' redraw rects over this
+		// frame's feature shadow bounds (or the whole tile when one is unknown).
+		void FinishShadowRects(const R::ShadowPlan& plan, R::ShadowFrame& shadowFrame, std::span<const R::ExternalGeometryDraws> draws);
 
 		// Environment (persistent, rebuilt when the sky changes).
 		std::unique_ptr<S::Texture> prefiltered;
@@ -337,6 +354,20 @@ namespace Engine
 		bool environmentHadFeatures = false;  // The last build included feature overlays.
 		double environmentBuiltTime = -1.0e9; // featureTime of the last build.
 		std::unordered_set<const RenderFeature*> environmentFeatureFailures;
+		std::vector<const RenderFeature*> removedFeatures; // Since the last extraction.
+		// The latest glint, sky cube map and overlay set while a frame renders, applied when it
+		// finishes (SetRenderInFlight(false)); stagedSkyOn is what HasSkyCubemap answers meanwhile.
+		std::function<void()> stagedGlint, stagedSky, stagedOverlay;
+		std::optional<bool> stagedSkyOn;
+
+		// What the frame reads from the mesh and material libraries, taken at extraction (the
+		// owner thread may change the libraries while a pipelined frame renders).
+		void ExtractLibraries();
+		std::vector<MeshLibrary::PageSlot> framePageSlots;
+		std::uint32_t frameMaterials = 0;
+		std::uint32_t frameRequestedMeshes = 0;
+		std::uint32_t frameRequestedTextures = 0;
+		std::uint64_t libraryExtractions = 0;
 		static constexpr std::uint32_t LutSize = 128;
 		static constexpr std::uint32_t LutSamples = 256;
 
@@ -347,7 +378,7 @@ namespace Engine
 		std::optional<RenderCamera> lastValidCamera;
 		bool cameraRejected = false; // The latest camera was unusable (logged once per run of them).
 		std::uint64_t frameIndex = 0;
-		std::uint32_t residentMeshes = 0; // Stats only: counted every 32 frames (a scan of every mesh).
+		std::uint32_t residentMeshes = 0; // Stats only: counted every 32 extractions (a scan of every mesh).
 		std::uint32_t residentTextures = 0;
 		double featureTime = 0.0;
 		std::unordered_map<std::string, std::unique_ptr<RuntimeComputeProgram>> featurePrograms; // Loaded on first use.
@@ -355,11 +386,19 @@ namespace Engine
 		// engine programs' own), space 1 the shared bindless space.
 		std::array<S::DescriptorSchemaDesc, 2> geometryForwardSpaces;
 		std::array<S::DescriptorSchemaDesc, 2> geometryShadowSpaces;
+		// Feature draws may record on several threads at once (RenderSettings::RecordingLists).
+		std::mutex geometryMutex;
 		std::map<std::pair<std::string, bool>, std::unique_ptr<RuntimeGraphicsProgram>> geometryPrograms; // (name, shadow).
-		// (name, pass, prepassed, cull, samples, alpha to coverage, depth bias, slope depth bias).
-		std::map<std::tuple<std::string, std::uint32_t, bool, std::uint32_t, std::uint32_t, bool, float, float>,
+		// (name, pass, prepassed, cull, samples, alpha to coverage, depth bias, slope depth bias, outputs).
+		std::map<std::tuple<std::string, std::uint32_t, bool, std::uint32_t, std::uint32_t, bool, float, float, std::uint32_t>,
 			std::unique_ptr<S::GraphicsPipeline>>
 			geometryPipelines;
+		// Pipelines being made on a worker for deferred draws (same keys), and how many each
+		// program has pending: its deferred draws all skip until none is (the depth prepass and
+		// opaque draws of one feature stay in step). Declared after the programs and pipelines,
+		// so destruction waits for the workers before those go.
+		std::map<decltype(geometryPipelines)::key_type, std::future<std::unique_ptr<S::GraphicsPipeline>>> pendingPipelines;
+		std::unordered_map<std::string, std::uint32_t> pendingPipelineCounts;
 		// Multisampled scene geometry (RenderSettings::MsaaSamples), per sample count: the sky,
 		// depth prepass and opaque pipelines and a Forward+ renderer drawing with them. Made on
 		// first use and kept (three counts at most) until the renderer goes, so a frame in
@@ -367,6 +406,7 @@ namespace Engine
 		struct MsaaPasses
 		{
 			std::unique_ptr<S::GraphicsPipeline> Sky, Depth, Opaque, Prepassed;
+			std::array<std::unique_ptr<S::GraphicsPipeline>, 2> OpaqueLean, PrepassedLean;
 			std::unique_ptr<R::ForwardPlusRenderer> Forward;
 		};
 
@@ -391,8 +431,12 @@ namespace Engine
 		// The SkyCubemap pipeline for a sample count; null when unavailable.
 		S::GraphicsPipeline* SkyCubePipeline(S::SampleCount samples);
 		std::set<std::uint32_t> msaaFailed;					 // Counts whose pipelines could not be made (logged once).
-		RuntimeGraphicsProgram forwardDepthCoverage, msaaResolve; // Loaded with the first multisampled frame.
-		std::unique_ptr<S::GraphicsPipeline> msaaResolvePipeline;
+		RuntimeGraphicsProgram forwardDepthCoverage; // Loaded with the first multisampled frame.
+		// The resolve per ForwardPlusOutputs (All, ColorAndNormal, Color): it reads and writes only
+		// the targets the frame keeps.
+		std::array<RuntimeGraphicsProgram, 3> msaaResolve;
+		std::array<std::unique_ptr<S::GraphicsPipeline>, 3> msaaResolvePipelines;
+
 
 		// The sample count a frame's scene geometry uses: the setting, lowered to the device's
 		// limit, or one sample when the multisampled passes are unavailable.
@@ -428,12 +472,16 @@ namespace Engine
 		void CollectPrograms();
 		std::function<void(std::string_view, const RuntimeComputeProgram&, std::span<std::byte>)> overrideConstants;
 
-		RenderFeatureGeometryPipeline GetGeometryPipeline(
-			std::string_view name, RenderGeometryPass pass, bool prepassed, const RenderGeometryState& state, S::SampleCount samples);
+		RenderFeatureGeometryPipeline GetGeometryPipeline(std::string_view name, RenderGeometryPass pass, bool prepassed,
+			const RenderGeometryState& state, S::SampleCount samples, R::ForwardPlusOutputs outputs, bool defer);
+		// Marks a view's feature draws as redrawn every frame (RenderSettings::DeferFeaturePipelines).
+		void DeferredDraws(std::vector<R::ExternalGeometryDraws>& draws, const RenderSettings& settings) const;
+		// Waits for every pipeline being made on a worker and keeps them (before programs change).
+		void FinishPendingPipelines();
 
 		std::unique_ptr<S::GraphicsPipeline> CreateGeometryPipeline(std::string_view name, const RuntimeGraphicsProgram& program,
 			RenderGeometryPass pass, bool prepassed, S::CullMode cull, S::SampleCount samples, bool alphaToCoverage, float depthBias,
-			float slopeBias);
+			float slopeBias, R::ForwardPlusOutputs outputs);
 
 		// Before recording a frame; after is the last submission (the old programs' last use).
 		void ApplyPrograms(S::TimelinePoint after);
@@ -490,6 +538,7 @@ namespace Engine
 			std::optional<R::VisibilityGraphResources> LateVisible;
 			std::optional<R::VisibilityGraphResources> TransparentVisible;
 			bool TwoPhase = false;
+			bool EngineTransparent = true; // Some material blends (RecordVisibility).
 			R::ClusterGridDesc Grid;
 			std::optional<R::ClusterGraphResources> Clusters;
 			R::ForwardPlusFrame Forward;
@@ -566,7 +615,23 @@ namespace Engine
 		// half-angle tangents.
 		void RecordSky(R::RenderGraph& graph, const RenderSettings& settings, const R::ForwardPlusTargets& skyTargets,
 			const std::array<float, 3>& rayRight, const std::array<float, 3>& rayUp, const std::array<float, 3>& rayForward,
-			std::uint32_t skyWidth, std::uint32_t skyHeight, const char* passName = "Sky background");
+			std::uint32_t skyWidth, std::uint32_t skyHeight, const char* passName = "Sky background", bool behindScene = false);
+
+		// The view's right and up, scaled by the half-angle tangents (the sky's ray basis).
+		static std::pair<std::array<float, 3>, std::array<float, 3>> SkyRays(const RenderCamera& camera);
+
+		// RenderViewDesc::LodScale for a view of this camera `height` pixels tall: pixels per
+		// world unit at distance 1, from the projection's y scale (1 / tan(fovY / 2)).
+		static float LodScale(const RenderCamera& camera, std::uint32_t height)
+		{
+			const float tanHalf = std::tan(camera.VerticalFov * 0.5f);
+			const float yScale = camera.Projection[5] != 0.0f ? std::abs(camera.Projection[5]) : tanHalf > 0.0f ? 1.0f / tanHalf : 1.0f;
+			return std::isfinite(yScale) && yScale > 0.0f ? yScale * float(height) * 0.5f : 1.0f;
+		}
+
+		// The colour the targets clear to when the sky is drawn behind the scene (RecordSky
+		// with behindScene): the sky-off colour when there is no sky to draw, else zero.
+		std::optional<std::array<float, 4>> SkyClearOnly(const RenderSettings& settings);
 
 		// The main view's frame state the reflection captures render from.
 		struct CaptureInputs
@@ -611,9 +676,20 @@ namespace Engine
 			const R::ForwardPlusTargets& Targets;
 			const std::optional<R::ScreenSpaceFrame::ProbeInputs>& Probes;
 			const std::optional<R::ScreenSpaceFrame::PlanarInputs>& Planar;
+			// Nothing draws into the screen-space output after it is finished (no particles or
+			// before-temporal features, and TAA resolves into its own texture): the reflection
+			// colour history can be that output instead of a copy of it.
+			bool OutputUntouched = false;
 		};
 
 		R::ScreenSpaceGraphResources RecordScreenSpace(const ScreenSpaceInputs& in);
+
+		// The Forward+ targets something reads after the opaque and transparent passes this frame
+		// (ForwardPlusTargets::Outputs): screen-space effects, reflections and debug views need
+		// them all; temporal resolve, motion blur, render masks, editing looks and the crisp
+		// screen anti-aliasing gate need velocity, object id and normal; otherwise colour alone.
+		R::ForwardPlusOutputs ForwardOutputs(const RenderSettings& settings, const RenderFrameInput& input,
+			std::span<const std::shared_ptr<RenderFeature>> features, bool draw3D, bool temporal) const;
 
 		// Uploads and frame work a frame staged: aborted if recording throws, committed once submitted.
 		struct FramePending
@@ -669,6 +745,9 @@ namespace Engine
 			std::uint32_t WindowWidth = 0;
 			std::uint32_t WindowHeight = 0;
 			std::optional<PixelRect> Viewport;
+			// FrameRenderer::Prewarm: record and compile only; the transients are reserved in every
+			// frame slot's executor instead of executing (BuildAndExecute returns no completion).
+			bool DryRun = false;
 		};
 
 		struct FrameBuildOutputs
@@ -678,6 +757,7 @@ namespace Engine
 			bool EnvironmentWithFeatures = false;
 			std::optional<R::GraphReadback> Capture;
 			std::optional<S::TimelinePoint> Submitted; // The executor submitted the frame.
+			std::size_t Reserved = 0;				   // DryRun: transients created ahead.
 		};
 
 		// Builds, compiles and executes the frame's graph; the scene inputs it records from stay
@@ -746,6 +826,7 @@ namespace Engine
 		std::vector<Held> heldFrames;
 		// Frames of an unchanged shape reuse the compiled schedule, transients and descriptor tables.
 		Swim::Render::RenderGraphCompileCache graphCache;
+		Swim::Jobs::JobSystem* jobs = nullptr; // Parallel recording (RenderSettings::RecordingLists).
 		Swim::Render::RenderGraphCompileCache presentGraphCache;
 
 		Held& HeldFrame(std::uint32_t slot, std::uint32_t width, std::uint32_t height);

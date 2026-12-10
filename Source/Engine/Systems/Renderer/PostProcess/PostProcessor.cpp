@@ -52,7 +52,7 @@ namespace Swim::Render
 				throw std::runtime_error(label + " descriptor table could not be created");
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 			auto& list = c.Commands();
 			list.BindComputePipeline(*program.Pipeline);
@@ -90,6 +90,19 @@ namespace Swim::Render
 		if (!exposureState)
 		{
 			throw std::runtime_error(desc.DebugName + " exposure state buffer could not be created");
+		}
+
+		Rhi::TextureDesc standIn;
+		standIn.Extent = { 1, 1, 1 };
+		standIn.PixelFormat = Rhi::Format::RGBA16Float;
+		standIn.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
+		const std::string standInName = std::string(desc.DebugName) + " null bloom";
+		standIn.DebugName = standInName;
+		bloomStandIn = device.CreateTexture(standIn);
+
+		if (!bloomStandIn)
+		{
+			throw std::runtime_error(standInName + " could not be created");
 		}
 	}
 
@@ -178,13 +191,23 @@ namespace Swim::Render
 						Groups(constants.Height, B::ThreadGroupSize));
 				});
 		}
-		else
+		// 2. Exposure. Manual exposure whose settings match what the persistent state was last
+		// written with needs no pass (and no histogram stand-in).
+		const std::array<float, 4> manualKey{ exposure.ManualEv100, exposure.Compensation, exposure.MinEv100, exposure.MaxEv100 };
+		const bool exposureCurrent = !automatic && !resources.ExposureReset && manualWritten == manualKey;
+		graph.OnAbandoned(
+			[this, previous = manualWritten]
+			{
+				manualWritten = previous;
+			});
+		manualWritten = automatic ? std::nullopt : std::optional<std::array<float, 4>>(manualKey);
+
+		if (!automatic && !exposureCurrent)
 		{
 			// Manual exposure never reads the histogram, but the binding needs a buffer.
 			histogram = graph.CreateUpload(std::span<const std::byte>(zeros), name + " empty histogram", Rhi::BufferUsage::Storage, 16);
 		}
 
-		// 2. Exposure.
 		PostExposureConstants exposureConstants;
 		exposureConstants.Mode = static_cast<std::uint32_t>(exposure.Mode);
 		exposureConstants.ManualEv100 = exposure.ManualEv100;
@@ -199,20 +222,24 @@ namespace Swim::Render
 		exposureConstants.MinLog2Luminance = exposure.MinLog2Luminance;
 		exposureConstants.Log2Range = exposure.MaxLog2Luminance - exposure.MinLog2Luminance;
 		exposureConstants.Reset = resources.ExposureReset ? 1u : 0u;
-		resources.ExposurePass = graph.AddPass(
-			name + " exposure", Rhi::QueueType::Compute,
-			[&](RenderGraphBuilder& b)
-			{
-				b.Read(histogram, S::ShaderRead);
-				b.ReadWrite(state, S::ShaderRead | S::ShaderWrite);
-			},
-			[program = desc.Exposure, label = name + " exposure", histogram, state, exposureConstants](RenderCommandContext& c)
-			{
-				using B = PostExposureBindings;
-				const std::array<Rhi::DescriptorWrite, 2> writes{ BufferWrite(c, B::Histogram, histogram),
-					BufferWrite(c, B::State, state) };
-				Dispatch(c, program, label, writes, exposureConstants, 1, 1);
-			});
+
+		if (!exposureCurrent)
+		{
+			resources.ExposurePass = graph.AddPass(
+				name + " exposure", Rhi::QueueType::Compute,
+				[&](RenderGraphBuilder& b)
+				{
+					b.Read(histogram, S::ShaderRead);
+					b.ReadWrite(state, S::ShaderRead | S::ShaderWrite);
+				},
+				[program = desc.Exposure, label = name + " exposure", histogram, state, exposureConstants](RenderCommandContext& c)
+				{
+					using B = PostExposureBindings;
+					const std::array<Rhi::DescriptorWrite, 2> writes{ BufferWrite(c, B::Histogram, histogram),
+						BufferWrite(c, B::State, state) };
+					Dispatch(c, program, label, writes, exposureConstants, 1, 1);
+				});
+		}
 
 		// 3. Bloom.
 		const std::uint32_t levels = resources.BloomLevels;
@@ -294,17 +321,23 @@ namespace Swim::Render
 			bloomWidth = width >> 1;
 			bloomHeight = height >> 1;
 		}
-		else
+		else if (bloomStandIn && bloomStandInReady)
 		{
-			Rhi::TextureDesc standIn;
-			standIn.Extent = { 1, 1, 1 };
-			standIn.PixelFormat = Rhi::Format::RGBA16Float;
-			standIn.Usage = Rhi::TextureUsage::Sampled | Rhi::TextureUsage::TransferDestination;
-			const std::string standInName = name + " null bloom";
-			standIn.DebugName = standInName;
-			bloom = graph.CreateTexture(standIn);
+			bloom = graph.ImportTexture(*bloomStandIn, S::ShaderRead);
+		}
+		else if (bloomStandIn)
+		{
+			// The first frame without bloom fills the persistent stand-in; later ones import it.
+			bloom = graph.ImportTexture(*bloomStandIn, S::Undefined);
 			const std::array<std::byte, 8> texel{};
-			AddTextureUpload(graph, standInName + " upload", texel, bloom, { 0, {}, {}, { 1, 1, 1 } });
+			AddTextureUpload(graph, name + " null bloom upload", texel, bloom, { 0, {}, {}, { 1, 1, 1 } });
+			graph.Export(bloom, S::ShaderRead);
+			bloomStandInReady = true;
+			graph.OnAbandoned(
+				[this]
+				{
+					bloomStandInReady = false;
+				});
 		}
 
 		const auto output = frame.Output;

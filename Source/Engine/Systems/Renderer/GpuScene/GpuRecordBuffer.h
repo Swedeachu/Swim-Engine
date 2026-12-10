@@ -76,10 +76,12 @@ namespace Swim::Render
 
 			ImportResult result;
 			result.Buffer = graph.ImportBuffer(*buffer, Rhi::ResourceState::ShaderRead);
+			graph.ImportWrittenByGraphsOnly(result.Buffer); // Only its upload passes write it.
 			auto rows = dirty.Take();
 
 			if (rows.empty())
 			{
+				DeclareIdleRowUpload(graph, name + " upload", result.Buffer); // Same graph shape as an upload frame.
 				return result;
 			}
 

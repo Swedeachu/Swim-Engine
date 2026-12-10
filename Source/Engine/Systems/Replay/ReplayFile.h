@@ -75,6 +75,9 @@ namespace Swim::Replay
 		// previous is ignored for keyframes. Both node lists must be sorted by id.
 		void WriteFrame(const ReplayFrame& frame, const std::vector<NodeState>* previous, bool keyframe);
 
+		// Writes a payload EncodeFrame (or the same encoding) made.
+		void WriteEncodedFrame(double time, bool keyframe, std::vector<std::uint8_t> payload);
+
 		// A keyframe or delta chunk's payload (what WriteFrame writes; keyframe when previous is
 		// null). written receives the nodes it stores (all of them in a keyframe, the new and
 		// changed ones in a delta).

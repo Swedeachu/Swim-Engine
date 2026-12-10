@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -14,8 +15,40 @@
 #include <TaskScheduler.h>
 #endif
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace Swim::Jobs
 {
+
+	namespace
+	{
+
+		// The enkiTS thread numbers of the compute workers whose priority is lowered (one job
+		// system lowers at a time; empty range: none).
+		std::atomic<std::uint32_t> LowWorkersFirst{ 0 };
+		std::atomic<std::uint32_t> LowWorkersEnd{ 0 };
+
+		[[maybe_unused]] void LowerWorkerThreadPriority(std::uint32_t threadNumber)
+		{
+#if defined(_WIN32)
+			if (threadNumber >= LowWorkersFirst.load() && threadNumber < LowWorkersEnd.load())
+			{
+				SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+			}
+#else
+			(void)threadNumber;
+#endif
+		}
+
+	} // namespace
 
 	namespace Detail
 	{
@@ -341,14 +374,39 @@ namespace Swim::Jobs
 #else
 		const std::uint32_t hardwareThreads = std::max<std::uint32_t>(std::thread::hardware_concurrency(), 1);
 #endif
-		impl->WorkerThreads = desc.WorkerThreads == 0
-			? std::max<std::uint32_t>(hardwareThreads - 1, 1)
-			: std::max<std::uint32_t>(desc.WorkerThreads, 1);
+		std::uint32_t workers = desc.WorkerThreads;
+
+		if (workers == 0)
+		{
+			workers = std::max<std::uint32_t>(hardwareThreads - 1, 1);
+
+			// Profiling override of the default count.
+			if (const char* text = std::getenv("SWIM_JOB_WORKERS"); text && *text)
+			{
+				char* end = nullptr;
+				const unsigned long value = std::strtoul(text, &end, 10);
+
+				if (end && *end == '\0' && value > 0 && value <= 256)
+				{
+					workers = static_cast<std::uint32_t>(value);
+				}
+			}
+		}
+
+		impl->WorkerThreads = std::max<std::uint32_t>(workers, 1);
 
 #if SWIM_JOBS_USE_ENKITS
 		enki::TaskSchedulerConfig config = impl->Scheduler.GetConfig();
 		config.numTaskThreadsToCreate = impl->WorkerThreads + desc.BlockingThreads;
 		config.numExternalTaskThreads = desc.ExternalThreads;
+		// Compute workers are enkiTS threads [1 + external, 1 + external + workers).
+		LowWorkersFirst.store(desc.LowerWorkerPriority ? 1 + desc.ExternalThreads : 0);
+		LowWorkersEnd.store(desc.LowerWorkerPriority ? 1 + desc.ExternalThreads + impl->WorkerThreads : 0);
+
+		if (desc.LowerWorkerPriority)
+		{
+			config.profilerCallbacks.threadStart = &LowerWorkerThreadPriority;
+		}
 		impl->Scheduler.Initialize(config);
 
 		const std::uint32_t totalSchedulerThreads = impl->Scheduler.GetNumTaskThreads();
@@ -501,11 +559,15 @@ namespace Swim::Jobs
 		auto state = std::make_shared<Detail::JobState>();
 		state->Kind = Detail::JobKind::Task;
 		const std::uint32_t setSize = static_cast<std::uint32_t>(std::max<std::size_t>(itemCount, 1));
-		const std::uint32_t minRange = static_cast<std::uint32_t>(std::clamp<std::size_t>(
-			std::max<std::size_t>(minItemsPerTask, 1),
-			1,
-			std::numeric_limits<std::uint32_t>::max()
-		));
+		// Chunks sized from the item count and the worker count: at most four per worker and
+		// never more than MaxParallelForTasks. The scheduler would otherwise split a set into
+		// threads * (threads - 1) partitions, and a submit whose partitions overflow the
+		// caller's task queue (256 slots) runs the overflow inline on the submitting thread,
+		// which with busy or low-priority workers can be most of the batch.
+		const std::size_t taskTarget = std::clamp<std::size_t>(std::size_t(impl->WorkerThreads) * 4, 1, MaxParallelForTasks);
+		const std::size_t chunk = std::max<std::size_t>(std::max<std::size_t>(minItemsPerTask, 1), (itemCount + taskTarget - 1) / taskTarget);
+		const std::uint32_t minRange =
+			static_cast<std::uint32_t>(std::clamp<std::size_t>(chunk, 1, std::numeric_limits<std::uint32_t>::max()));
 
 #if SWIM_JOBS_USE_ENKITS
 		std::weak_ptr<Detail::JobState> weakState = state;

@@ -71,6 +71,10 @@ namespace Engine
 		std::vector<Quad> Quads; // Set by the game (or VfxDirector::SetLava); the first MaxQuads are drawn.
 		Look Settings;
 
+		// Copies what the game writes for the frame about to render (RenderFeature::Extract);
+		// the render callbacks read only the copy.
+		void Extract() override { rendered = Settings; renderedQuads = Quads; }
+
 		std::string_view GetName() const override { return "Lava surface"; }
 
 		std::uint32_t GetGeometryPasses() const override;
@@ -83,6 +87,12 @@ namespace Engine
 		Swim::Render::GraphBuffer params{};
 		Swim::Render::GraphBuffer quads{};
 		std::uint32_t count = 0;
+
+	  private:
+
+		Look rendered;
+		std::vector<Quad> renderedQuads;
+
 	};
 
 } // namespace Engine

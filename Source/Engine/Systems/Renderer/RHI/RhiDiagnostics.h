@@ -129,6 +129,10 @@ namespace Swim::Rhi
 		// Explicit checks require validation/capture and backend support, including
 		// in Release and IfAvailable mode. Disabled plus any check is invalid.
 		ValidationChecks Checks{};
+		// Create the graphics queue at high scheduling priority where the backend allows it
+		// (D3D12: D3D12_COMMAND_QUEUE_PRIORITY_HIGH), so other processes' GPU work queues
+		// behind this one. Never a device requirement.
+		bool HighPriorityGraphicsQueue = false;
 	};
 
 } // namespace Swim::Rhi

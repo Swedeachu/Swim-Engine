@@ -120,8 +120,9 @@ SWIM_TEST("Render.GpuVisibility", "RecordsClearCullAndReadbackWithPersistentStat
 	SWIM_CHECK_EQUAL(world.Frame(visibility, frame, &resources), 8u);
 	SWIM_REQUIRE(resources.StatsReadback.has_value());
 	SWIM_CHECK(resources.Bins == &visibility.GetBins());
-	// Two scene uploads, clear, material table, two history resets, the null HZB upload, cull, readback.
-	SWIM_CHECK_EQUAL(world.passes, 9u);
+	// Two scene uploads, clear, material table, two history resets, the null HZB upload, cull,
+	// readback, and the geometry heap's two idle row uploads (metadata and submeshes).
+	SWIM_CHECK_EQUAL(world.passes, 11u);
 
 	// The cull pass bound all fifteen descriptors, including the persistent buffers.
 	auto* table = world.scene.device.LastDescriptorTable;
@@ -187,7 +188,7 @@ SWIM_TEST("Render.GpuVisibility", "RejectsInvalidConfigurationsAndFrames")
 
 SWIM_TEST("Render.GpuVisibility", "RecordLayoutsMatchTheShaderContract")
 {
-	static_assert(sizeof(GpuViewRecord) == 192);
+	static_assert(sizeof(GpuViewRecord) == 208);
 	static_assert(sizeof(VisibilityStats) == 20 * sizeof(std::uint32_t));
 	static_assert(sizeof(GpuDrawRecord) == 8 && sizeof(GpuLodState) == 8 && sizeof(VisibilityBinRange) == 8);
 	static_assert(sizeof(Rhi::DrawIndexedIndirectCommand) == 20);
@@ -212,6 +213,8 @@ SWIM_TEST("Render.GpuVisibility", "EarlyAndLatePhasesShareHistoryAndTheLatePhase
 	hzbSchema.Bindings.push_back({ HzbBindings::Source, Rhi::DescriptorType::SampledTexture, 1, Rhi::ShaderStageMask::Compute });
 	hzbSchema.Bindings.push_back({ HzbBindings::Destination, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
 	hzbSchema.Bindings.push_back({ HzbBindings::Next, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
+	hzbSchema.Bindings.push_back({ HzbBindings::Next2, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
+	hzbSchema.Bindings.push_back({ HzbBindings::Next3, Rhi::DescriptorType::StorageTexture, 1, Rhi::ShaderStageMask::Compute });
 	hzbLayout.program.Interface.DescriptorSchemas = { hzbSchema };
 	Testing::MockComputePipeline hzbPipeline;
 	const HzbBuilder builder({ &hzbPipeline, &hzbLayout, 0, "Test HZB" });
@@ -296,7 +299,7 @@ SWIM_TEST("Render.GpuVisibility", "EarlyAndLatePhasesShareHistoryAndTheLatePhase
 		dispatches += (*world.scene.device.Commands)[i].Kind == "Dispatch";
 	}
 
-	SWIM_CHECK_EQUAL(dispatches, 5u); // Early cull, six HZB mips in three pairs (40x24 -> 1x1), late cull.
+	SWIM_CHECK_EQUAL(dispatches, 4u); // Early cull, six HZB mips in runs of four and two (40x24 -> 1x1), late cull.
 	SWIM_CHECK_EQUAL(cullConstants[0][4], std::uint32_t(VisibilityPhase::Early));
 	SWIM_CHECK_EQUAL(cullConstants[0][7], 0u);
 	SWIM_CHECK_EQUAL(cullConstants[1][4], std::uint32_t(VisibilityPhase::Late));

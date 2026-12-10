@@ -2,6 +2,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderCommandContext.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphTransfers.h"
 
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -59,7 +60,7 @@ namespace Swim::Render
 				writes[i].BufferRange = range.Size;
 			}
 
-			table->Write(writes);
+			table->WriteIfChanged(writes);
 			auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 			auto& list = c.Commands();
 			list.BindComputePipeline(*program.Pipeline);
@@ -195,6 +196,7 @@ namespace Swim::Render
 	std::optional<ParticleEmitterHandle> ParticleSystem::TryCreateEmitter(
 		const ParticleEmitterDesc& emitterDesc, const std::array<float, 12>& transform)
 	{
+		std::lock_guard lock(mutex);
 		PackParticleEmitter(emitterDesc, transform, 0, 0, 0); // Validates both.
 
 		if (registry->GetStats().Live + registry->GetStats().Retiring >= desc.MaxEmitters)
@@ -225,6 +227,7 @@ namespace Swim::Render
 
 	ParticleEmitterHandle ParticleSystem::CreateEmitter(const ParticleEmitterDesc& emitterDesc, const std::array<float, 12>& transform)
 	{
+		std::lock_guard lock(mutex);
 		if (auto handle = TryCreateEmitter(emitterDesc, transform))
 		{
 			return *handle;
@@ -235,11 +238,13 @@ namespace Swim::Render
 
 	bool ParticleSystem::IsValid(ParticleEmitterHandle emitter) const
 	{
+		std::lock_guard lock(mutex);
 		return registry->IsValid(emitter);
 	}
 
 	bool ParticleSystem::SetTransform(ParticleEmitterHandle handle, const std::array<float, 12>& transform)
 	{
+		std::lock_guard lock(mutex);
 		auto* emitter = registry->Get(handle);
 
 		if (!emitter)
@@ -262,6 +267,7 @@ namespace Swim::Render
 
 	bool ParticleSystem::SetEmitting(ParticleEmitterHandle handle, bool emitting)
 	{
+		std::lock_guard lock(mutex);
 		auto* emitter = registry->Get(handle);
 
 		if (!emitter)
@@ -275,11 +281,13 @@ namespace Swim::Render
 
 	bool ParticleSystem::Release(ParticleEmitterHandle emitter, Rhi::TimelinePoint lastUse)
 	{
+		std::lock_guard lock(mutex);
 		return registry->Release(emitter, lastUse);
 	}
 
 	std::size_t ParticleSystem::Collect()
 	{
+		std::lock_guard lock(mutex);
 		return registry->CollectRetired(
 			[&](ParticleEmitterHandle, Emitter& emitter)
 			{
@@ -289,6 +297,7 @@ namespace Swim::Render
 
 	std::size_t ParticleSystem::Drain()
 	{
+		std::lock_guard lock(mutex);
 		return registry->Drain(
 			[&](ParticleEmitterHandle, Emitter& emitter)
 			{
@@ -298,6 +307,7 @@ namespace Swim::Render
 
 	ParticleGraphResources ParticleSystem::Simulate(RenderGraph& graph, const ParticleView& view, float deltaTime)
 	{
+		std::lock_guard lock(mutex);
 		if (pending)
 		{
 			throw std::logic_error(desc.DebugName + " has a frame awaiting CommitFrame/AbortFrame");
@@ -514,6 +524,7 @@ namespace Swim::Render
 
 	void ParticleSystem::CommitFrame()
 	{
+		std::lock_guard lock(mutex);
 		registry->ForEach(
 			[](ParticleEmitterHandle, Emitter& emitter)
 			{
@@ -532,6 +543,7 @@ namespace Swim::Render
 
 	void ParticleSystem::AbortFrame()
 	{
+		std::lock_guard lock(mutex);
 		registry->ForEach(
 			[](ParticleEmitterHandle, Emitter& emitter)
 			{
@@ -554,6 +566,7 @@ namespace Swim::Render
 	std::optional<GraphPass> ParticleSystem::Draw(RenderGraph& graph, const ParticleGraphResources& frame,
 		const ParticleRenderProgram& program, const ParticleDrawTargets& targets, Rhi::DescriptorTable& bindless) const
 	{
+		std::lock_guard lock(mutex);
 		const auto& name = desc.DebugName;
 
 		if (!program.Additive || !program.AlphaBlend || !program.Layout)
@@ -647,7 +660,7 @@ namespace Swim::Render
 					writes[i].BufferRange = range.Size;
 				}
 
-				table->Write(writes);
+				table->WriteIfChanged(writes);
 				auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 				std::array<Rhi::RenderingAttachmentDesc, 1> colors{};
 				colors[0].View = &c.CreateView(targets.Color);
@@ -686,6 +699,7 @@ namespace Swim::Render
 
 	std::optional<std::pair<std::uint32_t, std::uint32_t>> ParticleSystem::GetRange(ParticleEmitterHandle handle) const
 	{
+		std::lock_guard lock(mutex);
 		const auto* emitter = registry->Get(handle);
 
 		if (!emitter)
@@ -698,6 +712,7 @@ namespace Swim::Render
 
 	ParticleSystemStats ParticleSystem::GetStats() const
 	{
+		std::lock_guard lock(mutex);
 		ParticleSystemStats stats;
 		const auto registryStats = registry->GetStats();
 		stats.LiveEmitters = static_cast<std::uint32_t>(registryStats.Live);

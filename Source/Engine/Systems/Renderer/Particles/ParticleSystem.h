@@ -5,6 +5,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 #include "Engine/Systems/Renderer/Resources/GpuResourceRegistry.h"
 
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,7 +69,8 @@ namespace Swim::Render
 	// back to front by emitter origin, each a single indirect draw of camera-facing
 	// billboards. No particle ever exists on the CPU.
 	//
-	// Owner thread, externally synchronized. After Execute, call CommitFrame (or
+	// Locked: the owner thread may create, change and release emitters while a frame records
+	// on another thread (pipelined rendering). After Execute, call CommitFrame (or
 	// AbortFrame to rewind emission clocks and redo range resets).
 	class ParticleSystem
 	{
@@ -188,6 +190,9 @@ namespace Swim::Render
 		bool quadIndicesReady = false;
 		bool quadIndicesInFlight = false;
 		bool pending = false;
+		// Every public call locks it: the owner thread may create, change and release while a
+		// frame records on another thread (pipelined rendering).
+		mutable std::recursive_mutex mutex;
 
 	};
 

@@ -176,7 +176,7 @@ namespace Swim::RhiD3D12
 
 		std::uint32_t GetSpace() const override { return space.Index; }
 
-		void Write(std::span<const Rhi::DescriptorWrite> writes) override;
+		void WriteDescriptors(std::span<const Rhi::DescriptorWrite> writes) override;
 
 		bool ReopenForWrites() override { return true; }
 

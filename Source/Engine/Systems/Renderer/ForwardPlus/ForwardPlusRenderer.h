@@ -17,6 +17,7 @@
 
 #include <array>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -53,6 +54,13 @@ namespace Swim::Render
 		// OpaqueDeferred is SwimForwardOpaqueDeferred with DeferredPipelineDesc, the compute
 		// program ForwardLocalLights.slang. See ForwardPlusFrame::DeferLocalLights.
 		ForwardPlusProgram OpaqueDeferred;
+		// Optional lean variants, for frames whose ForwardPlusTargets::Outputs is not All: the
+		// same programs with LeanPipelineDesc. Index 0 is ForwardPlusOutputs::ColorAndNormal,
+		// 1 is Color; OpaquePrepassedLean is needed only with the depth prepass. TransparentLean
+		// writes colour alone and serves both.
+		std::array<ForwardPlusProgram, 2> OpaqueLean;
+		std::array<ForwardPlusProgram, 2> OpaquePrepassedLean;
+		ForwardPlusProgram TransparentLean;
 		Rhi::ComputePipeline* LocalLightsPipeline = nullptr;
 		Rhi::PipelineLayout* LocalLightsLayout = nullptr;
 		Rhi::ComputePipeline* SortPipeline = nullptr; // ForwardTransparentSort.slang.
@@ -104,6 +112,10 @@ namespace Swim::Render
 		ForwardPlusView View;
 		// The transparent sort and pass (off: only the opaque result; profiling).
 		bool Transparent = true;
+		// Whether any engine material blends. Off: no transparent cull is needed (TransparentVisibility
+		// may be null), and the sort, scene copy and engine draws are skipped; external transparent
+		// layers still draw.
+		bool EngineTransparent = true;
 		// Shade the clustered local lights in a compute pass after the opaque pass instead of
 		// in its fragment stage (needs the renderer's deferred programs and a Color target with
 		// Storage usage; otherwise ignored). Same result; transparent draws keep the loop.
@@ -118,13 +130,21 @@ namespace Swim::Render
 		// pipelines target the seven forward targets).
 		std::vector<ExternalGeometryDraws> External;
 		// Called once between the depth prepass and the opaque pass with the prepass depth
-		// (empty when no prepass ran); passes it records run before the opaque pass.
+		// (empty when no prepass ran; multisampled in a multisampled frame); passes it records
+		// run before the opaque pass.
 		std::function<void(RenderGraph& graph, std::optional<GraphTexture> prepassDepth)> BeforeOpaque;
+		// Called once right after the opaque pass and deferred local lights (only when this
+		// frame draws them), with the colour and depth targets: a background drawn where the
+		// depth is still the clear value shades only the pixels no geometry covers.
+		std::function<void(RenderGraph& graph, GraphTexture color, GraphTexture depth)> AfterOpaque;
 		// Called once after the opaque result (and deferred local lights), before the
 		// transparent sort, with the colour and depth targets; passes it records run there.
 		// The copies it returns are read by the transparent pass and handed to its external
 		// draws (ExternalDrawContext::Scene).
 		std::function<ExternalSceneCopy(RenderGraph& graph, GraphTexture color, GraphTexture depth)> BeforeTransparent;
+		// Runs first, before the BeforeSceneCopy layer and the copy: passes that add to the
+		// opaque scene colour in place (sky effects the transparent layers cover).
+		std::function<void(RenderGraph& graph, GraphTexture color, GraphTexture depth)> BeforeTransparentLayers;
 		// The depth prepass, opaque pass and deferred local lights (off: the targets already
 		// hold the opaque result, a multisampled frame's resolve; only the back depth and the
 		// transparent sort and pass run). BeforeOpaque is not called without them.
@@ -170,7 +190,7 @@ namespace Swim::Render
 		std::optional<GraphTexture> BackDepth;
 		// Every target but BackDepth has this sample count; the renderer's pipelines must have
 		// been created with it. Multisampled targets run without deferred local lights, hand
-		// BeforeOpaque no prepass depth (it cannot be sampled as one texture), and set
+		// BeforeOpaque the multisampled prepass depth, and set
 		// ForwardViewFlagAlphaToCoverage (alpha-masked materials write their coverage).
 		Rhi::SampleCount Samples = Rhi::SampleCount::X1;
 		bool Clear = true; // Clear color/id/depth first; otherwise load them.
@@ -178,6 +198,10 @@ namespace Swim::Render
 		// the frame writes only those, instead of storing zeros to six more targets per pixel).
 		bool ClearAuxiliary = false;
 		std::array<float, 4> ClearColor{ 0, 0, 0, 0 };
+		// The targets something later reads this frame. Targets outside the set are neither
+		// attached nor written (they may be absent; a supplied one is left untouched), and
+		// with anything but All local lights are shaded in the opaque pass. Needs SupportsLean.
+		ForwardPlusOutputs Outputs = ForwardPlusOutputs::All;
 	};
 
 	// Clustered Forward+ (critical-path items 66 and 67). Per view, Record schedules:
@@ -194,6 +218,7 @@ namespace Swim::Render
 	//     opaque result, depth-tested without depth writes; the indirect, reflectance
 	//     and specular targets are scaled by each layer's transmittance.
 	// No per-object CPU light or draw list exists anywhere in the frame.
+
 	class ForwardPlusRenderer
 	{
 
@@ -227,6 +252,23 @@ namespace Swim::Render
 
 		// The prepassed state with an eighth target (MaterialFormat) for deferred local lights.
 		static Rhi::GraphicsPipelineDesc DeferredPipelineDesc(Rhi::ShaderProgram& program, Rhi::PipelineLayout& layout);
+
+		// An Opaque, Prepassed or Transparent desc with its first `targets` colour targets alone
+		// (ForwardPlusOpaqueTargetCount or ForwardPlusTransparentTargetCount; fragment outputs
+		// past them are dropped).
+		static Rhi::GraphicsPipelineDesc LeanPipelineDesc(Rhi::GraphicsPipelineDesc pipeline, std::uint32_t targets);
+
+		bool SupportsLean(ForwardPlusOutputs outputs) const
+		{
+			if (outputs == ForwardPlusOutputs::All)
+			{
+				return true;
+			}
+
+			const auto i = outputs == ForwardPlusOutputs::ColorAndNormal ? 0u : 1u;
+			return desc.OpaqueLean[i].Pipeline && desc.TransparentLean.Pipeline &&
+				(!UsesDepthPrepass() || desc.OpaquePrepassedLean[i].Pipeline);
+		}
 
 		bool SupportsDeferredLocalLights() const { return desc.OpaqueDeferred.Pipeline != nullptr && desc.LocalLightsPipeline != nullptr; }
 
@@ -274,10 +316,30 @@ namespace Swim::Render
 		void RecordOpaque(Recording& r) const;
 		void RecordLocalLights(Recording& r) const;
 		void RecordTransparentSort(Recording& r) const;
-		void RecordTransparent(Recording& r) const;
+		// Layer BeforeSceneCopy: only external draws, before the scene copy.
+		void RecordTransparent(Recording& r, ExternalGeometryPass layer = ExternalGeometryPass::Transparent) const;
+
+		// 1x1 zero stand-ins bound when a frame has no environment, BRDF LUT or shadows. They
+		// are filled by one upload the first time a graph needs them and imported after that,
+		// so frames without those features record no stand-in passes. Imported once per graph
+		// (several views of one frame share the handle).
+		enum NullTexture : std::size_t
+		{
+			NullEnvironment,
+			NullBrdfLut,
+			NullShadowAtlas,
+			NullTextureCount
+		};
+
+		GraphTexture ImportNullTexture(RenderGraph& graph, NullTexture which) const;
 
 		ForwardPlusRendererDesc desc;
 		std::unique_ptr<Rhi::Sampler> environmentSampler;
+		std::array<std::unique_ptr<Rhi::Texture>, NullTextureCount> nullTextures;
+		mutable std::mutex nullMutex;
+		mutable std::array<bool, NullTextureCount> nullReady{};
+		mutable std::uint64_t nullGraph = 0;
+		mutable std::array<std::optional<GraphTexture>, NullTextureCount> nullHandles;
 
 	};
 
