@@ -359,7 +359,7 @@ namespace Engine
 		forwardFrame.EngineTransparent = out.EngineTransparent;
 		// With no local lights the deferred pass would add nothing (the forward loop over an empty
 		// cluster gives the same result without the extra target and compute pass).
-		forwardFrame.DeferLocalLights = settings.DeferredLocalLights && I.lights->GetStats().LocalLights > 0;
+		forwardFrame.DeferLocalLights = settings.DeferredLocalLights && settings.LocalLights && I.lights->GetStats().LocalLights > 0;
 		forwardFrame.External = geometry.Draws;
 		I.DeferredDraws(forwardFrame.External, settings);
 

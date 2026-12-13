@@ -682,6 +682,7 @@ namespace Engine
 			std::uint32_t Lists = 0; // Count entries per group.
 			std::array<float, 3> Eye{};
 			std::uint32_t GroupCount = 0;
+			std::array<float, 4> Limits{}; // x: MaxDistance.
 		};
 
 		struct BatchLateConstants
@@ -697,6 +698,7 @@ namespace Engine
 			std::uint32_t Lists = 0;
 			std::array<float, 3> Eye{};
 			std::uint32_t GroupCount = 0;
+			std::array<float, 4> Limits{}; // x: MaxDistance.
 		};
 
 		// IndirectCullBatch.slang's CullGroup.
@@ -956,6 +958,7 @@ namespace Engine
 		constants.Lists = listsPerGroup;
 		constants.Eye = eye;
 		constants.GroupCount = static_cast<std::uint32_t>(groups.size());
+		constants.Limits[0] = std::max(MaxDistance, 0.0f);
 
 		if (!zeroed)
 		{
@@ -1008,6 +1011,7 @@ namespace Engine
 		constants.Lists = listsPerGroup;
 		constants.Eye = eye;
 		constants.GroupCount = static_cast<std::uint32_t>(groups.size());
+		constants.Limits[0] = std::max(MaxDistance, 0.0f);
 		context.Compute("IndirectCullBatchLate")
 			.Buffer("Bounds", bounds)
 			.Buffer("Commands", commands)

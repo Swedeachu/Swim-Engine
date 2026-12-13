@@ -79,8 +79,10 @@ namespace Engine
 			geometryPipelines[made] = future.get();
 		}
 
-		if (!pipeline && defer)
+		if (!pipeline && defer && !pendingPipelines.contains(key))
 		{
+			// Launched once per key: draws keep asking every frame until it lands, and each
+			// request must not start (and count) another build.
 			// Made on a worker: the draw skips until it is there (RenderSettings::DeferFeaturePipelines).
 			const auto* source = program.get();
 			pendingPipelines.emplace(key,
@@ -93,7 +95,7 @@ namespace Engine
 					}));
 			++pendingPipelineCounts[std::string(name)];
 		}
-		else if (!pipeline)
+		else if (!pipeline && !defer)
 		{
 			pipeline =
 				CreateGeometryPipeline(name, *program, pass, prepassed, state.Cull, sampleCount, coverage, depthBias, slopeBias, outputSet);

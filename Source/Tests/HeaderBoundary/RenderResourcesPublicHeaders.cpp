@@ -77,7 +77,7 @@ static_assert(
 	Swim::Render::SelectVisibilityDrawPath(Swim::Rhi::GraphicsCapabilities{}) == Swim::Render::VisibilityDrawPath::ZeroFilledIndirect);
 static_assert(Swim::Render::MaterialParameterAlignment(Swim::Render::MaterialParameterType::Float3) == 16);
 static_assert(!std::is_copy_constructible_v<Swim::Render::GpuMaterialTable>);
-static_assert(Swim::Render::StandardMaterialRecordSize == 80);
+static_assert(Swim::Render::StandardMaterialRecordSize == 112);
 static_assert(sizeof(Swim::Render::GpuLightRecord) == 64 && sizeof(Swim::Render::GpuLightHeader) == 32);
 static_assert(sizeof(Swim::Render::GpuShadowRecord) == 64 && sizeof(Swim::Render::GpuShadowView) == 96);
 static_assert(Swim::Render::ShadowRenderer::AtlasFormat == Swim::Rhi::Format::D32Float);

@@ -1358,7 +1358,10 @@ namespace Engine
 			loadingScreen->Update(realDelta);
 		}
 
-		sceneSystem->BeginFrame();
+		// With a renderer, the moved-transform list is restarted right after each extraction reads
+		// it (pipelined at the start of the tick, otherwise at its end), so moves made anywhere
+		// between two extractions, in or between ticks, reach the GPU scene.
+		sceneSystem->BeginFrame(!frameRenderer);
 		const auto& activeScene = sceneSystem->GetActiveScene();
 		Scene* scene = activeScene.get();
 
@@ -1383,6 +1386,11 @@ namespace Engine
 
 			zone.emplace(profiler, "Render bridge (extraction, lights, probes)");
 			renderBridge->Update();
+
+			if (scene)
+			{
+				scene->BeginFrameTransformTracking();
+			}
 
 			if (shaderHotReload)
 			{
@@ -1461,6 +1469,11 @@ namespace Engine
 		zone.emplace(profiler, "Render bridge (extraction, lights, probes)");
 		renderBridge->Update();
 
+		if (scene)
+		{
+			scene->BeginFrameTransformTracking();
+		}
+
 		zone.reset();
 		RenderFrame(realDelta);
 	}
@@ -1513,6 +1526,7 @@ namespace Engine
 	{
 		RenderFrameInput Input;
 		std::vector<UiDrawItem> Ui; // Pipelined: the UI items, copied (the next frame rebuilds them).
+		std::vector<std::vector<Swim::UI::UiPaintQuad>> UiPaint; // Pipelined: each item's paint (UiDrawItem::Painted).
 		std::optional<double> RenderMilliseconds; // Set when the render succeeded.
 	};
 
@@ -1579,6 +1593,28 @@ namespace Engine
 		{
 			prepared->Ui.assign(input.Ui.begin(), input.Ui.end());
 			input.Ui = prepared->Ui;
+
+			// The documents are painted here, on this thread: the next tick's update changes them
+			// (layout, text, nodes) while this frame renders on its job, so the job draws copies.
+			if (input.GlyphAtlas)
+			{
+				zone.emplace(profiler, "UI paint (pipelined copy)");
+				prepared->UiPaint.resize(prepared->Ui.size());
+
+				for (std::size_t i = 0; i < prepared->Ui.size(); ++i)
+				{
+					auto& item = prepared->Ui[i];
+
+					if (item.Document && item.Opacity > 0.0f)
+					{
+						item.Document->EnsureLayout();
+						prepared->UiPaint[i] = item.Document->Paint(*input.GlyphAtlas);
+						item.Painted = std::span<const Swim::UI::UiPaintQuad>(prepared->UiPaint[i]);
+					}
+				}
+
+				zone.reset();
+			}
 		}
 
 		return prepared;

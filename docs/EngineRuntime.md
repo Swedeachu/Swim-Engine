@@ -122,6 +122,10 @@ Order of a tick:
 
 With no job system, the frame renders in order on the main thread.
 
+UI documents are painted on the main thread when a pipelined frame is prepared, and the render job draws those copies (`UiDrawItem::Painted`): the next tick's update lays the documents out and edits them while the frame renders, and painting them on the job raced with that and corrupted the heap.
+
+Moved transforms reach the GPU scene through the scene's moved-transform list, which each extraction reads. With a renderer, the list restarts right after every extraction (in step 3 when pipelined, at the end of the tick otherwise), not at the start of the tick, so moves made anywhere between two extractions are kept. Restarting it at the start of a pipelined tick emptied it before the extraction read it, and moving objects only updated when something else refreshed them.
+
 While a frame renders, gameplay can keep calling most render services directly. The frame renders from copies taken at extraction, and the libraries stage their changes:
 - `RenderSettings`: `FrameRenderer::ExtractFeatures` sanitizes the settings and copies them; the frame renders the copy.
 - Features: `AddFeature`, `RemoveFeature`, `FindFeature` and `Enabled` act on the owner thread's list. The frame runs the features that were enabled at extraction.
@@ -146,6 +150,20 @@ Each frame first waits for the GPU to finish the frame that last used its frame 
 A slow frame's breakdown (`FrameProfiler::GetHitch`) is logged at debug level 2 or higher only, through `Logging::WriteDeferred`: a background writer thread, started on first use, writes it so the dump does not cost the next frames. Its queue holds 64 entries and drops the oldest when full; `Logging::Shutdown` writes what is queued and ends the thread.
 
 Test: `RHI.{Vulkan,D3D12}.Smoke.PipelinedRenderingMatchesAndDefersChanges`.
+
+## Render tuning
+
+Some render choices give the same image but run faster one way on one GPU and the other way on another (a depth prepass, for example). `RenderTuner` (Runtime/RenderTuner.h) measures them while the app runs instead of guessing:
+
+- The app registers each choice with its option count and a fallback (`Add`), and reads the option to use each frame (`Get`).
+- Each fresh GPU frame time goes to `Sample` (`RenderStats::GpuSamples` counts fresh timings; `GpuMilliseconds` repeats between them).
+- One choice is measured at a time. Its options alternate in blocks (2 warm-up samples dropped, then 6 samples; the block median counts), for 6 rounds, so a scene that changes during the trial weighs on every option alike. Another option replaces the fallback only if it is at least 3% faster.
+- `Interrupt` drops the block in progress (a hitch). `Retune` measures again.
+- Results are kept per device and context (`SetContext`; the app picks the context, such as backend, MSAA and a resolution band) and saved as tab-separated lines (`Save`, `Load`). Other devices' lines are kept.
+
+With the default timing interval (every 8th frame), two two-way choices settle in about 200 samples, a couple of seconds at a few hundred fps.
+
+Test: `Engine.RenderTuner.*`.
 
 ## Editor views and input
 

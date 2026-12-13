@@ -566,16 +566,18 @@ namespace Swim::Platform
 			}
 		}
 
-		// Showing maximized always activates, so a window that must not take focus is sized
-		// to the display's usable area instead.
+		// A maximized window opens on the chosen display, else the primary (main) one, already the
+		// size of its usable area, so it fills that display even before (or without) the
+		// maximize. Showing maximized always activates, so a window that must not take focus
+		// is only sized to that area, not maximized.
 		SDL_Rect usable{};
-		const bool fillUsable = !desc.Activate && desc.Maximized && desc.Mode == WindowMode::Windowed && !desc.ExternalWindow.IsValid() &&
+		const bool fillUsable = desc.Maximized && desc.Mode == WindowMode::Windowed && !desc.ExternalWindow.IsValid() &&
 			SDL_GetDisplayUsableBounds(display != 0 ? display : SDL_GetPrimaryDisplay(), &usable);
 
 		if (fillUsable)
 		{
 			constexpr int TitleBar = 32;
-			SDL_SetBooleanProperty(properties, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, false);
+			SDL_SetBooleanProperty(properties, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, desc.Activate);
 			SDL_SetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_X_NUMBER, usable.x);
 			SDL_SetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_Y_NUMBER, usable.y + TitleBar);
 			SDL_SetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, usable.w);
@@ -600,6 +602,9 @@ namespace Swim::Platform
 			return nullptr;
 		}
 
+		// A fullscreen window that loses focus (the Windows key, alt-tab) stays where it is behind
+		// the window taken to, instead of minimising.
+		SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 		SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, desc.Activate ? "1" : "0");
 		SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, desc.Activate ? "1" : "0");
 		SDL_Window* sdlWindow = SDL_CreateWindowWithProperties(properties);

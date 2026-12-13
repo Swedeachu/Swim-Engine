@@ -143,6 +143,20 @@ namespace Swim::RhiVulkan
 			.set_desired_min_image_count(std::max(2u, desc.ImageCount))
 			.set_image_usage_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
 
+#ifdef VK_EXT_full_screen_exclusive
+		// The swapchain never takes the display exclusively: a window filling the screen stays an
+		// ordinary window, so focus changes (the Windows key, alt-tab, another window on top) do
+		// not hide or minimise it. Exclusive display modes are still set through the window.
+		VkSurfaceFullScreenExclusiveInfoEXT windowed{ VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT };
+		windowed.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+
+		if (state->Instance->SurfaceCapabilities2Enabled &&
+			state->Device.physical_device.is_extension_present(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME))
+		{
+			builder.add_pNext(&windowed);
+		}
+#endif
+
 		auto mode = desc.Mode;
 
 		if (mode == Rhi::PresentMode::Auto)

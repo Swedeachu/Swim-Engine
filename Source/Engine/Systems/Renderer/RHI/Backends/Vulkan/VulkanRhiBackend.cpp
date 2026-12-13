@@ -146,6 +146,15 @@ namespace Swim::RhiVulkan
 			instanceBuilder.enable_extension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
 		}
 
+#ifdef VK_EXT_full_screen_exclusive
+		instance->SurfaceCapabilities2Enabled = systemInfo->is_extension_available(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+
+		if (instance->SurfaceCapabilities2Enabled)
+		{
+			instanceBuilder.enable_extension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+		}
+#endif
+
 		auto instanceResult = instanceBuilder.build();
 
 		if (!instanceResult)
@@ -204,6 +213,12 @@ namespace Swim::RhiVulkan
 
 #ifdef VK_EXT_memory_budget
 			physicalDevice.enable_extension_if_present(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+#endif
+#ifdef VK_EXT_full_screen_exclusive
+			if (instance->SurfaceCapabilities2Enabled)
+			{
+				physicalDevice.enable_extension_if_present(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+			}
 #endif
 			adapters.push_back(std::make_unique<VulkanAdapter>(instance, std::move(physicalDevice), queueFamilies));
 		}

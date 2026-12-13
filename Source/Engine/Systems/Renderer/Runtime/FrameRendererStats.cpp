@@ -78,6 +78,7 @@ namespace Engine
 			}
 		}
 
+		stats.GpuSamples += passes.empty() ? 0u : 1u;
 		stats.GpuPasses = passes;
 		stats.GpuTimingsAvailable = !passes.empty();
 		stats.GpuMilliseconds = total;
@@ -223,6 +224,10 @@ namespace Engine
 		const auto heap = geometry->GetStats();
 		stats.GeometryVertexBytes = heap.Vertex.AllocatedBytes;
 		stats.GeometryIndexBytes = heap.Index.AllocatedBytes;
+		{
+			std::scoped_lock lock(geometryMutex);
+			stats.PendingFeaturePipelines = static_cast<std::uint32_t>(pendingPipelines.size());
+		}
 		stats.ResidentTextures = residentTextures;
 		stats.PendingAssets = (frameRequestedMeshes - std::min(stats.ResidentMeshes, frameRequestedMeshes)) +
 			(frameRequestedTextures - std::min(stats.ResidentTextures, frameRequestedTextures));

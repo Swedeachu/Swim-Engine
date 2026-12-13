@@ -74,8 +74,8 @@ float4 ForwardMaterialTexel(StandardMaterialParameters material, uint texture, f
 
 StandardMaterialParameters ForwardMaterial(uint row)
 {
-	float4 rows[5];
-	for (uint i = 0; i < 5; ++i)
+	float4 rows[7];
+	for (uint i = 0; i < 7; ++i)
 	{
 		rows[i] = Materials[row].Rows[i];
 	}

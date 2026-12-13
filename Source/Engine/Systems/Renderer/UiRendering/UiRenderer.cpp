@@ -90,6 +90,12 @@ namespace Swim::Render
 	std::optional<GraphPass> UiRenderer::Record(
 		RenderGraph& graph, const UiRenderFrame& frame, const UiRenderProgram& program, Rhi::DescriptorTable& bindless)
 	{
+		return RecordBatch(graph, std::span(&frame, 1), program, bindless);
+	}
+
+	std::optional<GraphPass> UiRenderer::RecordBatch(
+		RenderGraph& graph, std::span<const UiRenderFrame> frames, const UiRenderProgram& program, Rhi::DescriptorTable& bindless)
+	{
 		const auto& name = desc.DebugName;
 
 		if (!program.Pipeline || !program.Layout)
@@ -97,8 +103,13 @@ namespace Swim::Render
 			throw std::invalid_argument(name + " needs its pipeline and layout");
 		}
 
-		ValidateUiCompositionSettings(frame.Composition);
-		const auto targetDesc = graph.GetDesc(frame.Target);
+		if (frames.empty())
+		{
+			return std::nullopt;
+		}
+
+		const auto& first = frames.front();
+		const auto targetDesc = graph.GetDesc(first.Target);
 
 		if (targetDesc.Dimension != Rhi::TextureDimension::Texture2D || !HasUsage(targetDesc.Usage, Rhi::TextureUsage::ColorAttachment) ||
 			Rhi::IsDepthFormat(targetDesc.PixelFormat) || targetDesc.Samples != Rhi::SampleCount::X1)
@@ -106,84 +117,146 @@ namespace Swim::Render
 			throw std::invalid_argument(name + " needs a single-sampled 2D color attachment target");
 		}
 
-		if (frame.Composition.Encoding == UiOutputEncoding::Srgb && IsSrgbFormat(targetDesc.PixelFormat))
-		{
-			throw std::invalid_argument(name + ": an *Srgb target encodes in hardware; use UiOutputEncoding::Linear");
-		}
-
-		if (frame.TargetMip >= targetDesc.MipLevels)
+		if (first.TargetMip >= targetDesc.MipLevels)
 		{
 			throw std::invalid_argument(name + " target mip is beyond the texture's mips");
 		}
 
-		const std::uint32_t mip = frame.TargetMip;
+		const std::uint32_t mip = first.TargetMip;
 		const std::uint32_t width = std::max(targetDesc.Extent.Width >> mip, 1u);
 		const std::uint32_t height = std::max(targetDesc.Extent.Height >> mip, 1u);
-		const bool world = frame.ClipFromCanvas.has_value();
+		const auto depth = first.Depth;
 
-		if (world && (frame.OffsetX != 0.0f || frame.OffsetY != 0.0f))
+		// One draw of the pass: a frame's constants over its runs of the shared quad buffer.
+		struct Draw
 		{
-			throw std::invalid_argument(name + ": canvas matrices replace offsets (fold them into ClipFromCanvas)");
-		}
+			GpuUiDrawConstants Constants;
+			std::vector<Ui::DrawRun> Runs;
+		};
 
-		if (frame.Depth)
+		std::vector<Draw> draws;
+		draws.reserve(frames.size());
+		std::vector<GraphTexture> sampled;
+		const auto sample = [&sampled](GraphTexture texture)
 		{
-			const auto depthDesc = graph.GetDesc(*frame.Depth);
-
-			if (!world || !program.DepthPipeline || depthDesc.PixelFormat != Rhi::Format::D32Float ||
-				!HasUsage(depthDesc.Usage, Rhi::TextureUsage::DepthStencilAttachment) || depthDesc.Extent.Width != width ||
-				depthDesc.Extent.Height != height || depthDesc.Samples != Rhi::SampleCount::X1)
+			if (std::find(sampled.begin(), sampled.end(), texture) == sampled.end())
 			{
-				throw std::invalid_argument(
-					name + " depth needs a canvas matrix, the depth pipeline and a single-sampled D32Float attachment of the drawn extent");
+				sampled.push_back(texture);
+			}
+		};
+
+		lastQuads.clear();
+		stats = {};
+
+		for (std::size_t i = 0; i < frames.size(); ++i)
+		{
+			const auto& frame = frames[i];
+
+			// A batch is one pass: one target, mip and depth, and only its first frame may clear.
+			if (frame.Target != first.Target || frame.TargetMip != mip || frame.Depth != depth || (i > 0 && frame.Clear))
+			{
+				throw std::invalid_argument(name + ": a batch shares one target, mip and depth, and only its first frame clears");
+			}
+
+			ValidateUiCompositionSettings(frame.Composition);
+
+			if (frame.Composition.Encoding == UiOutputEncoding::Srgb && IsSrgbFormat(targetDesc.PixelFormat))
+			{
+				throw std::invalid_argument(name + ": an *Srgb target encodes in hardware; use UiOutputEncoding::Linear");
+			}
+
+			const bool world = frame.ClipFromCanvas.has_value();
+
+			if (world && (frame.OffsetX != 0.0f || frame.OffsetY != 0.0f))
+			{
+				throw std::invalid_argument(name + ": canvas matrices replace offsets (fold them into ClipFromCanvas)");
+			}
+
+			if (frame.Depth)
+			{
+				const auto depthDesc = graph.GetDesc(*frame.Depth);
+
+				if (!world || !program.DepthPipeline || depthDesc.PixelFormat != Rhi::Format::D32Float ||
+					!HasUsage(depthDesc.Usage, Rhi::TextureUsage::DepthStencilAttachment) || depthDesc.Extent.Width != width ||
+					depthDesc.Extent.Height != height || depthDesc.Samples != Rhi::SampleCount::X1)
+				{
+					throw std::invalid_argument(
+						name + " depth needs a canvas matrix, the depth pipeline and a single-sampled D32Float attachment of the drawn extent");
+				}
+			}
+
+			auto constants = world ? Ui::BuildCanvasDrawConstants(width, height, frame.Composition, *frame.ClipFromCanvas, frame.Opacity)
+								   : Ui::BuildDrawConstants(width, height, frame.Composition, frame.Opacity);
+			constants.Glint[0] = std::isfinite(frame.Glint.Time) ? frame.Glint.Time : 0.0f;
+			constants.Glint[1] = float(frame.Glint.Sampler);
+			Ui::QuadBuildDesc build;
+			build.DpiScale = frame.DpiScale;
+			build.OffsetX = frame.OffsetX;
+			build.OffsetY = frame.OffsetY;
+
+			if (frame.Atlas)
+			{
+				build.AtlasPageSize = frame.Atlas->PageSize;
+				build.AtlasTextures = frame.Atlas->TextureIndices;
+				build.AtlasSampler = frame.Atlas->SamplerIndex;
+				build.AtlasPointSampler = frame.Atlas->PointSamplerIndex;
+			}
+
+			build.Glint = &frame.Glint;
+			Ui::QuadBuildStats built;
+			const auto quads = Ui::BuildQuads(frame.Paint, build, &built);
+			auto runs = Ui::BuildDrawRuns(quads);
+			const auto base = static_cast<std::uint32_t>(lastQuads.size());
+
+			// Each frame's runs index its own quads, which follow the earlier frames' in the buffer.
+			for (auto& run : runs)
+			{
+				run.First += base;
+
+				if (run.Blend == UiQuadBlendInvert && !(depth ? program.InvertDepthPipeline : program.InvertPipeline))
+				{
+					throw std::invalid_argument(name + " has inverting images but no invert pipeline");
+				}
+			}
+
+			lastQuads.insert(lastQuads.end(), quads.begin(), quads.end());
+			stats.Quads += static_cast<std::uint32_t>(quads.size());
+			stats.Solids += built.Solids;
+			stats.Glyphs += built.Glyphs;
+			stats.Images += built.Images;
+			stats.Culled += built.Culled;
+			stats.Draws += static_cast<std::uint32_t>(runs.size());
+
+			if (i == 0)
+			{
+				lastConstants = constants;
+			}
+
+			if (frame.Atlas)
+			{
+				for (const auto page : frame.Atlas->Pages)
+				{
+					sample(page);
+				}
+			}
+
+			for (const auto image : frame.Images)
+			{
+				sample(image);
+			}
+
+			if (!runs.empty())
+			{
+				draws.push_back({ constants, std::move(runs) });
 			}
 		}
-
-		const auto constants = world ? Ui::BuildCanvasDrawConstants(width, height, frame.Composition, *frame.ClipFromCanvas, frame.Opacity)
-									 : Ui::BuildDrawConstants(width, height, frame.Composition, frame.Opacity);
-
-		auto constantsWithGlint = constants;
-		constantsWithGlint.Glint[0] = std::isfinite(frame.Glint.Time) ? frame.Glint.Time : 0.0f;
-		constantsWithGlint.Glint[1] = float(frame.Glint.Sampler);
-		Ui::QuadBuildDesc build;
-		build.DpiScale = frame.DpiScale;
-		build.OffsetX = frame.OffsetX;
-		build.OffsetY = frame.OffsetY;
-
-		if (frame.Atlas)
-		{
-			build.AtlasPageSize = frame.Atlas->PageSize;
-			build.AtlasTextures = frame.Atlas->TextureIndices;
-			build.AtlasSampler = frame.Atlas->SamplerIndex;
-			build.AtlasPointSampler = frame.Atlas->PointSamplerIndex;
-		}
-
-		build.Glint = &frame.Glint;
-
-		Ui::QuadBuildStats built;
-		lastQuads = Ui::BuildQuads(frame.Paint, build, &built);
-		lastConstants = constantsWithGlint;
-		const auto runs = Ui::BuildDrawRuns(lastQuads);
-		stats = { static_cast<std::uint32_t>(lastQuads.size()), built.Solids, built.Glyphs, built.Images, built.Culled,
-			static_cast<std::uint32_t>(runs.size()) };
 
 		if (lastQuads.size() > desc.MaxQuads)
 		{
 			throw std::length_error(name + " exceeds MaxQuads");
 		}
 
-		const bool inverts = std::any_of(runs.begin(), runs.end(),
-			[](const Ui::DrawRun& run)
-			{
-				return run.Blend == UiQuadBlendInvert;
-			});
-
-		if (inverts && !(frame.Depth ? program.InvertDepthPipeline : program.InvertPipeline))
-		{
-			throw std::invalid_argument(name + " has inverting images but no invert pipeline");
-		}
-
-		if (lastQuads.empty() && !frame.Clear)
+		if (lastQuads.empty() && !first.Clear)
 		{
 			return std::nullopt;
 		}
@@ -195,19 +268,9 @@ namespace Swim::Render
 			quads = graph.CreateUpload(std::as_bytes(std::span(lastQuads)), name + " quads", Rhi::BufferUsage::Storage, 16);
 		}
 
-		std::vector<GraphTexture> sampled;
-
-		if (frame.Atlas)
-		{
-			sampled.insert(sampled.end(), frame.Atlas->Pages.begin(), frame.Atlas->Pages.end());
-		}
-
-		sampled.insert(sampled.end(), frame.Images.begin(), frame.Images.end());
-		const auto target = frame.Target;
-		const auto depth = frame.Depth;
-		const bool clear = frame.Clear;
-		const auto clearColor = frame.ClearColor;
-		const auto count = static_cast<std::uint32_t>(lastQuads.size());
+		const auto target = first.Target;
+		const bool clear = first.Clear;
+		const auto clearColor = first.ClearColor;
 		const auto format = targetDesc.PixelFormat;
 		const Rhi::TextureSubresourceRange range{ mip, 1, 0, 1 };
 		return graph.AddPass(
@@ -239,8 +302,8 @@ namespace Swim::Render
 					b.Read(texture, S::ShaderRead);
 				}
 			},
-			[program, label = name + " draw", target, depth, quads, clear, clearColor, constants = constantsWithGlint, count, runs,
-				bindlessTable = &bindless, width, height, format, mip](RenderCommandContext& c)
+			[program, label = name + " draw", target, depth, quads, clear, clearColor, draws = std::move(draws), bindlessTable = &bindless,
+				width, height, format, mip](RenderCommandContext& c)
 			{
 				Rhi::TextureViewDesc colorView;
 				colorView.PixelFormat = format;
@@ -262,7 +325,7 @@ namespace Swim::Render
 				auto& list = c.Commands();
 				list.BeginRendering({ colors, depthAttachment ? &*depthAttachment : nullptr, { width, height } });
 
-				if (count > 0)
+				if (quads && !draws.empty())
 				{
 					auto table = c.CreateDescriptorTable({ program.Layout, 0, 0, label });
 
@@ -281,17 +344,21 @@ namespace Swim::Render
 					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 					list.SetViewport({ 0, 0, float(width), float(height) });
 					list.SetScissor({ 0, 0, width, height });
-					for (const auto& run : runs)
+
+					for (const auto& draw : draws)
 					{
-						// The shader reads gl_InstanceIndex, which includes the first instance.
-						const bool invert = run.Blend == UiQuadBlendInvert;
-						list.BindGraphicsPipeline(depth ? (invert ? *program.InvertDepthPipeline : *program.DepthPipeline)
-														: (invert ? *program.InvertPipeline : *program.Pipeline));
-						list.BindDescriptorTable(0, retained);
-						list.BindDescriptorTable(UiRenderBindings::BindlessSpace, *bindlessTable);
-						list.PushConstants(
-							Rhi::ShaderStageMask::Vertex | Rhi::ShaderStageMask::Fragment, 0, std::as_bytes(std::span(&constants, 1)));
-						list.Draw(6, run.Count, 0, run.First);
+						for (const auto& run : draw.Runs)
+						{
+							// The shader reads gl_InstanceIndex, which includes the first instance.
+							const bool invert = run.Blend == UiQuadBlendInvert;
+							list.BindGraphicsPipeline(depth ? (invert ? *program.InvertDepthPipeline : *program.DepthPipeline)
+															: (invert ? *program.InvertPipeline : *program.Pipeline));
+							list.BindDescriptorTable(0, retained);
+							list.BindDescriptorTable(UiRenderBindings::BindlessSpace, *bindlessTable);
+							list.PushConstants(Rhi::ShaderStageMask::Vertex | Rhi::ShaderStageMask::Fragment, 0,
+								std::as_bytes(std::span(&draw.Constants, 1)));
+							list.Draw(6, run.Count, 0, run.First);
+						}
 					}
 				}
 

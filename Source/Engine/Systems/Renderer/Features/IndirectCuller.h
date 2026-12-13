@@ -395,6 +395,10 @@ namespace Engine
 		// Off: no group uses the HZB test or history this frame.
 		bool Occlusion = true;
 
+		// Above 0: camera lists skip items whose bounds lie wholly farther than this from the eye
+		// (content past a view distance that fog has already hidden). Shadow lists keep them.
+		float MaxDistance = 0.0f;
+
 	  private:
 
 		struct Group

@@ -27,6 +27,7 @@ namespace Engine
 			flags |= desc.DoubleSided ? Pbr::FlagDoubleSided : 0u;
 			flags |= desc.PixelArt ? Pbr::FlagPixelArt : 0u;
 			flags |= desc.PixelArt && desc.PixelArtSmooth ? Pbr::FlagPixelArtSmooth : 0u;
+			flags |= desc.EmissiveShaded ? Pbr::FlagEmissiveShade : 0u;
 			return flags;
 		}
 
@@ -113,6 +114,12 @@ namespace Engine
 		instance.SetFloat("AlphaCutoff", Finite(d.AlphaCutoff, 0.5f, 0, 1));
 		instance.SetUint("Flags", Flags(d));
 		instance.SetFloat("GlintIntensity", Finite(d.Glint, 0, 0, 8));
+		instance.SetVector("OverlayColor",
+			std::array<float, 4>{ Finite(d.Overlay[0], 0, 0, 1), Finite(d.Overlay[1], 0, 0, 1), Finite(d.Overlay[2], 0, 0, 1),
+				Finite(d.Overlay[3], 0, 0, 1) });
+		instance.SetVector("EmissiveShade",
+			std::array<float, 4>{ Finite(d.EmissiveShade[0], 1, -4, 4), Finite(d.EmissiveShade[1], 0, -4, 4), Finite(d.EmissiveShade[2], 0, -4, 4),
+				Finite(d.EmissiveShade[3], 1, 0, 4) });
 		instance.SetSampler("MaterialSampler", d.PixelArt ? GetPixelArtSamplers() : (d.PointSampled ? pointSampler : sampler));
 		// A texture that is not resident yet samples the white fallback (element 0), which
 		// the shader treats as "no texture" for the base color and occlusion.

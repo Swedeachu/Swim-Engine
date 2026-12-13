@@ -158,7 +158,7 @@ namespace Engine
 		activeScene->InternalSceneExit();
 	}
 
-	void SceneSystem::BeginFrame()
+	void SceneSystem::BeginFrame(bool startTransformTracking)
 	{
 		if (!pendingScene.empty())
 		{
@@ -173,7 +173,7 @@ namespace Engine
 			ReloadActiveScene();
 		}
 
-		if (activeScene)
+		if (activeScene && startTransformTracking)
 		{
 			activeScene->BeginFrameTransformTracking();
 		}

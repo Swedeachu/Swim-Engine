@@ -137,8 +137,15 @@ StandardPbrSurface StandardPbrResolve(StandardMaterialParameters parameters, Sta
 		normal = normalize(tangent * n.x + bitangent * n.y + normal * n.z);
 	}
 	surface.Normal = normal;
-	surface.BaseColor = parameters.BaseColorFactor.rgb * texels.BaseColor.rgb;
-	surface.Emissive = parameters.EmissiveFactor * texels.Emissive;
+	const float4 overlay = parameters.OverlayColor;
+	surface.BaseColor = parameters.BaseColorFactor.rgb * lerp(texels.BaseColor.rgb, overlay.rgb, overlay.a);
+	surface.Emissive = parameters.EmissiveFactor * lerp(texels.Emissive, overlay.rgb, overlay.a);
+	if ((parameters.Flags & StandardMaterialFlagEmissiveShade) != 0)
+	{
+		const float4 shade = parameters.EmissiveShade;
+		const float lit = shade.x + (1.0 - shade.x) * (1.0 + normal.y) * 0.5 + shade.y * normal.x * normal.x + shade.z * normal.z * normal.z;
+		surface.Emissive *= pow(max(lit, 0.0), shade.w);
+	}
 	surface.Metallic = parameters.MetallicFactor * texels.MetallicRoughness.b;
 	surface.PerceptualRoughness = parameters.RoughnessFactor * texels.MetallicRoughness.g;
 	surface.Occlusion = 1.0 + parameters.OcclusionStrength * (texels.Occlusion - 1.0);

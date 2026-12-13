@@ -50,6 +50,7 @@ namespace Swim::RhiVulkan
 		bool RequestDeviceFaultDiagnostics = true;
 		bool HighPriorityGraphicsQueue = false; // GraphicsSystemDesc: ask for a raised global queue priority.
 		bool SwapchainColorSpaceEnabled = false;
+		bool SurfaceCapabilities2Enabled = false; // Needed by the full-screen-exclusive opt-out.
 
 		~VulkanInstanceState()
 		{

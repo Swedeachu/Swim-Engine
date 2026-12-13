@@ -141,7 +141,7 @@ SWIM_TEST("ShaderCompiler.ForwardPlusLayout", "DrawProgramsMatchTheBindingContra
 		SWIM_CHECK_EQUAL(view.ElementSize, 288u); // Item 75 appended the previous matrix and jitter, then the glint.
 		SWIM_CHECK_EQUAL(offsets.at("PreviousViewProjection"), std::uint32_t(offsetof(Render::ForwardViewRecord, PreviousViewProjection)));
 		SWIM_CHECK_EQUAL(offsets.at("JitterOverlay"), std::uint32_t(offsetof(Render::ForwardViewRecord, Jitter)));
-		SWIM_CHECK_EQUAL(Parameter(*program, "Materials").ElementSize, 80u);
+		SWIM_CHECK_EQUAL(Parameter(*program, "Materials").ElementSize, 112u);
 		SWIM_CHECK_EQUAL(Parameter(*program, "Grid").ElementSize, 128u);
 	}
 

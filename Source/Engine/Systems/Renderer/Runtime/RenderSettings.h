@@ -349,6 +349,7 @@ namespace Engine
 		double CpuMilliseconds = 0.0; // Recording + submission.
 		double GpuMilliseconds = 0.0; // Sum of pass timings (previous frame), 0 when unsupported.
 		bool GpuTimingsAvailable = false;
+		std::uint64_t GpuSamples = 0; // Counts fresh timing samples (GpuMilliseconds repeats between them).
 		std::uint32_t Passes = 0;
 		// The frame graph's barriers after coalescing, and the points that wait for them (the
 		// scheduled passes with barriers before them, plus the final ones).
@@ -380,6 +381,9 @@ namespace Engine
 		std::uint32_t ResidentMeshes = 0;
 		std::uint64_t GeometryVertexBytes = 0; // Allocated in the geometry heap (every LOD of every resident mesh).
 		std::uint64_t GeometryIndexBytes = 0;
+		// Feature geometry pipelines still building on workers (their draws skip meanwhile). Stays
+		// above zero only while new pipeline states keep appearing; never after warm-up.
+		std::uint32_t PendingFeaturePipelines = 0;
 		std::uint32_t ResidentTextures = 0;
 		std::uint32_t PendingAssets = 0;
 		bool Rendered3D = false; // False until the first mesh is GPU-resident.

@@ -317,7 +317,12 @@ namespace Engine
 		}
 
 		// --- Uploads and persistent imports ---------------------------------------
-		const auto imports = ImportFrame(graph, out.Pending);
+		auto imports = ImportFrame(graph, out.Pending);
+		// Local lights off: the frame clusters, assigns and shades none, even if some are still uploaded.
+		if (!settings.LocalLights)
+		{
+			imports.Lights.LocalCount = 0;
+		}
 
 		// The view render features see (the features themselves run further down; the
 		// environment below also asks them for their contribution).

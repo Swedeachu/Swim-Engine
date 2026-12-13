@@ -428,7 +428,7 @@ namespace
 			const std::uint32_t set = services.Materials->Create(material);
 			const auto handle = services.Meshes->Register("Probe/pipelined", Engine::ProceduralMeshes::MakeSphere(1.0f, 24, 12));
 			const entt::entity entity = scene.CreateEntity();
-			scene.AddComponent(entity, Engine::Transform(glm::vec3(0.0f), glm::vec3(1.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f)));
+			scene.AddComponent(entity, Engine::Transform(glm::vec3(-3.0f, 0.0f, 0.0f), glm::vec3(1.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f)));
 			Engine::MeshRenderer meshRenderer;
 			meshRenderer.Parts.push_back({ handle, set });
 			scene.AddComponent(entity, meshRenderer);
@@ -499,8 +499,12 @@ namespace
 				};
 			}
 
+			// The sphere slides in over the first ticks, then stays: a pipelined frame must pick up
+			// every simulated move (a frame behind), so both captures show it centred.
 			for (int i = 0; i < 30; ++i)
 			{
+				const float x = i < 20 ? -3.0f + 0.15f * static_cast<float>(i + 1) : 0.0f;
+				scene.GetRegistry().patch<Engine::Transform>(entity, [&](Engine::Transform& transform) { transform.SetPosition({ x, 0.0f, 0.0f }); });
 				SWIM_REQUIRE(engine->Tick());
 			}
 

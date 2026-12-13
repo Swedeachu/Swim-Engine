@@ -363,3 +363,70 @@ SWIM_TEST("Render.Ui.Renderer", "InvertingImagesSplitTheDrawAtBlendChanges")
 		desc.BlendAttachments[0].DestinationColor == Rhi::BlendFactor::OneMinusSourceColor &&
 		desc.BlendAttachments[0].DestinationAlpha == Rhi::BlendFactor::OneMinusSourceAlpha);
 }
+
+SWIM_TEST("Render.Ui.Renderer", "BatchDrawsSeveralCanvasesInOnePassWithTheirOwnConstants")
+{
+	UiWorld world;
+	UiRenderer renderer;
+	Text::GlyphAtlas atlas;
+	// Two canvases of solid panels: one with two, one with one.
+	UI::UiDocument first;
+	UI::UiDocument second;
+	UI::UiStyle style;
+	style.Background = { 0.2f, 0.4f, 0.6f, 1.0f };
+	style.Width = UI::UiLength::Pixels(10.0f);
+	style.Height = UI::UiLength::Pixels(10.0f);
+	first.SetStyle(first.Create(first.GetRoot()), style);
+	first.SetStyle(first.Create(first.GetRoot()), style);
+	second.SetStyle(second.Create(second.GetRoot()), style);
+	first.Layout({ 64, 32 }, 1.0f);
+	second.Layout({ 64, 32 }, 1.0f);
+	const auto firstPaint = first.Paint(atlas);
+	const std::vector<UI::UiPaintQuad> firstQuads(firstPaint.begin(), firstPaint.end());
+	const auto secondPaint = second.Paint(atlas);
+	SWIM_REQUIRE_EQUAL(firstQuads.size(), 2u);
+	SWIM_REQUIRE_EQUAL(secondPaint.size(), 1u);
+
+	auto target = world.Target();
+	RenderGraph graph;
+	const auto color = graph.ImportTexture(*target, Rhi::ResourceState::ColorAttachment);
+	graph.Export(color, Rhi::ResourceState::ColorAttachment);
+	std::array<UiRenderFrame, 2> frames;
+	frames[0].Paint = firstQuads;
+	frames[0].Target = color;
+	frames[0].Opacity = 1.0f;
+	frames[1].Paint = secondPaint;
+	frames[1].Target = color;
+	frames[1].Opacity = 0.5f;
+	SWIM_REQUIRE(renderer.RecordBatch(graph, frames, world.Program(), world.table->GetTable()).has_value());
+	world.Run(graph);
+
+	// One pass: one rendering scope, one draw per canvas, the second's instances after the first's.
+	SWIM_CHECK_EQUAL(world.Commands("BeginRendering").size(), std::size_t(1));
+	SWIM_CHECK_EQUAL(renderer.GetStats().Quads, 3u);
+	SWIM_CHECK_EQUAL(renderer.GetLastQuads().size(), std::size_t(3));
+	const auto draws = world.Commands("Draw");
+	SWIM_REQUIRE_EQUAL(draws.size(), std::size_t(2));
+	SWIM_CHECK(draws[0].DestinationOffset == 2u && draws[0].Size == 0u);
+	SWIM_CHECK(draws[1].DestinationOffset == 1u && draws[1].Size == 2u);
+	const auto pushes = world.Commands("PushConstants");
+	SWIM_REQUIRE_EQUAL(pushes.size(), std::size_t(2));
+	GpuUiDrawConstants a{};
+	GpuUiDrawConstants b{};
+	std::memcpy(&a, pushes[0].Data.data(), sizeof(a));
+	std::memcpy(&b, pushes[1].Data.data(), sizeof(b));
+	SWIM_CHECK_NEAR(a.Opacity, 1.0f, 1e-6f);
+	SWIM_CHECK_NEAR(b.Opacity, 0.5f, 1e-6f);
+
+	// Frames of one batch share the target; only the first may clear.
+	auto other = world.Target();
+	RenderGraph invalid;
+	const auto one = invalid.ImportTexture(*target, Rhi::ResourceState::ColorAttachment);
+	const auto two = invalid.ImportTexture(*other, Rhi::ResourceState::ColorAttachment);
+	frames[0].Target = one;
+	frames[1].Target = two;
+	SWIM_CHECK_THROWS(renderer.RecordBatch(invalid, frames, world.Program(), world.table->GetTable()), std::invalid_argument);
+	frames[1].Target = one;
+	frames[1].Clear = true;
+	SWIM_CHECK_THROWS(renderer.RecordBatch(invalid, frames, world.Program(), world.table->GetTable()), std::invalid_argument);
+}

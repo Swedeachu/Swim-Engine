@@ -184,6 +184,8 @@ namespace
 			path.string().c_str());
 		std::printf("    scene: %u objects, %u resident meshes, %.1f MB vertices, %.2f M indices\n", stats.RenderObjects,
 			stats.ResidentMeshes, double(stats.GeometryVertexBytes) / (1024.0 * 1024.0), double(stats.GeometryIndexBytes) / 4.0e6);
+		// Every feature pipeline has landed by now: none may stay pending (their draws would never show).
+		SWIM_CHECK_EQUAL(stats.PendingFeaturePipelines, 0u);
 		std::vector<std::pair<double, std::string>> sorted;
 
 		for (const auto& [name, total] : passes)

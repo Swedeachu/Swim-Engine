@@ -291,8 +291,8 @@ SWIM_TEST("ShaderCompiler.MaterialLayout", "StandardMaterialProgramBuildsItsTemp
 	SWIM_REQUIRE_MESSAGE(parsed, parsed.Error);
 	auto layout = ShaderCompiler::BuildMaterialTemplateDesc(parsed.Reflection, "Materials", "Standard");
 	SWIM_REQUIRE_MESSAGE(layout, layout.Error);
-	SWIM_CHECK_EQUAL(layout.Desc.RecordSize, 80u);
-	SWIM_CHECK_EQUAL(layout.Desc.Parameters.size(), 15u);
+	SWIM_CHECK_EQUAL(layout.Desc.RecordSize, 112u);
+	SWIM_CHECK_EQUAL(layout.Desc.Parameters.size(), 17u);
 	// The runtime's hand-written standard layout equals the compiled shader's.
 	const auto builtIn = Render::StandardMaterialTemplateDesc();
 	SWIM_CHECK_EQUAL(builtIn.RecordSize, layout.Desc.RecordSize);

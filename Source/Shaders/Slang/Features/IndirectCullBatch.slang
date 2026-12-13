@@ -66,6 +66,7 @@ struct LateConstants
 	uint Lists; // Lists per group (the views the buffers have room for, plus late).
 	float3 Eye;
 	uint GroupCount;
+	float4 Limits; // x: the camera lists' farthest item distance (0: none).
 };
 
 [[vk::push_constant]] ConstantBuffer<LateConstants> Constants;
@@ -78,6 +79,7 @@ struct EarlyConstants
 	uint Lists;
 	float3 Eye;
 	uint GroupCount;
+	float4 Limits; // x: the camera lists' farthest item distance (0: none).
 };
 
 [[vk::push_constant]] ConstantBuffer<EarlyConstants> Constants;
@@ -94,6 +96,14 @@ bool InFrustum(CullView view, float3 center, float3 extent)
 		}
 	}
 	return true;
+}
+
+// IndirectCullBatch::MaxDistance: the item's box lies wholly beyond it from the camera.
+bool BeyondLimit(float3 center, float3 extent)
+{
+	const float limit = Constants.Limits.x;
+	const float3 outside = max(abs(Constants.Eye - center) - extent, 0.0);
+	return limit > 0.0 && dot(outside, outside) > limit * limit;
 }
 
 bool Drawable(uint4 command)
@@ -234,7 +244,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const float3 extent = (bounds.Max.xyz - bounds.Min.xyz) * 0.5;
 	const bool drawnEarly = Constants.Cut != 0 || History[id.x] != 0;
 	const bool faced = (g.Flags & GroupFacePlanes) != 0 && BehindFace(code & 7u, bounds.Max.w);
-	const bool visible = Drawable(command) && !faced && InFrustum(Views[0], center, extent) && !HzbOccluded(Hzb, Constants.View, bounds.Min.xyz, bounds.Max.xyz);
+	const bool visible = Drawable(command) && !faced && !BeyondLimit(center, extent) && InFrustum(Views[0], center, extent) && !HzbOccluded(Hzb, Constants.View, bounds.Min.xyz, bounds.Max.xyz);
 	History[id.x] = visible ? 1u : 0u;
 	if (!visible || drawnEarly)
 	{
@@ -273,6 +283,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		return;
 	}
 	if (id.y == 0 && (g.Flags & GroupFacePlanes) != 0 && BehindFace(code & 7u, bounds.Max.w))
+	{
+		return;
+	}
+	if (id.y == 0 && BeyondLimit((bounds.Min.xyz + bounds.Max.xyz) * 0.5, (bounds.Max.xyz - bounds.Min.xyz) * 0.5))
 	{
 		return;
 	}

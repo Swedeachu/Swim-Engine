@@ -1,6 +1,7 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
 #include "Engine/Logging/Log.h"
 
+#include <deque>
 #include <cstdlib>
 #include <type_traits>
 
@@ -465,7 +466,7 @@ namespace Engine
 
 			for (const auto& item : input.Ui)
 			{
-				if (!item.Document || item.Opacity <= 0.0f)
+				if ((!item.Document && !item.Painted) || item.Opacity <= 0.0f)
 				{
 					continue;
 				}
@@ -476,9 +477,19 @@ namespace Engine
 					continue;
 				}
 
-				auto& document = *item.Document;
-				document.EnsureLayout();
-				Painted entry{ &item, document.Paint(*input.GlyphAtlas) };
+				Painted entry{ &item, {} };
+
+				if (item.Painted)
+				{
+					entry.Paint = *item.Painted;
+				}
+				else
+				{
+					auto& document = *item.Document;
+					document.EnsureLayout();
+					entry.Paint = document.Paint(*input.GlyphAtlas);
+				}
+
 				layers.push_back(item.Layer);
 
 				for (const auto& quad : entry.Paint)
@@ -495,10 +506,33 @@ namespace Engine
 
 			std::sort(layers.begin(), layers.end());
 			layers.erase(std::unique(layers.begin(), layers.end()), layers.end());
-			std::vector<Swim::UI::UiPaintQuad> subset;
+			// Consecutive items draw in one pass (one barrier on the target, not one per document);
+			// a blur between layers or a change of depth starts the next.
+			std::deque<std::vector<Swim::UI::UiPaintQuad>> subsets;
+			std::vector<R::UiRenderFrame> batch;
+			const auto flush = [&]
+			{
+				if (batch.empty())
+				{
+					return;
+				}
+
+				if (I.ui->RecordBatch(graph, batch, program, I.bindless->GetTable()))
+				{
+					stats.UiQuads += I.ui->GetStats().Quads;
+				}
+
+				batch.clear();
+				subsets.clear();
+			};
 
 			for (const auto layer : layers)
 			{
+				if (blurPending && layer > *settings.Blur.AfterUiLayer)
+				{
+					flush();
+				}
+
 				blurBefore(layer);
 
 				for (const auto& entry : painted)
@@ -508,7 +542,7 @@ namespace Engine
 
 					if (entry.Layered)
 					{
-						subset.clear();
+						auto& subset = subsets.emplace_back();
 
 						for (const auto& quad : entry.Paint)
 						{
@@ -553,12 +587,16 @@ namespace Engine
 					uiFrame.Glint.Sampler = glint.Source[2];
 					uiFrame.Glint.Time = glint.Motion[3] * glint.Extra[3];
 
-					if (I.ui->Record(graph, uiFrame, program, I.bindless->GetTable()))
+					if (!batch.empty() && batch.front().Depth != uiFrame.Depth)
 					{
-						stats.UiQuads += I.ui->GetStats().Quads;
+						flush();
 					}
+
+					batch.push_back(uiFrame);
 				}
 			}
+
+			flush();
 		}
 
 		if (blurPending)

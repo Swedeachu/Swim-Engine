@@ -13,6 +13,8 @@ static const uint StandardMaterialFlagAlphaBlend = 1u << 2; // Drawn by the sort
 static const uint StandardMaterialFlagPixelArt = 1u << 3;
 // With StandardMaterialFlagPixelArt: smooth minification (PixelArtSampleSmooth) instead of nearest texels.
 static const uint StandardMaterialFlagPixelArtSmooth = 1u << 4;
+// The emission takes a fixed directional shade (StandardMaterialParameters::EmissiveShade).
+static const uint StandardMaterialFlagEmissiveShade = 1u << 5;
 
 struct StandardMaterialParameters
 {
@@ -31,17 +33,23 @@ struct StandardMaterialParameters
 	uint MaterialSampler;
 	uint Flags;
 	float GlintIntensity; // > 0: the view's glint (ForwardView::Glint) is added to the emission, scaled by it.
+	// The base colour and emissive texels mixed toward rgb by a, before the factors apply.
+	float4 OverlayColor;
+	// With StandardMaterialFlagEmissiveShade: the emission times (x + (1 - x)(1 + n.y) / 2 + y n.x^2 +
+	// z n.z^2) to the power w, n the world normal (a fixed light from above with side terms; w turns
+	// a display-referred shade linear).
+	float4 EmissiveShade;
 };
 
-// The same 80-byte record as five rows. Programs near the GPU-assisted validation budget
+// The same 112-byte record as seven rows. Programs near the GPU-assisted validation budget
 // bind StructuredBuffer<StandardMaterialRows> and copy a record in one loop: one
 // instrumented load instead of one per field.
 struct StandardMaterialRows
 {
-	float4 Rows[5];
+	float4 Rows[7];
 };
 
-StandardMaterialParameters StandardMaterialFromRows(float4 rows[5])
+StandardMaterialParameters StandardMaterialFromRows(float4 rows[7])
 {
 	StandardMaterialParameters material;
 	material.BaseColorFactor = rows[0];
@@ -59,6 +67,8 @@ StandardMaterialParameters StandardMaterialFromRows(float4 rows[5])
 	material.MaterialSampler = asuint(rows[4].y);
 	material.Flags = asuint(rows[4].z);
 	material.GlintIntensity = rows[4].w;
+	material.OverlayColor = rows[5];
+	material.EmissiveShade = rows[6];
 	return material;
 }
 

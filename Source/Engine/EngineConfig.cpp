@@ -296,6 +296,7 @@ namespace Engine
 					else
 					{
 						config.Window.Width = static_cast<std::uint32_t>(pixels);
+						config.SizeGiven = true;
 					}
 				} },
 			{ "--height",
@@ -310,6 +311,7 @@ namespace Engine
 					else
 					{
 						config.Window.Height = static_cast<std::uint32_t>(pixels);
+						config.SizeGiven = true;
 					}
 				} },
 			{ "--input",
@@ -362,6 +364,7 @@ namespace Engine
 					{
 						config.Window.Width = static_cast<std::uint32_t>(w);
 						config.Window.Height = static_cast<std::uint32_t>(h);
+						config.SizeGiven = true;
 					}
 				} },
 			{ "--audio",

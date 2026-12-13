@@ -54,6 +54,7 @@ namespace Swim::UI
 {
 
 	class UiDocument;
+	struct UiPaintQuad;
 
 }
 
@@ -105,6 +106,9 @@ namespace Engine
 	struct UiDrawItem
 	{
 		Swim::UI::UiDocument* Document = nullptr; // Laid out this frame.
+		// Set: the document's paint, taken before the frame went to the render job, which draws it
+		// instead of painting the document (pipelined, the next frame changes the document meanwhile).
+		std::optional<std::span<const Swim::UI::UiPaintQuad>> Painted;
 		float DpiScale = 1.0f;
 		float OffsetX = 0.0f; // Screen overlays: framebuffer pixels.
 		float OffsetY = 0.0f;

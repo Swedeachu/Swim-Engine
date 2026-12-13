@@ -59,6 +59,14 @@ namespace Engine
 		float NormalScale = 1.0f;
 		// Enchanted-style sheen (RenderSettings::Glint): 0 none, 1 full; e.g. lower for armour.
 		float Glint = 0.0f;
+		// The base colour and emissive texels mixed toward rgb by a (a flat tint, such as a hit
+		// flash); a 0 leaves them as they are.
+		std::array<float, 4> Overlay{ 0, 0, 0, 0 };
+		// When EmissiveShaded: the emission times (x + (1 - x)(1 + n.y) / 2 + y n.x^2 + z n.z^2) to the
+		// power w, for the world normal n (a fixed light from above, so a model lit only by its
+		// emission keeps its shape; w turns a display-referred shade linear).
+		bool EmissiveShaded = false;
+		std::array<float, 4> EmissiveShade{ 1, 0, 0, 1 };
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> BaseColorTexture;
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> MetallicRoughnessTexture;
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> NormalTexture;

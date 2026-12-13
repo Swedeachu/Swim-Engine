@@ -97,6 +97,12 @@ namespace Swim::Render
 		std::optional<GraphPass> Record(
 			RenderGraph& graph, const UiRenderFrame& frame, const UiRenderProgram& program, Rhi::DescriptorTable& bindless);
 
+		// Several frames into one pass (one upload, one barrier): they share the target, its mip and
+		// depth, and only the first may clear; each keeps its own constants. Same checks as Record;
+		// the stats and last quads cover the whole batch, the last constants are the first frame's.
+		std::optional<GraphPass> RecordBatch(
+			RenderGraph& graph, std::span<const UiRenderFrame> frames, const UiRenderProgram& program, Rhi::DescriptorTable& bindless);
+
 		// The instances of the last Record, for diagnostics and reference comparisons.
 		const std::vector<GpuUiQuad>& GetLastQuads() const { return lastQuads; }
 

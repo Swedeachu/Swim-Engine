@@ -77,6 +77,7 @@ namespace Swim::Render::StandardPbr
 	// ...unless this is also set: then minified texels use the trilinear anisotropic sampler,
 	// chosen by the uv derivatives (PixelArtSampleSmooth).
 	inline constexpr std::uint32_t FlagPixelArtSmooth = 1u << 4;
+	inline constexpr std::uint32_t FlagEmissiveShade = 1u << 5;
 	// glTF alphaMode BLEND: the pixel is blended over what is behind it with its
 	// alpha (Clustered Forward+ draws these in the sorted transparent pass, item 67).
 	inline constexpr std::uint32_t FlagAlphaBlend = 1u << 2;

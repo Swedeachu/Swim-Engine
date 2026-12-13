@@ -11,7 +11,7 @@ namespace Swim::Render
 	// Shaders/Slang/Materials/StandardMaterialParameters.slang; the tests prove this
 	// hand-written layout equals the compiled shader's reflection, so the runtime
 	// does not need the shader compiler to create it.
-	inline constexpr std::uint32_t StandardMaterialRecordSize = 80;
+	inline constexpr std::uint32_t StandardMaterialRecordSize = 112;
 
 	MaterialTemplateDesc StandardMaterialTemplateDesc();
 

@@ -55,6 +55,7 @@ namespace Engine
 		// Given on the command line: these win over the saved window_mode / window_display for the run.
 		bool WindowModeGiven = false;
 		bool DisplayGiven = false;
+		bool SizeGiven = false; // --width, --height or --size: the app keeps that window size.
 		PresentMode Present{ PresentMode::Window };
 		// One of Playing, Paused or Stopped.
 		EngineState InitialState{ EngineState::Playing };

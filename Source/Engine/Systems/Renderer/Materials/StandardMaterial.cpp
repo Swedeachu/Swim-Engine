@@ -27,6 +27,8 @@ namespace Swim::Render
 			{ "MaterialSampler", T::SamplerIndex, 68 },
 			{ "Flags", T::Uint, 72 },
 			{ "GlintIntensity", T::Float, 76 },
+			{ "OverlayColor", T::Float4, 80 },
+			{ "EmissiveShade", T::Float4, 96 },
 		};
 		return desc;
 	}

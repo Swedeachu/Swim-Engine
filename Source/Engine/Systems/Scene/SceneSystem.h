@@ -84,8 +84,10 @@ namespace Engine
 
 		int Init() override;
 
-		// Applies deferred scene switches/resets and starts transform tracking.
-		void BeginFrame();
+		// Applies deferred scene switches/resets and starts transform tracking. Pass false when an
+		// extraction reads the moved transforms: the caller then restarts tracking right after it
+		// (Scene::BeginFrameTransformTracking), so no move is dropped.
+		void BeginFrame(bool startTransformTracking = true);
 
 		void Update(double dt) override;
 

@@ -128,7 +128,7 @@ SWIM_TEST("ShaderCompiler.ShadowLayout", "DepthProgramsMatchTheBindingContract")
 		SWIM_REQUIRE_EQUAL(program->Interface.PushConstants.size(), std::size_t(1));
 		SWIM_CHECK_EQUAL(program->Interface.PushConstants[0].Size, B::PushConstantBytes);
 		CheckShadowView(Parameter(*program, "Views"));
-		SWIM_CHECK_EQUAL(Parameter(*program, "Materials").ElementSize, 80u);
+		SWIM_CHECK_EQUAL(Parameter(*program, "Materials").ElementSize, 112u);
 	}
 
 	const auto forward = Load(SWIM_FORWARD_OPAQUE_REFLECTION_PATH);
