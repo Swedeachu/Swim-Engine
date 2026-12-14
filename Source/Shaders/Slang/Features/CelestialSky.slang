@@ -389,8 +389,15 @@ void computeMain(uint3 dispatchId : SV_DispatchThreadID)
 		const float3 galactic =
 			float3(dot(params.StarToGalaxy[0].xyz, star), dot(params.StarToGalaxy[1].xyz, star), dot(params.StarToGalaxy[2].xyz, star));
 		const float2 deep = CelestialToEquirect(galactic);
-		const float3 band = DeepSky.SampleLevel(LinearRepeat, float2(deep.x, deep.y * 0.5), 0.0).rgb;
-		const float3 objects = DeepSky.SampleLevel(LinearRepeat, float2(deep.x, deep.y * 0.5 + 0.5), 0.0).rgb;
+		// The bake is magnified (a texel spans several pixels at usual fields of view): Catmull-Rom
+		// keeps the band's structure crisp where bilinear showed the bake's texel grid as soft
+		// blocks. Each map keeps its taps in its own half; longitude wraps (repeat sampler).
+		const float2 bake = float2(CELESTIAL_BAKE_WIDTH, CELESTIAL_BAKE_WIDTH);
+		const float halfTexel = 0.5 / float(CELESTIAL_BAKE_WIDTH);
+		const float3 band = max(FeatureSampleCatmullRom(DeepSky, LinearRepeat, float2(deep.x, deep.y * 0.5), bake, float2(-1.0e6, halfTexel),
+			float2(1.0e6, 0.5 - halfTexel)).rgb, float3(0.0, 0.0, 0.0));
+		const float3 objects = max(FeatureSampleCatmullRom(DeepSky, LinearRepeat, float2(deep.x, deep.y * 0.5 + 0.5), bake,
+			float2(-1.0e6, 0.5 + halfTexel), float2(1.0e6, 1.0 - halfTexel)).rgb, float3(0.0, 0.0, 0.0));
 		sky += (band * params.Night.z + objects * params.Night.w) * params.Stars.z * 0.12;
 		for (uint i = 0; i < 4u; ++i)
 		{

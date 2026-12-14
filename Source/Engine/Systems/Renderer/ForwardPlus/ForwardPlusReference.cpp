@@ -2,6 +2,7 @@
 #include "Engine/Systems/Renderer/ClusteredLighting/ClusterReference.h"
 #include "Engine/Systems/Renderer/Lights/LightDesc.h"
 #include "Engine/Systems/Renderer/Lights/LightMath.h"
+#include "Engine/Systems/Renderer/ScreenSpace/DistanceFog.h"
 
 #include <algorithm>
 #include <cmath>
@@ -70,6 +71,23 @@ namespace Swim::Render
 		}
 
 		std::copy(view.GlintSource.begin(), view.GlintSource.end(), record.GlintSource);
+
+		// Non-finite fog values turn the fog off (opacity 0) rather than poisoning every pixel.
+		const bool fogFinite = finite(view.SurfaceFog) && (!view.SurfaceFogSky || finite(*view.SurfaceFogSky));
+
+		if (fogFinite && view.SurfaceFog[3] > 0.0f)
+		{
+			std::copy(view.SurfaceFog.begin(), view.SurfaceFog.end(), record.SurfaceFog);
+			record.SurfaceFog[3] = std::min(view.SurfaceFog[3], 1.0f);
+			record.SurfaceFogCurve[0] = view.SurfaceFogCurve;
+
+			if (view.SurfaceFogSky)
+			{
+				std::copy(view.SurfaceFogSky->begin(), view.SurfaceFogSky->end(), record.SurfaceFogSky);
+				record.Flags |= ForwardViewFlagSurfaceFogSky;
+			}
+		}
+
 		return record;
 	}
 
@@ -394,6 +412,51 @@ namespace Swim::Render::ForwardPlus
 		const auto& record = records[ClusterIndexFor(grid, pixelX, pixelY, viewDepth)];
 		const auto color = Clustering::HeatmapColor(record.Count, record.RawCount, grid.Limits[2]);
 		return color[3] > 0.0f ? color : Float4{ 0, 0, 0, 1 };
+	}
+
+	float SurfaceFogAmount(const ForwardViewRecord& view, const Float3& position)
+	{
+		const float opacity = view.SurfaceFog[3];
+
+		if (!(opacity > 0.0f))
+		{
+			return 0.0f;
+		}
+
+		const Float3 d{ position[0] - view.CameraPosition[0], position[1] - view.CameraPosition[1], position[2] - view.CameraPosition[2] };
+		const float distance = std::sqrt(Dot(d, d));
+		return opacity *
+			Engine::DistanceFogShape(static_cast<Engine::FogCurve>(view.SurfaceFogCurve[0]), view.SurfaceFog[4], view.SurfaceFog[5],
+				view.SurfaceFog[6], view.SurfaceFog[7], distance);
+	}
+
+	Float3 SurfaceFogColor(const ForwardViewRecord& view, const Float3& position)
+	{
+		if ((view.Flags & ForwardViewFlagSurfaceFogSky) == 0)
+		{
+			return { view.SurfaceFog[0], view.SurfaceFog[1], view.SurfaceFog[2] };
+		}
+
+		const float* sky = view.SurfaceFogSky;
+		Float3 d{ position[0] - view.CameraPosition[0], position[1] - view.CameraPosition[1], position[2] - view.CameraPosition[2] };
+		const float length = std::sqrt(Dot(d, d));
+		d = length > 1.0e-6f ? Float3{ d[0] / length, d[1] / length, d[2] / length } : Float3{ 0.0f, 0.0f, -1.0f };
+		const float c = std::cos(sky[7]);
+		const float s = std::sin(sky[7]);
+		d = { c * d[0] - s * d[2], d[1], s * d[0] + c * d[2] };
+		const float up = std::clamp(d[1], -1.0f, 1.0f);
+		const float falloff = up >= 0.0f ? 2.0f : std::max(sky[11], 1.0f);
+		const float blend = 1.0f - std::pow(1.0f - std::abs(up), falloff);
+		const float lobe = std::pow(std::max(d[0] * sky[16] + d[1] * sky[17] + d[2] * sky[18], 0.0f), std::max(sky[15], 1.0f));
+		Float3 color{};
+
+		for (int i = 0; i < 3; ++i)
+		{
+			const float end = up >= 0.0f ? sky[i] : sky[8 + i];
+			color[i] = (sky[4 + i] + (end - sky[4 + i]) * blend + sky[12 + i] * lobe) * sky[3];
+		}
+
+		return color;
 	}
 
 	Float4 Over(const Float4& source, const Float4& destination)

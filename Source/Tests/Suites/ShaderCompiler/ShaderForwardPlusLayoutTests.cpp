@@ -138,9 +138,15 @@ SWIM_TEST("ShaderCompiler.ForwardPlusLayout", "DrawProgramsMatchTheBindingContra
 		SWIM_CHECK_EQUAL(offsets.at("PrefilteredMipCount"), std::uint32_t(offsetof(Render::ForwardViewRecord, PrefilteredMipCount)));
 		SWIM_CHECK_EQUAL(offsets.at("Flags"), std::uint32_t(offsetof(Render::ForwardViewRecord, Flags)));
 		SWIM_CHECK_EQUAL(offsets.at("DebugMode"), std::uint32_t(offsetof(Render::ForwardViewRecord, DebugMode)));
-		SWIM_CHECK_EQUAL(view.ElementSize, 288u); // Item 75 appended the previous matrix and jitter, then the glint.
+		// Item 75 appended the previous matrix and jitter, then the glint and the surface fog.
+		SWIM_CHECK_EQUAL(view.ElementSize, 416u);
 		SWIM_CHECK_EQUAL(offsets.at("PreviousViewProjection"), std::uint32_t(offsetof(Render::ForwardViewRecord, PreviousViewProjection)));
 		SWIM_CHECK_EQUAL(offsets.at("JitterOverlay"), std::uint32_t(offsetof(Render::ForwardViewRecord, Jitter)));
+		SWIM_CHECK_EQUAL(offsets.at("Glint.ColorA"), std::uint32_t(offsetof(Render::ForwardViewRecord, Glint)));
+		// The surface fog's rows: the distance fog, its curve, then the sky (ForwardSurfaceFogRowCount).
+		SWIM_CHECK_EQUAL(offsets.at("SurfaceFog"), std::uint32_t(offsetof(Render::ForwardViewRecord, SurfaceFog)));
+		SWIM_CHECK_EQUAL(offsetof(Render::ForwardViewRecord, SurfaceFogCurve), offsetof(Render::ForwardViewRecord, SurfaceFog) + 32u);
+		SWIM_CHECK_EQUAL(offsetof(Render::ForwardViewRecord, SurfaceFogSky), offsetof(Render::ForwardViewRecord, SurfaceFog) + 48u);
 		SWIM_CHECK_EQUAL(Parameter(*program, "Materials").ElementSize, 112u);
 		SWIM_CHECK_EQUAL(Parameter(*program, "Grid").ElementSize, 128u);
 	}

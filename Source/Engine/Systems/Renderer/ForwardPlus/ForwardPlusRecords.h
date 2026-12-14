@@ -25,6 +25,9 @@ namespace Swim::Render
 	// their coverage to colour alpha (and keep partly covered texels) instead of discarding
 	// at the cutoff, so cutout edges are antialiased.
 	inline constexpr std::uint32_t ForwardViewFlagAlphaToCoverage = 1u << 3;
+	// Surface fog fades into the procedural sky seen behind each surface (SurfaceFogSky)
+	// instead of its constant colour (RenderSettings::SurfaceFogIntoSky).
+	inline constexpr std::uint32_t ForwardViewFlagSurfaceFogSky = 1u << 4;
 
 	// ForwardViewRecord::DebugMode.
 	enum class ForwardPlusDebugMode : std::uint32_t
@@ -35,7 +38,7 @@ namespace Swim::Render
 		ClusterHeatmap = 1,
 	};
 
-	// ForwardPlusRecords.slang's ForwardView (std430, 288 bytes): one per view.
+	// ForwardPlusRecords.slang's ForwardView (std430, 416 bytes): one per view.
 	struct ForwardViewRecord
 	{
 		float ViewProjection[16] = {}; // Row-major rows (clip = M * world), unjittered.
@@ -59,9 +62,20 @@ namespace Swim::Render
 		// Engine::GpuGlint (Features/Glint.h): the sheen of materials with a glint intensity.
 		float Glint[16] = {};
 		std::uint32_t GlintSource[4] = {};
+		// The slang ForwardView::SurfaceFog rows (ForwardSurfaceFogRowCount = 8 float4s, these three
+		// fields). Engine::GpuDistanceFog (ScreenSpace/DistanceFog.h, PackDistanceFog of
+		// RenderSettings::SurfaceFog): colour + max opacity (0: off) and start, end, density,
+		// exponent; then the curve. Standard-material surfaces except overlay objects fade by
+		// their distance from CameraPosition.
+		float SurfaceFog[8] = {};
+		std::uint32_t SurfaceFogCurve[4] = {};
+		// With ForwardViewFlagSurfaceFogSky, the procedural sky the fog fades into (as the sky
+		// background draws it): zenith + intensity, horizon + rotation (radians about +Y),
+		// ground + ground falloff, sun colour + sharpness, sun direction (unit) + unused.
+		float SurfaceFogSky[20] = {};
 	};
 
-	static_assert(sizeof(ForwardViewRecord) == 288);
+	static_assert(sizeof(ForwardViewRecord) == 416);
 
 	// ForwardTransparentSort.slang's scratch entry (16 bytes).
 	struct ForwardSortEntry

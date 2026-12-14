@@ -429,6 +429,11 @@ namespace Engine
 		std::uint32_t frameWidth = in.Width;
 		std::uint32_t frameHeight = in.Height;
 
+		if (in.Input.Capture && in.Input.CaptureScene)
+		{
+			out.Capture = R::AddTextureReadback(graph, "Scene capture", postOutput, { 0, {}, {}, { frameWidth, frameHeight, 1 } });
+		}
+
 		if (in.Viewport)
 		{
 			// A main viewport: world panels go on the scene, the scene is scaled into its rect of a
@@ -453,7 +458,7 @@ namespace Engine
 
 		lap("Build: UI");
 		// --- Capture and presentation -------------------------------------------------
-		if (in.Input.Capture)
+		if (in.Input.Capture && !in.Input.CaptureScene)
 		{
 			out.Capture = R::AddTextureReadback(graph, "Frame capture", postOutput, { 0, {}, {}, { frameWidth, frameHeight, 1 } });
 		}
@@ -777,10 +782,13 @@ namespace Engine
 		stats.SkippedFrames += frame.Valid ? 0 : 1;
 		lap("Present");
 
-		if (built.Capture && ReadCapture(device.GetExecutor(), *built.Capture, width, height, capture))
+		const std::uint32_t readWidth = input.CaptureScene ? sceneWidth : width;
+		const std::uint32_t readHeight = input.CaptureScene ? sceneHeight : height;
+
+		if (built.Capture && ReadCapture(device.GetExecutor(), *built.Capture, readWidth, readHeight, capture))
 		{
-			captureWidth = width;
-			captureHeight = height;
+			captureWidth = readWidth;
+			captureHeight = readHeight;
 		}
 
 		I.FillFrameStats(stats, width, height);

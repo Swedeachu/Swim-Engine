@@ -139,6 +139,9 @@ namespace Engine
 		std::span<const UiDrawItem> Ui;
 		Swim::Text::GlyphAtlas* GlyphAtlas = nullptr; // Required when Ui is not empty (painting adds glyphs).
 		bool Capture = false;						  // Read the finished frame back (GetCapture).
+		// With Capture: the scene's picture at its own size (SceneSize, or the viewport's) without
+		// the screen UI, instead of the window's frame.
+		bool CaptureScene = false;
 		// Where the scene (sky, terrain, post, screen effects, fades) is drawn in the window
 		// (CameraSystem::GetMainViewport); the UI covers the whole window. Camera.Aspect should
 		// match it. While it is resized the scene keeps its size for a few frames (ViewportSizer).

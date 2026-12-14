@@ -333,7 +333,8 @@ namespace Engine
 
 		const bool accumulate = temporal && history[0] && history[1];
 		const bool continued = accumulate && !view.Cut && historyFrame != ~0u && historyFrame + 1u == view.Frame;
-		params.Output[3] = continued ? 1u : 0u;
+		// Bit 0: the history continues; bit 1: the march jitters its rays for the accumulation.
+		params.Output[3] = (continued ? 1u : 0u) | (accumulate ? 2u : 0u);
 		const auto buffer = graph.CreateUpload(std::as_bytes(std::span(&params, 1)), "Cloud params", Swim::Rhi::BufferUsage::Storage, 16);
 		const auto clouds = context.CreateTexture(Swim::Rhi::Format::RGBA16Float, width, height, "Clouds");
 		context.Compute("VolumetricCloudsMarch")

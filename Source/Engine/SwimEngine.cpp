@@ -912,7 +912,7 @@ namespace Engine
 		return root.empty() ? std::filesystem::path() : root / file;
 	}
 
-	bool SwimEngine::RequestCapture(std::filesystem::path path)
+	bool SwimEngine::RequestCapture(std::filesystem::path path, bool sceneOnly)
 	{
 		if (!frameRenderer)
 		{
@@ -920,6 +920,7 @@ namespace Engine
 		}
 
 		pendingCapture = std::move(path);
+		pendingCaptureScene = sceneOnly;
 		return true;
 	}
 
@@ -1585,6 +1586,7 @@ namespace Engine
 
 		const bool finalFrame = config.MaxFrames != 0 && totalFrames + 1 >= config.MaxFrames;
 		input.Capture = !pendingCapture.empty() || (finalFrame && !config.CapturePath.empty());
+		input.CaptureScene = !pendingCapture.empty() && pendingCaptureScene;
 
 
 		frameRenderer->ExtractFeatures();
@@ -1658,6 +1660,7 @@ namespace Engine
 				}
 
 				pendingCapture.clear();
+				pendingCaptureScene = false;
 			}
 
 			failedFrames = 0;

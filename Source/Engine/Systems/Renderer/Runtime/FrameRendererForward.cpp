@@ -344,6 +344,46 @@ namespace Engine
 		}
 
 		forwardFrame.View.GlintSource = in.Glint.Source;
+
+		// RenderSettings::SurfaceFog (off: all zero, the shaders skip it).
+		{
+			const auto fog = PackDistanceFog(settings.SurfaceFog);
+
+			for (std::size_t i = 0; i < 4; ++i)
+			{
+				forwardFrame.View.SurfaceFog[i] = fog.ColorOpacity[i];
+				forwardFrame.View.SurfaceFog[4 + i] = fog.Range[i];
+			}
+
+			forwardFrame.View.SurfaceFogCurve = fog.Curve;
+			forwardFrame.View.SurfaceFogSky.reset();
+
+			// Into the sky: the procedural background exactly as RecordSky packs it (a cube map sky
+			// cannot be evaluated here, so the fog keeps its colour).
+			if (settings.SurfaceFog.Enabled && settings.SurfaceFogIntoSky && settings.SkyBackground && I.skyCubeFaces.empty())
+			{
+				const auto& sky = settings.Sky;
+				const auto sun = Normalized(sky.SunDirection);
+				const auto& ground = settings.SkyBackgroundGround ? *settings.SkyBackgroundGround : sky.GroundColor;
+				std::array<float, 20> rows{};
+
+				for (std::size_t c = 0; c < 3; ++c)
+				{
+					rows[c] = sky.ZenithColor[c];
+					rows[4 + c] = sky.HorizonColor[c];
+					rows[8 + c] = ground[c];
+					rows[12 + c] = sky.SunColor[c];
+					rows[16 + c] = sun[c];
+				}
+
+				rows[3] = sky.Intensity * settings.EnvironmentIntensity;
+				rows[7] = settings.EnvironmentRotation;
+				rows[11] = sky.GroundFalloff;
+				rows[15] = std::max(sky.SunSharpness, 1.0f);
+				forwardFrame.View.SurfaceFogSky = rows;
+			}
+		}
+
 		forwardFrame.View.EnvironmentIntensity = settings.EnvironmentIntensity;
 		forwardFrame.View.EnvironmentRotation = settings.EnvironmentRotation;
 		forwardFrame.View.DebugMode = settings.Debug;

@@ -2,6 +2,7 @@
 #include "Engine/Systems/Renderer/ForwardPlus/ForwardPlusReference.h"
 #include "Engine/Systems/Renderer/Lights/LightDesc.h"
 #include "Engine/Systems/Renderer/Lights/LightMath.h"
+#include "Engine/Systems/Renderer/ScreenSpace/DistanceFog.h"
 #include "Engine/Systems/Renderer/Visibility/RenderViewDesc.h"
 #include "Tests/Fixtures/ClusterFixture.h"
 #include "Tests/Framework/Test.h"
@@ -484,6 +485,65 @@ SWIM_TEST("Render.ForwardPlus.Reference", "ViewRecordsNormalizeAndValidate")
 	bad = view;
 	bad.DebugMode = static_cast<ForwardPlusDebugMode>(9);
 	SWIM_CHECK_THROWS(BuildForwardViewRecord(bad, 1, 1, false), std::invalid_argument);
+}
+
+SWIM_TEST("Render.ForwardPlus.Reference", "SurfaceFogFollowsTheDistanceFromTheCamera")
+{
+	// Off by default: no fog anywhere, no flag.
+	const auto plain = BuildForwardViewRecord(ForwardPlusView{}, 1, 1, false);
+	SWIM_CHECK(plain.SurfaceFog[3] == 0.0f);
+	SWIM_CHECK(Fp::SurfaceFogAmount(plain, { 0, 0, -5000 }) == 0.0f);
+
+	Engine::DistanceFogSettings settings;
+	settings.Enabled = true;
+	settings.Curve = Engine::FogCurve::Linear;
+	settings.Color = { 0.1f, 0.2f, 0.4f };
+	settings.StartDistance = 10.0f;
+	settings.EndDistance = 30.0f;
+	settings.MaxOpacity = 0.8f;
+	const auto gpu = Engine::PackDistanceFog(settings);
+	ForwardPlusView view;
+	view.CameraPosition = { 1, 2, 3 };
+
+	for (int i = 0; i < 4; ++i)
+	{
+		view.SurfaceFog[i] = gpu.ColorOpacity[i];
+		view.SurfaceFog[4 + i] = gpu.Range[i];
+	}
+
+	view.SurfaceFogCurve = gpu.Curve;
+	const auto record = BuildForwardViewRecord(view, 1, 1, false);
+	SWIM_CHECK_EQUAL(record.Flags & ForwardViewFlagSurfaceFogSky, 0u);
+	// Spherical: the same distance in any direction fogs the same, whatever the view axis.
+	const auto at = [&](float x, float y, float z)
+	{
+		return Fp::SurfaceFogAmount(record, { 1 + x, 2 + y, 3 + z });
+	};
+	SWIM_CHECK(at(0, 0, -5) == 0.0f);
+	SWIM_CHECK(std::abs(at(0, 0, -20) - 0.4f) < 1.0e-5f);
+	SWIM_CHECK(std::abs(at(20, 0, 0) - 0.4f) < 1.0e-5f);
+	SWIM_CHECK(std::abs(at(12, 16, 0) - 0.4f) < 1.0e-5f);
+	SWIM_CHECK(std::abs(at(0, -400, 0) - 0.8f) < 1.0e-5f);
+	const auto color = Fp::SurfaceFogColor(record, { 0, 0, 0 });
+	SWIM_CHECK(color[0] == 0.1f && color[1] == 0.2f && color[2] == 0.4f);
+
+	// Into the sky: the horizon colour level with the camera, the zenith straight up, scaled by
+	// the intensity (no sun lobe here: the sun is below).
+	view.SurfaceFogSky = std::array<float, 20>{ 0.0f, 0.0f, 1.0f, 2.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+		4.0f, 0.0f, -1.0f, 0.0f, 0.0f };
+	const auto sky = BuildForwardViewRecord(view, 1, 1, false);
+	SWIM_CHECK_EQUAL(sky.Flags & ForwardViewFlagSurfaceFogSky, ForwardViewFlagSurfaceFogSky);
+	const auto horizon = Fp::SurfaceFogColor(sky, { 1 + 50, 2, 3 });
+	const auto zenith = Fp::SurfaceFogColor(sky, { 1, 2 + 50, 3 });
+	SWIM_CHECK(std::abs(horizon[0] - 2.0f) < 1.0e-5f && std::abs(horizon[2]) < 1.0e-5f);
+	SWIM_CHECK(std::abs(zenith[2] - 2.0f) < 1.0e-5f && std::abs(zenith[0]) < 1.0e-5f);
+
+	// Non-finite fog turns it off rather than poisoning the frame.
+	auto bad = view;
+	bad.SurfaceFog[5] = NAN;
+	const auto off = BuildForwardViewRecord(bad, 1, 1, false);
+	SWIM_CHECK(off.SurfaceFog[3] == 0.0f);
+	SWIM_CHECK_EQUAL(off.Flags & ForwardViewFlagSurfaceFogSky, 0u);
 }
 
 SWIM_TEST("Render.ForwardPlus.Reference", "MotionVectorsFollowObjectAndCameraMotion")

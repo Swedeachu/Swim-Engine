@@ -196,8 +196,9 @@ namespace Engine
 
 		void SaveUserConfig();
 
-		// Saves the next rendered frame (binary PPM). False without a renderer.
-		bool RequestCapture(std::filesystem::path path);
+		// Saves the next rendered frame (binary PPM), or only the scene at its own size without
+		// the screen UI (RenderFrameInput::CaptureScene). False without a renderer.
+		bool RequestCapture(std::filesystem::path path, bool sceneOnly = false);
 
 	  private:
 
@@ -327,6 +328,7 @@ namespace Engine
 		std::uint32_t surfaceWidth{ 1280 };
 		std::uint32_t surfaceHeight{ 720 };
 		std::filesystem::path pendingCapture;
+		bool pendingCaptureScene = false;
 		// capture.sequence: consecutive frames written as <prefix>_<n>.ppm (frame-by-frame debugging).
 		std::string captureSequencePrefix;
 		std::uint64_t captureSequenceStart = 0; // The first frame (totalFrames) to capture.

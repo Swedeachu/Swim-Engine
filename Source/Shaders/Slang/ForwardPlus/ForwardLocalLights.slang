@@ -125,6 +125,18 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 			}
 		}
 	}
+	// The opaque pass already faded the rest of this surface's light into the surface fog: these
+	// lights keep the same clear share. Overlay objects (their depth range starts at
+	// ForwardOverlayDepth, where scene surfaces lie only right at the near plane) never fog.
+	if (depth < ForwardOverlayDepth)
+	{
+		float4 fog[ForwardSurfaceFogRowCount];
+		for (uint i = 0; i < ForwardSurfaceFogRowCount; ++i)
+		{
+			fog[i] = Views[0].SurfaceFog[i];
+		}
+		sum *= 1.0 - ForwardSurfaceFogAmount(fog, view.CameraPosition, position);
+	}
 	if (any(sum > float3(0.0, 0.0, 0.0)))
 	{
 		const int2 pixel = int2(id.xy);

@@ -41,6 +41,13 @@ namespace Swim::Render
 		// Engine::GpuGlint (PackGlint): ColorA, ColorB, Motion, Extra; then Source.
 		std::array<float, 16> Glint{};
 		std::array<std::uint32_t, 4> GlintSource{};
+		// Engine::GpuDistanceFog (PackDistanceFog of RenderSettings::SurfaceFog): ColorOpacity
+		// and Range, then Curve. All zero (the default) is no fog.
+		std::array<float, 8> SurfaceFog{};
+		std::uint32_t SurfaceFogCurve = 0;
+		// The procedural sky the fog fades into instead of its colour (ForwardViewRecord::
+		// SurfaceFogSky's layout), when set: sets ForwardViewFlagSurfaceFogSky.
+		std::optional<std::array<float, 20>> SurfaceFogSky;
 	};
 
 	// Throws std::invalid_argument for a non-finite matrix/position/jitter, a zero forward
@@ -156,6 +163,14 @@ namespace Swim::Render::ForwardPlus
 
 	SpecularTerms SpecularEnvironment(
 		const LightingInputs& inputs, const ForwardViewRecord& view, const StandardPbr::ResolvedSurface& surface, const Float3& position);
+
+	// RenderSettings::SurfaceFog (ForwardSurfaceFogAmount / ForwardSurfaceFogColor in
+	// ForwardPlusRecords.slang): the share of a surface at `position` the fog covers (its curve
+	// at the distance from CameraPosition, 0 while off) and the linear colour it fades into
+	// there (the view's sky along the ray with ForwardViewFlagSurfaceFogSky, else its colour).
+	// The forward passes apply it after Shade to every object but overlay ones.
+	float SurfaceFogAmount(const ForwardViewRecord& view, const Float3& position);
+	Float3 SurfaceFogColor(const ForwardViewRecord& view, const Float3& position);
 
 	// ForwardPlusDebugMode::ClusterHeatmap: the cluster's heatmap color, opaque black
 	// where the cluster has no lights.

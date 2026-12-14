@@ -64,7 +64,9 @@ struct VertexOutput
 	float4 CurrentClip : CURRENT_CLIP;
 	float4 PreviousClip : PREVIOUS_CLIP;
 #endif
-	nointerpolation uint Mirrored : MIRRORED;
+	// Bit 0: the transform mirrors (reversed winding). Bit 1: a RenderObjectFlags::Overlay
+	// object (no surface fog).
+	nointerpolation uint Flags : DRAW_FLAGS;
 };
 
 [shader("vertex")]
@@ -147,7 +149,7 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint drawSlotInp
 	const float4 previousClip = ForwardProject(previousViewProjection, float4(GpuSceneTransformPoint(previous, previousPosition), 1.0));
 	output.PreviousClip = overlay ? ForwardOverlayClip(jitterOverlay.zw, previousClip) : previousClip;
 #endif
-	output.Mirrored = mirrored ? 1u : 0u;
+	output.Flags = (mirrored ? 1u : 0u) | (overlay ? 2u : 0u);
 	return output;
 }
 
@@ -183,7 +185,7 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	const float2 uvDx = ddx(input.Uv);
 	const float2 uvDy = ddy(input.Uv);
 	// ForwardPlus::BuildFrame: the rasterizer's facing, corrected for mirroring transforms.
-	const bool frontFacing = rasterFrontFacing != (input.Mirrored != 0u);
+	const bool frontFacing = rasterFrontFacing != ((input.Flags & 1u) != 0u);
 	// Also after the depth prepass: the prepass wrote no depth where it rejected a culled
 	// face or a masked texel, so the surface behind is there and this fragment (nearer)
 	// passes the GreaterOrEqual test. Without the discard it would be shaded over that
@@ -224,7 +226,12 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 		surface.Emissive += glint * material.GlintIntensity;
 	}
 
-	const ForwardLighting lit = ForwardLightSurface(view, grid, surface, input.WorldPosition, input.Position.xy);
+	ForwardLighting lit = ForwardLightSurface(view, grid, surface, input.WorldPosition, input.Position.xy);
+	// RenderSettings::SurfaceFog, emission included; first-person overlay objects never fog.
+	if ((input.Flags & 2u) == 0u)
+	{
+		ForwardApplySurfaceFog(view, lit, input.WorldPosition);
+	}
 	ShadedPixel pixel;
 	pixel.Specular = lit.Specular;
 	pixel.Reflectance = lit.Reflectance;
@@ -297,7 +304,7 @@ void fragmentMain(VertexOutput input, bool rasterFrontFacing : SV_IsFrontFace)
 	const StandardMaterialParameters material = ForwardMaterial(input.Material);
 	const float2 uvDx = ddx(input.Uv); // Before any discard.
 	const float2 uvDy = ddy(input.Uv);
-	const bool frontFacing = rasterFrontFacing != (input.Mirrored != 0u);
+	const bool frontFacing = rasterFrontFacing != ((input.Flags & 1u) != 0u);
 #if FORWARD_BACK_DEPTH
 	if (frontFacing)
 	{

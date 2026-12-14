@@ -5,11 +5,14 @@
 #define SWIM_FORWARD_PLUS_RECORDS_SLANG
 #include "Features/Glint.slang"
 #include "Materials/StandardMaterialParameters.slang"
+#include "ScreenSpace/DistanceFog.slang"
 
 static const uint ForwardViewFlagEnvironment = 1u << 0;
 static const uint ForwardViewFlagShadows = 1u << 1;
 static const uint ForwardViewFlagBrdfLut = 1u << 2;
 static const uint ForwardViewFlagAlphaToCoverage = 1u << 3;
+static const uint ForwardViewFlagSurfaceFogSky = 1u << 4;
+static const uint ForwardSurfaceFogRowCount = 8; // ForwardView::SurfaceFog.
 static const uint ForwardDebugNone = 0;
 static const uint ForwardDebugClusterHeatmap = 1;
 
@@ -31,6 +34,13 @@ struct ForwardView
 	// objects' clip.xy scale (tan(camera fov / 2) / tan(overlay fov / 2)) and near plane.
 	float4 JitterOverlay;
 	GlintParams Glint; // Materials with GlintIntensity > 0 (RenderSettings::Glint).
+	// RenderSettings::SurfaceFog, the distance fog standard-material surfaces (not overlay
+	// objects) apply to themselves. Rows, so shaders copy them in one loop (each buffer load
+	// site counts toward the GPU-assisted validation budget): 0-1 the Engine::GpuDistanceFog
+	// (ColorOpacity, Range), 2.x its curve (asuint), and with ForwardViewFlagSurfaceFogSky 3-7
+	// the sky it fades into: zenith + intensity, horizon + rotation, ground + ground falloff, sun
+	// colour + sharpness, sun direction.
+	float4 SurfaceFog[ForwardSurfaceFogRowCount];
 };
 
 struct ForwardSortEntry
@@ -62,6 +72,51 @@ float4 ForwardOverlayClip(float2 overlay, float4 clip)
 	const float w = max(clip.w, 1.0e-6);
 	const float depth = ForwardOverlayDepth + (1.0 - ForwardOverlayDepth) * saturate(overlay.y / w);
 	return float4(clip.xy * overlay.x, depth * w, w);
+}
+
+// ForwardView::SurfaceFog's distance fog curve.
+DistanceFog ForwardSurfaceFogCurve(float4 fog[ForwardSurfaceFogRowCount])
+{
+	DistanceFog curve;
+	curve.ColorOpacity = fog[0];
+	curve.Range = fog[1];
+	curve.Curve = asuint(fog[2].x);
+	curve.Pad0 = 0u;
+	curve.Pad1 = 0u;
+	curve.Pad2 = 0u;
+	return curve;
+}
+
+// The share (0..1) of a surface at a world position that RenderSettings::SurfaceFog covers:
+// the fog curve at the surface's distance from the camera (a sphere around the eye, so the
+// fog does not swing as the view turns). 0 while the fog is off. fog: ForwardView::SurfaceFog.
+float ForwardSurfaceFogAmount(float4 fog[ForwardSurfaceFogRowCount], float3 cameraPosition, float3 worldPosition)
+{
+	return fog[0].w > 0.0 ? DistanceFogAmount(ForwardSurfaceFogCurve(fog), length(worldPosition - cameraPosition)) : 0.0;
+}
+
+// The colour surface fog fades into at a world position: the procedural sky behind the surface
+// (the sky background's function, rotated and scaled the same) with ForwardViewFlagSurfaceFogSky
+// in flags (ForwardView::Flags), the fog's own colour otherwise. Linear radiance.
+float3 ForwardSurfaceFogColor(float4 fog[ForwardSurfaceFogRowCount], uint flags, float3 cameraPosition, float3 worldPosition)
+{
+	if ((flags & ForwardViewFlagSurfaceFogSky) == 0)
+	{
+		return fog[0].rgb;
+	}
+	float3 d = worldPosition - cameraPosition;
+	d = dot(d, d) > 1.0e-12 ? normalize(d) : float3(0.0, 0.0, -1.0);
+	const float rotation = fog[4].w;
+	const float c = cos(rotation);
+	const float s = sin(rotation);
+	d = float3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
+	const float up = clamp(d.y, -1.0, 1.0);
+	const float falloff = up >= 0.0 ? 2.0 : max(fog[5].w, 1.0);
+	const float blend = 1.0 - pow(1.0 - abs(up), falloff);
+	const float3 horizon = fog[4].rgb;
+	const float3 end = up >= 0.0 ? fog[3].rgb : fog[5].rgb;
+	const float lobe = pow(max(dot(d, fog[7].xyz), 0.0), max(fog[6].w, 1.0));
+	return (horizon + (end - horizon) * blend + fog[6].rgb * lobe) * fog[3].w;
 }
 
 float ForwardDeterminant(float4 rows[3])

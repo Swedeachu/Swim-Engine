@@ -251,10 +251,12 @@ namespace Engine
 	void SwimEngine::RegisterCaptureCommands()
 	{
 		auto& commands = *commandRegistry;
+		// capture [file] [scene]: scene saves the scene's picture at its own size, without the screen UI.
 		commands.Register("capture",
 			[this](const std::vector<std::string>& arguments)
 			{
-				RequestCapture(arguments.empty() ? std::filesystem::path("capture.ppm") : std::filesystem::path(arguments.front()));
+				RequestCapture(arguments.empty() ? std::filesystem::path("capture.ppm") : std::filesystem::path(arguments.front()),
+					arguments.size() > 1 && arguments[1] == "scene");
 			});
 		// capture.sequence <prefix> <after frames> <count>: captures `count` consecutive frames,
 		// starting `after frames` from now, as <prefix>_000.ppm, <prefix>_001.ppm, ... (temporal

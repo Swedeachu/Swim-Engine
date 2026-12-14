@@ -54,6 +54,18 @@ namespace Engine
 		// about 0.3-1 for a scene that is never dark). Lit and shadowed areas keep their
 		// difference above the floor, and the floor itself is shaded by the normal.
 		float MinimumLight = 0.0f;
+		// Distance fog the standard-material surfaces of the forward passes (opaque and
+		// transparent, emission included) apply to themselves, by their distance from the camera
+		// position, so scene objects fade like geometry that fogs itself (a render feature can
+		// match it with ForwardApplySurfaceFog in ForwardFrame.slang). RenderObjectFlags::Overlay
+		// objects never fog. Colour is linear radiance; distances are metres. Off by default.
+		// Independent of the screen-space scene fog (ScreenSpace.Fog): with that on, leave this off.
+		DistanceFogSettings SurfaceFog{};
+		// With SurfaceFog: fade into the procedural sky drawn behind each surface (Sky, its
+		// intensity, rotation and SkyBackgroundGround, as the sky background draws it) instead of
+		// SurfaceFog.Color. Only while SkyBackground draws the procedural sky; without it, or with
+		// a FrameRenderer::SetSkyCubemap sky, SurfaceFog.Color is used.
+		bool SurfaceFogIntoSky = false;
 		// The sheen of glinting materials (MaterialDesc::Glint) and UI images (UiImage::Glint):
 		// Procedural (enhanced) or Texture (the classic scrolling layers of the texture given to
 		// FrameRenderer::SetGlintTexture), or Off.

@@ -246,6 +246,42 @@ ForwardLighting ForwardLightSurface(StandardPbrSurface surface, float3 worldPosi
 	return ForwardLightSurface(Views[0], Grid[0], surface, worldPosition, pixel);
 }
 
+// ForwardView::SurfaceFog of this frame's view, copied in one loop (one buffer load site).
+void ForwardSurfaceFogRows(out float4 fog[ForwardSurfaceFogRowCount])
+{
+	for (uint i = 0; i < ForwardSurfaceFogRowCount; ++i)
+	{
+		fog[i] = Views[0].SurfaceFog[i];
+	}
+}
+
+// RenderSettings::SurfaceFog on a lit surface (standard materials do this for every object but
+// overlay ones; a feature program that wants the same fog calls it before writing its targets).
+// The radiance fades into the fog colour; the indirect, reflectance and specular terms keep only
+// the share the fog leaves clear, so ambient occlusion and reflections, applied later from those
+// targets, change only what still shows through. Nothing changes while the fog is off.
+// view: Views[0] (a caller that copied it already passes its copy).
+void ForwardApplySurfaceFog(ForwardView view, inout ForwardLighting lit, float3 worldPosition)
+{
+	float4 fog[ForwardSurfaceFogRowCount];
+	ForwardSurfaceFogRows(fog);
+	const float amount = ForwardSurfaceFogAmount(fog, view.CameraPosition, worldPosition);
+	if (amount <= 0.0)
+	{
+		return;
+	}
+	const float clear = 1.0 - amount;
+	lit.Radiance = lerp(lit.Radiance, ForwardSurfaceFogColor(fog, view.Flags, view.CameraPosition, worldPosition), amount);
+	lit.Indirect *= clear;
+	lit.Reflectance *= clear;
+	lit.Specular *= clear;
+}
+
+void ForwardApplySurfaceFog(inout ForwardLighting lit, float3 worldPosition)
+{
+	ForwardApplySurfaceFog(Views[0], lit, worldPosition);
+}
+
 // A world position through this frame's camera: the jittered position to rasterize and
 // the unjittered clip positions of this frame and the previous one (motion vectors).
 // previousWorld is the same point last frame (world for static geometry). The depth

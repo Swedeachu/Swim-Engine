@@ -202,7 +202,9 @@ struct CloudParams
 	float4 Cirrus;		  // x: coverage; y: altitude (m); z: frequency (1/m); w: opacity.
 	float4 PreviousViewProjection[4]; // Rows (clip = M * v), last frame's: the temporal pass reprojects with it.
 	uint4 Size;			  // xy: march size; z: march steps; w: frame.
-	uint4 Output;		  // xy: full size; z: shadow steps; w: 1 when the history is valid.
+	// xy: full size; z: shadow steps; w: bit 0 the history is valid, bit 1 the march is
+	// accumulated over frames (it then jitters its rays inside their cells).
+	uint4 Output;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<CloudParams> Params;
@@ -242,7 +244,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	mean /= 9.0;
 	const float4 sigma = sqrt(max(square / 9.0 - mean * mean, 0.0));
 	float4 result = current;
-	if (params.Output.w != 0u)
+	if ((params.Output.w & 1u) != 0u)
 	{
 		const float2 uv = (float2(id.xy) + 0.5) / float2(params.Size.xy);
 		const float3 ray = FeatureViewRay(uv, params.Forward, params.Right, params.Up);
@@ -263,6 +265,19 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	Accumulated[id.xy] = result;
 }
 #elif !CLOUDS_COMPOSITE
+// The radical inverse of index in a base (a Halton sequence's value), 0..1.
+float CloudHalton(uint index, uint base)
+{
+	float result = 0.0;
+	float fraction = 1.0;
+	while (index > 0u)
+	{
+		fraction /= float(base);
+		result += fraction * float(index % base);
+		index /= base;
+	}
+	return result;
+}
 [[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Clouds;
 [[vk::binding(2, 0)]] Texture2D<float4> ShapeAtlas;
 [[vk::binding(3, 0)]] Texture2D<float4> WeatherMap;
@@ -551,7 +566,16 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	// A fixed per-texel dither: the cube is prefiltered, and a changing one would shimmer.
 	const float jitter = FeatureGradientNoise(float2(id.xy), 0u);
 #else
-	const float2 uv = (float2(id.xy) + 0.5) / float2(params.Size.xy);
+	// Accumulated over frames, each frame's ray goes through a different point of the cell
+	// (Halton 2, 3): the history then averages the whole cell instead of point-sampling its
+	// centre, so cloud edges are antialiased at the march resolution rather than stair-stepped
+	// into the cell grid. The footprint test below already reaches a texel past the cell.
+	float2 offset = float2(0.5, 0.5);
+	if ((params.Output.w & 2u) != 0u)
+	{
+		offset = float2(CloudHalton(params.Size.w % 16u + 1u, 2u), CloudHalton(params.Size.w % 16u + 1u, 3u));
+	}
+	const float2 uv = (float2(id.xy) + offset) / float2(params.Size.xy);
 	// The full-resolution footprint of this cell, one texel wider on each side (the
 	// composite filters bilinearly): any sky pixel in it needs the march.
 	const float2 scale = float2(params.Output.xy) / float2(params.Size.xy);
@@ -599,8 +623,15 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	if (Depth.Load(int3(id.xy, 0)) <= 0.0)
 	{
 		const float2 uv = (float2(id.xy) + 0.5) / float2(params.Output.xy);
-		const float4 clouds = Clouds.SampleLevel(LinearClamp, uv, 0.0);
-		scene.rgb = scene.rgb * clouds.a + clouds.rgb;
+		// Catmull-Rom rather than bilinear: the march is a third to two thirds of the screen's
+		// resolution, and bilinear magnification shows its texel grid as soft blocks.
+		uint width;
+		uint height;
+		Clouds.GetDimensions(width, height);
+		const float2 size = float2(width, height);
+		const float2 halfTexel = 0.5 / size;
+		const float4 clouds = FeatureSampleCatmullRom(Clouds, LinearClamp, uv, size, halfTexel, 1.0 - halfTexel);
+		scene.rgb = scene.rgb * saturate(clouds.a) + max(clouds.rgb, float3(0.0, 0.0, 0.0));
 	}
 	Output[id.xy] = scene;
 }
