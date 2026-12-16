@@ -112,6 +112,16 @@ namespace Engine
 			device->WaitForQueuedFrames(100'000'000, 1);
 			stats.GpuWaitMilliseconds = Milliseconds(Clock::now() - before);
 		}
+		else if (device)
+		{
+			// The wait for a free frame slot happens here, before the frame's time is sampled, rather
+			// than later in the frame: a frame that blocked after sampling would show a moment that
+			// lies a varying time before it reaches the screen, and motion would judder. Swapchains
+			// with their own latency wait already pace this way; this paces the others alike.
+			const auto before = Clock::now();
+			device->WaitForQueuedFrames(100'000'000, std::max<std::uint32_t>(device->GetFramesInFlight(), 2u) - 1u);
+			stats.GpuWaitMilliseconds = Milliseconds(Clock::now() - before);
+		}
 
 		if (cap > 0 && haveLast)
 		{

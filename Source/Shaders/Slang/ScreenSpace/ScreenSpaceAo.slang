@@ -89,7 +89,11 @@ float Gtao(ScreenSpaceView view, int x, int y)
 				}
 				bool sampleValid = false;
 				const float sampleDepth = Depth.Load(int3(ix, iy, 0));
-				const float3 samplePosition = linear ? ScreenSpaceLinearViewPosition(view, sx + 0.5, sy + 0.5, sampleDepth)
+				// The half-precision distance rounds to 1/2048 of itself, so a flat surface reads
+				// as a staircase; when a pixel is smaller than a step (a narrow field of view) each
+				// riser looked like an occluder, in bands along the steps. The sample moves back
+				// by the most the center and it can round together.
+				const float3 samplePosition = linear ? ScreenSpaceLinearViewPosition(view, sx + 0.5, sy + 0.5, sampleDepth * (1.0 + 1.0 / 1024.0))
 													 : ScreenSpaceViewPosition(view, sx + 0.5, sy + 0.5, sampleDepth, sampleValid);
 				sampleValid = linear ? sampleDepth > 0.0 : sampleValid && sampleDepth < ScreenSpaceOverlayDepth;
 				if (!sampleValid)

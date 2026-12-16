@@ -12,7 +12,7 @@ namespace Engine
 	{
 		Off,
 		Procedural, // Sweeping sheen bands, rim sheen and sparkles (GlintEmission).
-		Texture,	// A given glint texture scrolled in two layers at different angles, added (the classic look).
+		Texture,	// A given glint texture scrolled in two layers at different angles, tinted by ColorA, added and squared (the classic look).
 	};
 
 	// A sheen for enchanted-looking item and armour surfaces. Procedural: two sets of soft
@@ -27,7 +27,7 @@ namespace Engine
 		GlintMode Mode = GlintMode::Procedural;
 		std::array<float, 3> ColorA{ 0.55f, 0.3f, 1.0f }; // Linear.
 		std::array<float, 3> ColorB{ 0.3f, 0.6f, 1.0f };
-		float Intensity = 0.3f;	   // Emission scale (both modes).
+		float Intensity = 0.3f;	   // Emission scale (both modes; the texture mode scales its layers before squaring).
 		float Sparkle = 0.5f;	   // Sparkle brightness (0: none).
 		float Speed = 0.35f;	   // Band sweeps per second.
 		float BandScale = 1.6f;	   // Bands per UV unit.

@@ -1,6 +1,7 @@
 // Engine::Weather: rain streaks, snow flakes and rain splashes in the Forward+ transparent
 // pass. Nothing is stored per particle: instance i is a hash of its world column cell and
-// its index in it (see Weather.h), so the field is stable in the world as the camera moves.
+// its index in it (see Weather.h), carried by the wind's summed drift, so the field is stable
+// in the world as the camera moves.
 // Instances [0, Grid.x) are falling particles, [Grid.x, Grid.x + Grid.w) splashes.
 
 #include "Resources/DrawIndex.slang"
@@ -15,8 +16,8 @@ struct WeatherConstants
 	float4 Motion;	   // Wind velocity x, z; snow fraction; opacity.
 	float4 Color;	   // Lit colour scale rgb; intensity.
 	float4 Occlusion;  // Origin x, z; cell size; size (0: none).
-	uint4 Grid;		   // Particles drawn, columns per side, per column, splashes drawn.
-	float4 Splash;	   // Splash radius, size, cells per side, unused.
+	uint4 Grid;		   // Particles drawn, columns per side, wind drift z (float bits), splashes drawn.
+	float4 Splash;	   // Splash radius, size, cells per side, wind drift x.
 };
 
 [[vk::push_constant]] ConstantBuffer<WeatherConstants> Constants;
@@ -25,9 +26,13 @@ struct WeatherConstants
 
 static const float WeatherHidden = -1.0e8;
 
+// Cells repeat every WeatherCellPeriod: the drift wraps on that period (Weather.cpp).
+static const uint WeatherCellPeriod = 1024u;
+
 float4 WeatherRandom(int2 cell, uint index)
 {
-	uint h = FeatureHash(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ index * 83492791u);
+	const uint2 wrapped = uint2(cell) & (WeatherCellPeriod - 1u);
+	uint h = FeatureHash(wrapped.x * 73856093u ^ wrapped.y * 19349663u ^ index * 83492791u);
 	float4 r;
 	for (uint i = 0u; i < 4u; ++i)
 	{
@@ -136,7 +141,12 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 	const uint column = ((instance % total) * 7919u) % total;
 	const float radius = Constants.Fall.w;
 	const float cellSize = radius * 2.0 / float(side);
-	const int2 cell = int2(floor(camera.xz / cellSize)) + int2(int(column % side), int(column / side)) - int(side / 2u);
+	// Each particle is carried by the wind's drift so far (Weather::DrawGeometry sums it over
+	// time) and falls at its own speed: its place depends on its cell, the drift and the time,
+	// never on where the camera is, so moving (a step, a jump, view bob, a gust where you walk)
+	// does not slide the field. The camera only picks which cells are drawn.
+	const float2 drift = float2(Constants.Splash.w, asfloat(Constants.Grid.z));
+	const int2 cell = int2(floor((camera.xz - drift) / cellSize)) + int2(int(column % side), int(column / side)) - int(side / 2u);
 	const float4 r = WeatherRandom(cell, layer);
 	const float4 r2 = WeatherRandom(cell, layer + 4099u);
 	const bool snow = r2.x < Constants.Motion.z;
@@ -144,14 +154,12 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 	const float height = Constants.Fall.z;
 	const float top = camera.y + height * 0.5;
 
-	// Falling through the band at its own phase; the wind carries it from the band's top.
+	// Falling through the band at its own phase.
 	const float fall = frac((r.z * height - time * speed - (top - height)) / height);
 	float3 position;
-	position.xz = (float2(cell) + r.xy) * cellSize;
+	position.xz = (float2(cell) + r.xy) * cellSize + drift;
 	position.y = top - height + fall * height;
 	const float2 wind = Constants.Motion.xy;
-	const float fallen = (top - position.y) / speed;
-	position.xz += wind * (fallen - height * 0.5 / speed);
 
 	if (snow)
 	{

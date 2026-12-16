@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace Engine
@@ -23,8 +24,8 @@ namespace Engine
 			std::array<float, 4> Motion;	 // Wind velocity x, z; snow fraction; opacity.
 			std::array<float, 4> Color;		 // Lit colour scale rgb; intensity.
 			std::array<float, 4> Occlusion;	 // Origin x, z; cell size; size (0: none).
-			std::uint32_t Grid[4];			 // Particles drawn, columns per side, per column, splashes drawn.
-			std::array<float, 4> Splash;	 // Splash radius, size, cells per side, unused.
+			std::uint32_t Grid[4];			 // Particles drawn, columns per side, wind drift z (float bits), splashes drawn.
+			std::array<float, 4> Splash;	 // Splash radius, size, cells per side, wind drift x.
 		};
 
 		static_assert(sizeof(Constants) == 128);
@@ -33,6 +34,9 @@ namespace Engine
 		{
 			return std::clamp(static_cast<std::uint32_t>(std::ceil(radius * 2.0f / 1.5f)), 1u, 64u);
 		}
+
+		// Weather.slang's WeatherCellPeriod: the particle cells repeat every this many.
+		constexpr float CellPeriod = 1024.0f;
 
 	} // namespace
 
@@ -136,11 +140,22 @@ namespace Engine
 		const float influence = std::clamp(rendered.WindInfluence, 0.0f, 4.0f);
 		const auto wind = WindVelocity(renderedWind, view.Position, view.Time);
 		const float brightness = std::max(rendered.Brightness, 0.0f);
+		const float radius = std::max(rendered.Radius, 2.0f);
+
+		// The particles ride the wind's drift summed over time (once per frame time: other views
+		// of the same frame add nothing), wrapped on the cells' period so it stays small.
+		const float dt = std::clamp(view.Time - driftTime, 0.0f, 0.25f);
+		driftTime = view.Time;
+		const float period = CellPeriod * radius * 2.0f / static_cast<float>(columns);
+
+		for (int axis = 0; axis < 2; ++axis)
+		{
+			drift[axis] = std::fmod(drift[axis] + wind[axis * 2] * influence * dt, period);
+		}
 
 		Constants constants{};
 		constants.CameraTime = { view.Position[0], view.Position[1], view.Position[2], view.Time };
-		constants.Fall = { std::max(rendered.RainSpeed, 0.5f), std::max(rendered.SnowSpeed, 0.1f), std::max(rendered.Height, 2.0f),
-			std::max(rendered.Radius, 2.0f) };
+		constants.Fall = { std::max(rendered.RainSpeed, 0.5f), std::max(rendered.SnowSpeed, 0.1f), std::max(rendered.Height, 2.0f), radius };
 		constants.Shape = { std::max(rendered.DropLength, 0.01f), std::max(rendered.DropWidth, 0.001f),
 			std::max(rendered.FlakeSize, 0.002f), 2.0f * view.TanHalfFovY / static_cast<float>(std::max(view.Height, 1u)) };
 		constants.Motion = { wind[0] * influence, wind[2] * influence, std::clamp(rendered.Snow, 0.0f, 1.0f),
@@ -150,10 +165,10 @@ namespace Engine
 		constants.Occlusion = renderedOcclusionArea;
 		constants.Grid[0] = particles;
 		constants.Grid[1] = columns;
-		constants.Grid[2] = perColumn;
+		constants.Grid[2] = std::bit_cast<std::uint32_t>(drift[1]);
 		constants.Grid[3] = splashes;
 		constants.Splash = { std::max(rendered.SplashRadius, 1.0f), std::max(rendered.SplashSize, 0.01f),
-			static_cast<float>(SplashSide(rendered.SplashRadius)), 0.0f };
+			static_cast<float>(SplashSide(rendered.SplashRadius)), drift[0] };
 
 		context.Program("Weather", {}).Buffer("OcclusionHeights", occlusionBuffer).Constants(constants).Draw(6, particles + splashes);
 	}

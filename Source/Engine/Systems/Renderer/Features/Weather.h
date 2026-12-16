@@ -22,8 +22,8 @@ namespace Engine
 
 	// Rain and snow drawn on the GPU in the transparent pass, with no particle state: each
 	// particle is a hash of a world-space column cell and its index, falling through a band
-	// around the camera at a fixed rate and drifting with the wind, so the field is stable
-	// in the world while it follows the camera. Drops are velocity-aligned streaks, flakes
+	// around the camera at a fixed rate and carried by the wind's drift summed over time, so the
+	// field is stable in the world while it follows the camera. Drops are velocity-aligned streaks, flakes
 	// soft discs that tumble; both are lit by the frame (sun, sky, local lights). Program:
 	// Weather.
 	//
@@ -102,6 +102,8 @@ namespace Engine
 		std::uint32_t perColumn = 0;
 		std::uint32_t splashes = 0;
 		float wetness = 0.0f;
+		std::array<float, 2> drift{};	// The wind's summed drift (x, z), wrapped (Weather.cpp).
+		float driftTime = 0.0f;
 
 	  private:
 

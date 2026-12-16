@@ -75,7 +75,9 @@ float2 GlintRotate(float2 v, float angle)
 }
 
 // The classic look: two layers of the glint texture at different angles scrolling at
-// different rates, added. dx, dy: the uv derivatives.
+// different rates, in display values: each layer tinted by ColorA, added, scaled by the
+// intensity, clamped, then squared as an additive source-colour blend squares it. Returned
+// linear. dx, dy: the uv derivatives.
 float3 GlintTextureEmission(GlintParams g, Texture2D<float4> glint, SamplerState repeat, float2 uv, float2 dx, float2 dy)
 {
 	const float time = g.Motion.w * g.Extra.w;
@@ -86,8 +88,10 @@ float3 GlintTextureEmission(GlintParams g, Texture2D<float4> glint, SamplerState
 	const float2 uvB = GlintRotate(uv * scale, b) + float2(-frac(time / 4.873), 0.0);
 	const float3 layerA = glint.SampleGrad(repeat, uvA, GlintRotate(dx * scale, a), GlintRotate(dy * scale, a)).rgb;
 	const float3 layerB = glint.SampleGrad(repeat, uvB, GlintRotate(dx * scale, b), GlintRotate(dy * scale, b)).rgb;
-	// The classic texture is bright: its two layers at full strength wash a surface out.
-	return (layerA + layerB) * 0.5 * g.ColorA.w;
+	const float3 toDisplay = float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2);
+	const float3 tint = pow(max(g.ColorA.rgb, 0.0), toDisplay);
+	const float3 sum = saturate((pow(max(layerA, 0.0), toDisplay) + pow(max(layerB, 0.0), toDisplay)) * tint * g.ColorA.w);
+	return pow(sum * sum, float3(2.2, 2.2, 2.2));
 }
 
 // Either mode by g.Source.x; glint/repeat: the texture and sampler g.Source.yz name

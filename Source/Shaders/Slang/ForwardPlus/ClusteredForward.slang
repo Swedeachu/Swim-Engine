@@ -54,7 +54,9 @@ struct VertexOutput
 	float3 WorldPosition : WORLD_POSITION;
 	float3 Normal : NORMAL;
 	float4 Tangent : TANGENT; // w: bitangent sign, already flipped for mirroring transforms.
-	float2 Uv : TEXCOORD0;
+	// Centroid: a multisampled edge pixel whose centre lies off the triangle would otherwise read
+	// texels past the face's edge in an atlas, and cut-out surfaces there drop to a hole.
+	centroid float2 Uv : TEXCOORD0;
 	nointerpolation uint Material : MATERIAL;
 #if !FORWARD_TRANSPARENT
 	// Opaque only: an output the transparent fragment stage never reads would draw a
@@ -221,9 +223,11 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	if (material.GlintIntensity > 0.0 && view.Glint.Source.x != GlintModeOff)
 	{
 		const float3 toCamera = normalize(view.CameraPosition - input.WorldPosition);
-		const float3 glint = GlintEvaluate(view.Glint, Textures[NonUniformResourceIndex(view.Glint.Source.y)],
+		// The material's strength scales the intensity: the texture mode clamps and squares after it.
+		GlintParams glintParams = view.Glint;
+		glintParams.ColorA.w *= material.GlintIntensity;
+		surface.Emissive += GlintEvaluate(glintParams, Textures[NonUniformResourceIndex(view.Glint.Source.y)],
 			Samplers[NonUniformResourceIndex(view.Glint.Source.z)], input.Uv, uvDx, uvDy, surface.Normal, toCamera);
-		surface.Emissive += glint * material.GlintIntensity;
 	}
 
 	ForwardLighting lit = ForwardLightSurface(view, grid, surface, input.WorldPosition, input.Position.xy);
