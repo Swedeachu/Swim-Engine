@@ -154,7 +154,18 @@ namespace Swim::RhiVulkan
 		{
 			std::scoped_lock lock(own ? *state->PresentationQueueMutex : vulkanQueue->GetMutex());
 			RequireVulkanDevice(*state);
+
+			if (state->Streamline)
+			{
+				state->Streamline->PresentStart();
+			}
+
 			result = state->Dispatch.vkQueuePresentKHR(own ? state->PresentationQueue : vulkanQueue->GetQueue(), &info);
+
+			if (state->Streamline)
+			{
+				state->Streamline->PresentEnd();
+			}
 		};
 
 		// After every submission issued before it (its wait semaphore's signal among them).

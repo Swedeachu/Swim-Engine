@@ -6,6 +6,7 @@
 // allocator without depending on the concrete VulkanDevice type.
 
 #include "Engine/Platform/Internal/VulkanWsi.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Streamline/StreamlineDevice.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanDiagnostics.h"
 
 #include <volk.h>
@@ -51,6 +52,8 @@ namespace Swim::RhiVulkan
 		bool HighPriorityGraphicsQueue = false; // GraphicsSystemDesc: ask for a raised global queue priority.
 		bool SwapchainColorSpaceEnabled = false;
 		bool SurfaceCapabilities2Enabled = false; // Needed by the full-screen-exclusive opt-out.
+		// GraphicsSystemDesc::Upscalers: every Vulkan call of this instance goes through its lookup.
+		std::shared_ptr<RhiStreamline::Runtime> Streamline;
 
 		~VulkanInstanceState()
 		{
@@ -69,6 +72,8 @@ namespace Swim::RhiVulkan
 	struct VulkanDeviceState
 	{
 		std::shared_ptr<VulkanInstanceState> Instance;
+		// Upscaling and frame generation (VulkanStreamline.h); null without them.
+		RhiStreamline::Device* Streamline = nullptr;
 		std::shared_ptr<Rhi::DeviceDiagnostics> Diagnostics = std::make_shared<Rhi::DeviceDiagnostics>();
 		bool DeviceFaultEnabled = false;
 		bool MemoryBudgetEnabled = false;

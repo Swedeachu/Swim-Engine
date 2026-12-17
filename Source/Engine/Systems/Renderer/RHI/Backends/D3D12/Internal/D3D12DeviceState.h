@@ -15,6 +15,13 @@
 #include <utility>
 #include <vector>
 
+namespace Swim::RhiStreamline
+{
+
+	class Device;
+
+} // namespace Swim::RhiStreamline
+
 namespace Swim::RhiD3D12
 {
 
@@ -223,6 +230,11 @@ namespace Swim::RhiD3D12
 	struct D3D12DeviceState
 	{
 		ComPtr<IDXGIFactory6> Factory;
+		// Upscaling and frame generation (D3D12Streamline.h); null without them. Its hooked device
+		// creates the queues and its hooked factory the swapchains.
+		RhiStreamline::Device* Streamline = nullptr;
+		ComPtr<ID3D12Device> StreamlineDevice;
+		ComPtr<IDXGIFactory2> StreamlineFactory;
 		ComPtr<IDXGIAdapter4> Adapter;
 		ComPtr<ID3D12Device5> Device;
 		ComPtr<ID3D12Device10> Device10; // Enhanced barriers; null without them.

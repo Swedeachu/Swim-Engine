@@ -174,6 +174,12 @@ namespace Swim::RhiD3D12
 			throw std::runtime_error("D3D12: the debug layer is required but not installed (Graphics Tools)");
 		}
 
+		// Before any swapchain exists (it hooks their creation).
+		if (desc.Upscalers)
+		{
+			system->Streamline = RhiStreamline::Load(*system->Log, RhiStreamline::Api::D3D12);
+		}
+
 		if (FAILED(CreateDXGIFactory2(system->Validation ? DXGI_CREATE_FACTORY_DEBUG : 0u, IID_PPV_ARGS(&system->Factory))))
 		{
 			return nullptr;

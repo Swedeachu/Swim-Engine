@@ -7,6 +7,7 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanQueuePriority.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanDevice.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanQueue.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanStreamline.h"
 #include "Engine/Systems/Renderer/RHI/RhiContracts.h"
 
 #include <vk_mem_alloc.h>
@@ -264,8 +265,11 @@ namespace Swim::RhiVulkan
 			computeQueue->EnableProgress();
 			transferQueue->EnableProgress();
 
-			return std::make_unique<VulkanDevice>(
+			auto upscaling = AttachStreamline(instance->Streamline, deviceState);
+			auto device = std::make_unique<VulkanDevice>(
 				std::move(deviceState), info, std::move(graphicsQueue), std::move(computeQueue), std::move(transferQueue));
+			device->SetStreamline(std::move(upscaling));
+			return device;
 		}
 
 	  private:

@@ -107,6 +107,7 @@ namespace Swim::RhiVulkan
 			Rhi::Format format = Rhi::Format::Undefined;
 			Rhi::Extent2D extent{};
 			Rhi::SwapchainColorSpace colorSpace = Rhi::SwapchainColorSpace::Undefined;
+			bool builtWithFrameGeneration = false;
 
 		};
 

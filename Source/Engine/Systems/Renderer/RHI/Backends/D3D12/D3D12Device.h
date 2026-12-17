@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Objects.h"
+#include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Streamline.h"
 
 #include <array>
 
@@ -16,13 +17,15 @@ namespace Swim::RhiD3D12
 		bool Echo = true;
 		bool HighPriorityGraphicsQueue = false;
 		Rhi::ValidationChecks Checks{};
+		std::shared_ptr<RhiStreamline::Runtime> Streamline; // GraphicsSystemDesc::Upscalers.
 	};
 
 	class D3D12Device final : public Rhi::Device
 	{
 
 	  public:
-		D3D12Device(std::shared_ptr<D3D12SystemState> system, std::shared_ptr<D3D12DeviceState> state, Rhi::AdapterInfo info);
+		D3D12Device(std::shared_ptr<D3D12SystemState> system, std::shared_ptr<D3D12DeviceState> state, Rhi::AdapterInfo info,
+			std::unique_ptr<RhiStreamline::Device> streamline = nullptr);
 		~D3D12Device() override;
 
 		std::uintptr_t GetNativeHandle() const override { return reinterpret_cast<std::uintptr_t>(state->Device.Get()); }
@@ -34,6 +37,8 @@ namespace Swim::RhiD3D12
 		Rhi::PipelineCacheData GetPipelineCacheData() const override;
 
 		const Rhi::AdapterInfo& GetAdapterInfo() const override { return info; }
+
+		Rhi::Upscaler* GetUpscaler() override;
 
 		Rhi::Queue& GetQueue(Rhi::QueueType type) override { return *queues.at(static_cast<std::size_t>(type)); }
 
@@ -64,6 +69,7 @@ namespace Swim::RhiD3D12
 
 		std::shared_ptr<D3D12SystemState> system;
 		std::shared_ptr<D3D12DeviceState> state;
+		std::unique_ptr<RhiStreamline::Device> streamline;
 		Rhi::AdapterInfo info;
 		std::array<std::unique_ptr<D3D12Queue>, 3> queues;
 		ComPtr<ID3D12InfoQueue1> infoQueue;

@@ -11,6 +11,7 @@
 #include "Engine/Systems/Renderer/Shadows/ShadowPlanner.h"
 
 #include "Engine/Systems/Renderer/RHI/RhiContracts.h"
+#include "Engine/Systems/Renderer/RHI/RhiUpscaling.h"
 
 #include <array>
 #include <cstdint>
@@ -215,6 +216,10 @@ namespace Engine
 		// The RenderSettings::MsaaSamples values the device supports, as a mask of the counts
 		// (bit 1 = off, then 2, 4, 8, 16): a count the device lacks is lowered to the next one below.
 		std::uint32_t GetSupportedMsaaSamples() const;
+
+		// What the device's upscaler and frame generator offer (RenderSettings::Upscaling,
+		// FrameGeneration, LowLatency); all false without one.
+		Swim::Rhi::UpscalerCapabilities GetUpscalerCapabilities() const;
 
 		RenderDevice& GetRenderDevice() const { return device; }
 

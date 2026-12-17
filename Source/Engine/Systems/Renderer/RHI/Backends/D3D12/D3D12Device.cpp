@@ -37,6 +37,22 @@ namespace Swim::RhiD3D12
 		state->Debug = system->Validation;
 		state->Uma = info.Integrated;
 		Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&state->Device)), "D3D12CreateDevice");
+		std::unique_ptr<RhiStreamline::Device> streamline;
+
+		if (system->Streamline)
+		{
+			DXGI_ADAPTER_DESC1 adapterDesc{};
+			adapter->GetDesc1(&adapterDesc);
+			streamline = AttachStreamline(system->Streamline, *state, adapterDesc.AdapterLuid);
+
+			if (streamline)
+			{
+				// Streamline changes the states of the resources it evaluates with legacy barriers:
+				// the whole device uses them (enhanced barriers would track layouts instead).
+				state->Features.EnhancedBarriers = false;
+				state->Streamline = streamline.get();
+			}
+		}
 
 		// The adapter and its queried features, once per device (as the Vulkan back end reports its adapter).
 		{
@@ -49,7 +65,7 @@ namespace Swim::RhiD3D12
 			}
 		}
 
-		if (features.EnhancedBarriers)
+		if (state->Features.EnhancedBarriers)
 		{
 			state->Device.As(&state->Device10);
 		}
@@ -68,12 +84,12 @@ namespace Swim::RhiD3D12
 			std::make_unique<D3D12DescriptorHeap>(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views, true, "Swim shader views");
 		state->Samplers =
 			std::make_unique<D3D12DescriptorHeap>(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, true, "Swim shader samplers");
-		return std::make_unique<D3D12Device>(std::move(system), std::move(state), info);
+		return std::make_unique<D3D12Device>(std::move(system), std::move(state), info, std::move(streamline));
 	}
 
-	D3D12Device::D3D12Device(
-		std::shared_ptr<D3D12SystemState> systemValue, std::shared_ptr<D3D12DeviceState> stateValue, Rhi::AdapterInfo infoValue)
-		: system(std::move(systemValue)), state(std::move(stateValue)), info(std::move(infoValue))
+	D3D12Device::D3D12Device(std::shared_ptr<D3D12SystemState> systemValue, std::shared_ptr<D3D12DeviceState> stateValue,
+		Rhi::AdapterInfo infoValue, std::unique_ptr<RhiStreamline::Device> streamlineValue)
+		: system(std::move(systemValue)), state(std::move(stateValue)), streamline(std::move(streamlineValue)), info(std::move(infoValue))
 	{
 		SetDebugName(state->Device.Get(), "Swim device");
 		queues[0] = std::make_unique<D3D12Queue>(state, Rhi::QueueType::Graphics);
@@ -99,6 +115,16 @@ namespace Swim::RhiD3D12
 		{
 			infoQueue->UnregisterMessageCallback(messageCookie);
 		}
+
+		state->Streamline = nullptr;
+		state->StreamlineFactory.Reset();
+		state->StreamlineDevice.Reset();
+		streamline.reset();
+	}
+
+	Rhi::Upscaler* D3D12Device::GetUpscaler()
+	{
+		return streamline.get();
 	}
 
 	void D3D12Device::HookDebugMessages()

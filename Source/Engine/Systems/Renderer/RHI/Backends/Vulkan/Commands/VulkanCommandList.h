@@ -100,6 +100,10 @@ namespace Swim::RhiVulkan
 
 		void WriteTimestamp(Rhi::QueryPool&, std::uint32_t, Rhi::TimestampStage stage = Rhi::TimestampStage::End) override;
 
+		// After native commands recorded outside this list (an upscaler's): the pipeline, tables,
+		// push constants and vertex buffers are bound again before the next draw or dispatch.
+		void ForgetNativeState();
+
 		VkCommandBuffer GetCommandBuffer() const
 		{
 			return commandBuffer;

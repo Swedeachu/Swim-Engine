@@ -438,6 +438,63 @@ namespace Engine
 		std::array<std::unique_ptr<S::GraphicsPipeline>, 3> msaaResolvePipelines;
 
 
+		// Upscaling and frame generation (RenderSettings::Upscaling, FrameGeneration, LowLatency)
+		// through the device's upscaler; FrameRendererUpscale.cpp.
+		struct UpscalePlan
+		{
+			S::Upscaler* Upscaler = nullptr;
+			bool Active = false;		  // The upscaler resolves the frame in place of TAA.
+			bool FrameGeneration = false; // Its inputs are tagged this frame.
+			S::UpscalerQuality Quality = S::UpscalerQuality::Quality;
+			std::uint32_t OutputWidth = 0; // The scene's size; the frame renders at Width x Height.
+			std::uint32_t OutputHeight = 0;
+			std::uint32_t RenderWidth = 0;
+			std::uint32_t RenderHeight = 0;
+			bool Reset = false;
+		};
+
+		// Picks this frame's render size and applies the latency and frame generation modes;
+		// adjusts settings (the frame's copy) for an upscaled frame.
+		UpscalePlan PlanUpscale(RenderSettings& settings, const RenderFrameInput& input, const RenderStats& stats, std::uint32_t width,
+			std::uint32_t height, bool viewport, bool draw3D);
+
+		// UpscalingMode::Auto: whether upscaling saves more GPU time than its own pass costs.
+		bool AutoUpscale(const RenderStats& stats, double pixelRatio, std::uint32_t width, std::uint32_t height);
+
+		void SetUpscaleConstants(const UpscalePlan& plan, const RenderFrameInput& input, const std::array<float, 16>& viewProjection,
+			const std::array<float, 2>& jitterPixels, bool cut);
+
+		// The upscaler's pass: render-size colour, depth and velocity to an output-size colour.
+		R::GraphTexture RecordUpscale(R::RenderGraph& graph, const UpscalePlan& plan, R::GraphTexture color,
+			const R::ForwardPlusTargets& targets);
+
+		// Output-size depth, object id, velocity and normal for the passes after the upscaler.
+		R::ForwardPlusTargets RecordUpscaleGuides(R::RenderGraph& graph, const UpscalePlan& plan, const R::ForwardPlusTargets& targets);
+
+		// A copy of the frame before its UI (frame generation's hudless input).
+		R::GraphTexture RecordHudless(R::RenderGraph& graph, R::GraphTexture frame, std::uint32_t width, std::uint32_t height);
+
+		// The UI layer from the frames before and after the UI, and the frame generation tags.
+		void RecordFrameGenerationInputs(R::RenderGraph& graph, const UpscalePlan& plan, const R::ForwardPlusTargets& targets,
+			R::GraphTexture hudless, R::GraphTexture final, std::uint32_t width, std::uint32_t height);
+
+		bool LoadUpscalePrograms();
+
+		RuntimeGraphicsProgram upscaleGuides;
+		std::unique_ptr<S::GraphicsPipeline> upscaleGuidesPipeline;
+		RuntimeGraphicsProgram upscaleUi;
+		std::unique_ptr<S::GraphicsPipeline> upscaleUiPipeline;
+		bool upscaleFailed = false; // The programs are missing or the pipelines failed (logged once).
+		std::array<std::uint32_t, 2> upscaleRenderSize{};
+		bool upscaleWasActive = false;
+		bool autoUpscaleOn = true;
+		std::uint64_t autoUpscaleSample = 0;
+		std::uint32_t autoUpscaleHold = 0;
+		double upscalePassMilliseconds = 0.0;
+		std::string upscaleStatusLogged;
+		std::string upscaleFrameLogged;		 // Debug level 2: the last upscale summary written.
+		std::string frameGenerationErrorLogged;
+
 		// The sample count a frame's scene geometry uses: the setting, lowered to the device's
 		// limit, or one sample when the multisampled passes are unavailable.
 		S::SampleCount MsaaSampleCount(const RenderSettings& settings);
@@ -517,6 +574,7 @@ namespace Engine
 			bool Temporal = false;
 			// Multisampled frames: the targets the sky and opaque passes draw into, resolved into Targets.
 			const R::ForwardPlusTargets* MsaaTargets = nullptr;
+			const UpscalePlan* Upscale = nullptr;
 		};
 
 		// Draws the features add to the geometry passes; prepared once per frame, after the shadow plan.
@@ -566,8 +624,12 @@ namespace Engine
 
 		R::GraphTexture RunFeatures(const SceneInputs& in, RenderFeatureStage stage, R::GraphTexture color);
 
-		R::GraphTexture RecordPost(
-			const SceneInputs& in, R::GraphTexture sceneOutput, const std::optional<R::ParticleGraphResources>& particles);
+		// in is the scene at its render size; display the frame after the upscaler (in itself
+		// when nothing upscales), for every pass after the temporal resolve.
+		R::GraphTexture RecordPost(const SceneInputs& in, const SceneInputs& display, R::GraphTexture sceneOutput,
+			const std::optional<R::ParticleGraphResources>& particles);
+
+		R::GraphTexture RecordPostDisplay(const SceneInputs& in, R::GraphTexture resolved);
 
 		// Which UI items a RecordUi call draws: all, or with a main viewport the world panels
 		// (on the scene) and then the screen overlays (on the window).
@@ -748,6 +810,7 @@ namespace Engine
 			// FrameRenderer::Prewarm: record and compile only; the transients are reserved in every
 			// frame slot's executor instead of executing (BuildAndExecute returns no completion).
 			bool DryRun = false;
+			const UpscalePlan* Upscale = nullptr;
 		};
 
 		struct FrameBuildOutputs

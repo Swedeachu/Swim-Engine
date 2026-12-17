@@ -49,6 +49,7 @@ namespace Swim::Rhi
 	class Fence;
 	class Timeline;
 	class QueryPool;
+	class Upscaler;
 
 	inline constexpr std::uint64_t InfiniteTimeout = std::numeric_limits<std::uint64_t>::max();
 
@@ -1032,6 +1033,11 @@ namespace Swim::Rhi
 		// (descriptor tables) can tell a reused address from the layout they were made for.
 		// UINT64_MAX: not tracked (never cache by layout address).
 		virtual std::uint64_t GetPipelineLayoutGeneration() const { return UINT64_MAX; }
+
+		// Upscaling, frame generation and latency reduction (RhiUpscaling.h), when the graphics
+		// system was created with GraphicsSystemDesc::Upscalers and the runtime supports this
+		// adapter; else null. Lives as long as the device.
+		virtual Upscaler* GetUpscaler() { return nullptr; }
 
 		virtual Queue& GetQueue(QueueType type) = 0;
 

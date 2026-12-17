@@ -74,6 +74,20 @@ namespace Swim::RhiVulkan
 		renderingDepth = Rhi::Format::Undefined;
 	}
 
+	void VulkanCommandList::ForgetNativeState()
+	{
+		graphicsPipeline = nullptr;
+		computePipeline = nullptr;
+		graphicsTables.Reset();
+		computeTables.Reset();
+		pushConstantRanges.clear();
+		initializedPushConstants.clear();
+		availableIndices = 0;
+		vertexBuffers.clear();
+		viewportSet = false;
+		scissorSet = false;
+	}
+
 	void VulkanCommandList::End()
 	{
 		RequireRecording(true);

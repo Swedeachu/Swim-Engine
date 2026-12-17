@@ -1,5 +1,6 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanDevice.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanSwapchainColor.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanStreamline.h"
 
 namespace Swim::RhiVulkan
 {
@@ -13,11 +14,16 @@ namespace Swim::RhiVulkan
 		public:
 
 			WindowSurface(const VulkanDeviceState& state, Platform::Window& window)
-				: instance(ToNativeHandle(state.Instance->Instance.instance))
+				: owner(state.Instance), instance(ToNativeHandle(state.Instance->Instance.instance))
 			{
 				RequireVulkanDevice(state);
+				VkSurfaceKHR created = VK_NULL_HANDLE;
 
-				if (!Platform::Internal::CreateVulkanSurface(window, instance, handle))
+				if (CreateStreamlineSurface(*owner, window, created))
+				{
+					handle = ToNativeHandle(created);
+				}
+				else if (owner->Streamline || !Platform::Internal::CreateVulkanSurface(window, instance, handle))
 				{
 					throw std::runtime_error("Failed to create Vulkan window surface");
 				}
@@ -25,7 +31,7 @@ namespace Swim::RhiVulkan
 
 			~WindowSurface()
 			{
-				if (handle != 0)
+				if (handle != 0 && !DestroyStreamlineSurface(*owner, FromNativeHandle<VkSurfaceKHR>(handle)))
 				{
 					Platform::Internal::DestroyVulkanSurface(instance, handle);
 				}
@@ -41,6 +47,7 @@ namespace Swim::RhiVulkan
 
 		private:
 
+			std::shared_ptr<VulkanInstanceState> owner;
 			std::uintptr_t instance = 0;
 			std::uintptr_t handle = 0;
 

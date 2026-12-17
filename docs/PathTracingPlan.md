@@ -734,6 +734,18 @@ Jitter: the existing Halton(2, 3) sequence (`Temporal::JitterPixels`). The phase
 
 ## 7. Upscaling and frame generation
 
+### 7.0 Status (2026-12-16): built for the raster tiers first
+
+Upscaling, frame generation and Reflex exist ahead of the path-traced tier, for every raster preset. What is built:
+
+- **Contract:** `RHI/RhiUpscaling.h` (`Rhi::Upscaler`, from `Device::GetUpscaler()` when `GraphicsSystemDesc::Upscalers` is set). It names the plan's `Rhi::Reconstruction`; Ray Reconstruction joins it with the path-traced tier.
+- **Shared core:** `Backends/Streamline/` (`StreamlineDevice.h` public, `StreamlineCore.{h,cpp}` with the SDK): loading, feature functions, frame tokens, DLSS, frame generation and Reflex state. A backend adds only how it describes a texture, its native command list and how it restores the list after Streamline records into it.
+- **D3D12:** `Backends/D3D12/D3D12Streamline.{h,cpp}`. Streamline 2.14.16 (`cmake/StreamlineDependencies.cmake`, pinned by SHA-256, fetched when missing, its signed production DLLs copied to `<exe>/Streamline/`). Manual hooking: the backend keeps its native interfaces, and only queue creation, swapchain creation and present go through Streamline's proxies. The interposer is loaded only after `sl::security::verifyEmbeddedSignature`. A device with Streamline attached uses legacy barriers (Streamline evaluates with legacy states); the legacy path sends one barrier per texture when its subresources share a state, which keeps it as cheap as enhanced barriers. Frame generation is loaded only for a swapchain built while it is on, and turning it on or off rebuilds the swapchain.
+- **Renderer:** `Runtime/FrameRendererUpscale.cpp`. `RenderSettings::Upscaling` (Off, Native/DLAA, Quality, Balanced, Performance, Ultra Performance, Auto by output height), `FrameGeneration` (Off, Fixed 1-3 generated frames, Dynamic with a target rate, Paused) and `LowLatency` (Off, On, Boost). An upscaled frame renders at the upscaler's optimal size with at least 8 x ratio² jitter phases. The upscaler's pass takes TAA's place, and `UpscaleGuides.slang` brings depth, object id, velocity and normal to the output size for everything after it (post, screen AA, looks, world UI depth tests). Frame generation is tagged with the render-size depth and motion, the pre-UI frame (hudless) and a UI layer derived from the frames before and after the UI (`UPSCALE_UI`).
+- **Vulkan:** `Backends/Vulkan/VulkanStreamline.{h,cpp}`. Streamline's `vkGetInstanceProcAddr` is the instance's whole function lookup (volk and vk-bootstrap both take it), so its instance and device proxies add their own extensions and queues, and its swapchain and present proxies are what the backend calls. Window surfaces are created through it too. It is started once per process and stays loaded (vk-bootstrap keeps the entry points it was first given).
+- **Auto:** `UpscalingMode::Auto` keeps the upscaler on only while the sampled GPU timings say it saves more than its own pass costs (DLSS costs about the same whatever the scene, so light presets are faster without it), with a hold after each switch.
+- **Not yet:** FSR and XeSS fallbacks (not approved), dynamic resolution (7.4's auto mode), and sky motion vectors (the sky writes zero motion).
+
 ### 7.1 Primary: DLSS via Streamline
 
 - **Streamline SDK** [R37][R39] is the single integration point: `sl.dlss` (Super Resolution), `sl.dlss_d` (Ray Reconstruction), `sl.dlss_g` (Frame Generation), and `sl.reflex` (latency; required by frame generation).

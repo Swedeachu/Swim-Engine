@@ -17,7 +17,8 @@ namespace Swim::RhiVulkan
 
 	// The lookup to give vkb::InstanceBuilder. It keeps its own reference to the Vulkan loader for
 	// the process lifetime (the builder caches entry points for that long).
-	PFN_vkGetInstanceProcAddr WrapInstanceProcAddr(PFN_vkGetInstanceProcAddr real);
+	// keep: use `real` itself (a layer such as Streamline's lookup) instead of the loader's export.
+	PFN_vkGetInstanceProcAddr WrapInstanceProcAddr(PFN_vkGetInstanceProcAddr real, bool keep = false);
 
 	// Scopes one device creation: while it lives, created devices ask for a raised priority.
 	class QueuePriorityRequest

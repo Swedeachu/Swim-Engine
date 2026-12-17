@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Objects.h"
+#include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Streamline.h"
 
 #include <vector>
 
@@ -59,6 +60,7 @@ namespace Swim::RhiD3D12
 		std::uint32_t bufferCount = 3;
 		bool vsync = true;
 		bool suspended = false;
+		bool builtWithFrameGeneration = false;
 		Rhi::PresentMode wantedMode = Rhi::PresentMode::Auto;
 		Rhi::SwapchainDesc request;
 		Rhi::PresentMode mode = Rhi::PresentMode::Fifo;

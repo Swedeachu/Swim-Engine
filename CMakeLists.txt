@@ -701,6 +701,10 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(ForwardMsaaResolveNormal SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang DEFINES MSAA_RESOLVE_TARGETS=4)
 	swim_add_runtime_shader(MsaaDepthFarthest SOURCE Source/Shaders/Slang/GpuScene/MsaaDepthFarthest.slang)
 	swim_add_runtime_shader(ForwardMsaaResolveColor SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang DEFINES MSAA_RESOLVE_TARGETS=1)
+	# Upscaling (RenderSettings::Upscaling): the render-size guides at the frame's size, and the
+	# frame generator's UI layer.
+	swim_add_runtime_shader(UpscaleGuides SOURCE Source/Shaders/Slang/Temporal/UpscaleGuides.slang)
+	swim_add_runtime_shader(UpscaleUi SOURCE Source/Shaders/Slang/Temporal/UpscaleGuides.slang DEFINES UPSCALE_UI=1)
 	swim_add_runtime_shader(SkyCubemap SOURCE Source/Shaders/Slang/Runtime/SkyBackground.slang DEFINES SKY_CUBEMAP=1)
 	swim_add_runtime_shader(VolumetricCloudsEnvironment SOURCE Source/Shaders/Slang/Features/VolumetricClouds.slang DEFINES CLOUDS_ENVIRONMENT=1)
 	# Reflection probes (Engine/Systems/Renderer/Reflections): capture resolve and a
@@ -1242,6 +1246,10 @@ set(SWIM_CORE_SOURCES
 # globbed (SwimEngine's own source list, for example), same as any other
 # engine header.
 
+# Upscaling, frame generation and latency reduction for both backends (optional,
+# cmake/StreamlineDependencies.cmake).
+include(cmake/StreamlineDependencies.cmake)
+
 # The modern Vulkan backend is a cross-platform foundation target, independent
 # from the still-Windows-only legacy renderer. Its third-party bootstrap stack
 # stays private so Vulkan implementation types cannot leak through Swim::Rhi.
@@ -1489,6 +1497,14 @@ endif()
 if(SWIM_D3D12_RHI_AVAILABLE)
 	list(APPEND SWIM_ENGINE_SOURCES ${SWIM_D3D12_RHI_SOURCES})
 endif()
+# Streamline (DLSS, frame generation, Reflex) for either backend; stubs without the SDK.
+if(SWIM_VULKAN_RHI_AVAILABLE OR SWIM_D3D12_RHI_AVAILABLE)
+	file(GLOB SWIM_STREAMLINE_RHI_SOURCES
+		${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/RHI/Backends/Streamline/*.cpp
+		${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/RHI/Backends/Streamline/*.h
+	)
+	list(APPEND SWIM_ENGINE_SOURCES ${SWIM_STREAMLINE_RHI_SOURCES})
+endif()
 
 # The sandbox game: scenes, behaviours and UI panels (Source/Game).
 file(GLOB_RECURSE SWIM_GAME_SOURCES
@@ -1670,6 +1686,9 @@ endif()
 if(SWIM_D3D12_RHI_AVAILABLE)
 	target_link_libraries(SwimEngineRuntime PRIVATE ${SWIM_D3D12_RHI_PRIVATE_LIBS})
 endif()
+if(SWIM_STREAMLINE_AVAILABLE AND (SWIM_VULKAN_RHI_AVAILABLE OR SWIM_D3D12_RHI_AVAILABLE))
+	target_link_libraries(SwimEngineRuntime PRIVATE SwimStreamline wintrust crypt32)
+endif()
 if(SWIM_PHYSX_BACKEND_AVAILABLE)
 	target_link_libraries(SwimEngineRuntime PRIVATE Swim::PhysX)
 	if(TARGET SwimPhysXBuild)
@@ -1735,6 +1754,23 @@ function(swim_configure_engine_executable target)
 			COMMAND "${CMAKE_COMMAND}" -E make_directory "${compiler_out}"
 			COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${compiler_files} "${compiler_out}"
 			${copy_dirs}
+			VERBATIM
+		)
+	endif()
+
+	# Streamline's signed runtime (DLSS, frame generation, Reflex) in Streamline/ beside the
+	# executable, where the backends load it from; development and packaged runs alike.
+	if(SWIM_STREAMLINE_AVAILABLE)
+		set(sl_files "")
+		foreach(file IN LISTS SWIM_STREAMLINE_RUNTIME_FILES)
+			if(EXISTS "${SWIM_STREAMLINE_BIN}/${file}")
+				list(APPEND sl_files "${SWIM_STREAMLINE_BIN}/${file}")
+			endif()
+		endforeach()
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/Streamline"
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sl_files} "${SWIM_STREAMLINE_ROOT}/license.txt"
+				"$<TARGET_FILE_DIR:${target}>/Streamline"
 			VERBATIM
 		)
 	endif()

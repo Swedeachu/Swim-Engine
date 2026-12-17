@@ -68,6 +68,9 @@ namespace Engine
 		};
 
 		Split SplitPresent = Split::Auto;
+		// Load the backend's upscalers and frame generators (Rhi::Device::GetUpscaler) where they
+		// are installed beside the executable; they stay off until RenderSettings ask for them.
+		bool Upscalers = true;
 	};
 
 	// Presentation timings of the last frame.
@@ -178,6 +181,18 @@ namespace Engine
 
 		// The present mode from the next frame on (the swapchain is rebuilt); headless ignores it.
 		void SetPresentMode(Swim::Rhi::PresentMode mode);
+
+		// Null without one (RenderDeviceDesc::Upscalers).
+		Swim::Rhi::Upscaler* GetUpscaler() const { return device ? device->GetUpscaler() : nullptr; }
+
+		// Builds the swapchain again before the next frame (frame generation turned on or off).
+		void RebuildSwapchain()
+		{
+			if (swapchain)
+			{
+				needsRebuild = true;
+			}
+		}
 
 		// What the swapchain presents with (Fifo headless).
 		Swim::Rhi::PresentMode GetPresentMode() const;

@@ -3,6 +3,7 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanFormatUtils.h"
 
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanSwapchainColor.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanStreamline.h"
 
 #include <algorithm>
 #include <mutex>
@@ -29,7 +30,7 @@ namespace Swim::RhiVulkan
 
 		DestroySwapchain();
 
-		if (surface != VK_NULL_HANDLE)
+		if (surface != VK_NULL_HANDLE && !DestroyStreamlineSurface(*state->Instance, surface))
 		{
 			Platform::Internal::DestroyVulkanSurface(
 				ToNativeHandle(state->Instance->Instance.instance), ToNativeHandle(surface));
@@ -123,11 +124,28 @@ namespace Swim::RhiVulkan
 			return false;
 		}
 
-		const bool replaceExisting = swapchain.swapchain != VK_NULL_HANDLE;
+		bool replaceExisting = swapchain.swapchain != VK_NULL_HANDLE;
 
 		if (replaceExisting && !WaitForRetirement(safeAfter))
 		{
 			return false;
+		}
+
+		// Frame generation is loaded only for a swapchain created while it is: turning it on or
+		// off replaces the swapchain outright.
+		const bool frameGeneration = state->Streamline && state->Streamline->FrameGenerationWanted();
+
+		if (state->Streamline)
+		{
+			if (replaceExisting && frameGeneration != builtWithFrameGeneration)
+			{
+				session.Invalidate();
+				DestroySwapchain();
+				replaceExisting = false;
+			}
+
+			state->Streamline->LoadFrameGeneration(frameGeneration);
+			builtWithFrameGeneration = frameGeneration;
 		}
 
 		vkb::SwapchainBuilder builder{ state->Device, surface };

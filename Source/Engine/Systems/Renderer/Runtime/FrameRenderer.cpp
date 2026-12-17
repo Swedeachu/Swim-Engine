@@ -24,6 +24,13 @@ namespace Engine
 		// updates UI, gameplay, physics and render extraction for the next one. Every
 		// Collect/Update below only checks completion values (non-blocking); Render waits
 		// for the previous submission right before it acquires and records (GatherTimings).
+		// The frame's latency timing starts here, before its simulation (and with low latency
+		// on, waits so the GPU queue stays short).
+		if (auto* upscaler = device.GetUpscaler())
+		{
+			upscaler->BeginFrame();
+		}
+
 		impl->scene->Collect();
 		impl->materialTable->Collect();
 		impl->particles->Collect();
@@ -340,7 +347,8 @@ namespace Engine
 		// --- Frame targets ----------------------------------------------------------
 		R::ForwardPlusTargets targets = CreateForwardTargets(graph, in.Width, in.Height, "");
 		// Targets nothing reads this frame are neither attached nor allocated.
-		targets.Outputs = ForwardOutputs(settings, in.Input, in.Features, draw3D, in.Temporal);
+		// Frame generation reads the motion vectors too.
+		targets.Outputs = ForwardOutputs(settings, in.Input, in.Features, draw3D, in.Temporal || (in.Upscale && in.Upscale->FrameGeneration));
 		// Multisampled scene geometry (RenderSettings::MsaaSamples): the sky and the opaque passes
 		// draw into these, resolved into targets before anything else reads them.
 		std::optional<R::ForwardPlusTargets> msaaTargets;
@@ -394,7 +402,7 @@ namespace Engine
 		const SceneInputs sceneInputs{ graph, settings, in.Input, in.Stats, in.Features, featureView, in.Width, in.Height,
 			in.ViewProjection, in.Jitter, in.Glint, viewDesc, slots.Forward, slots.Shadow, slots.Index, imports.Residency.Geometry,
 			imports.Materials, imports.Scene, imports.Lights, environment, lut, targets, draw3D, in.Temporal,
-			msaaTargets ? &*msaaTargets : nullptr };
+			msaaTargets ? &*msaaTargets : nullptr, in.Upscale };
 
 		if (draw3D)
 		{
@@ -417,17 +425,41 @@ namespace Engine
 		const auto screen = RecordScreenSpace({ graph, settings, camera, in.Width, in.Height, in.Jitter, in.Temporal, draw3D, targets,
 			probeInputs, planarInputs, in.Temporal && !simulatedParticles && !beforeTemporalFeatures });
 
-		auto postOutput = RecordPost(sceneInputs, screen.Output, simulatedParticles);
+		// After an upscaler every later pass works at the frame's size, on the guides brought to it.
+		const bool upscaled = draw3D && in.Upscale && in.Upscale->Active;
+		std::optional<R::ForwardPlusTargets> displayTargets;
+		std::optional<RenderFeatureView> displayView;
+		std::optional<SceneInputs> displayInputs;
+		static constexpr std::array<float, 2> NoJitter{ 0.0f, 0.0f };
+
+		if (upscaled)
+		{
+			displayTargets = RecordUpscaleGuides(graph, *in.Upscale, targets);
+			displayView = featureView;
+			displayView->Width = in.Upscale->OutputWidth;
+			displayView->Height = in.Upscale->OutputHeight;
+			displayView->Jitter = NoJitter;
+			displayInputs.emplace(SceneInputs{ graph, settings, in.Input, in.Stats, in.Features, *displayView, in.Upscale->OutputWidth,
+				in.Upscale->OutputHeight, in.ViewProjection, NoJitter, in.Glint, viewDesc, slots.Forward, slots.Shadow, slots.Index,
+				imports.Residency.Geometry, imports.Materials, imports.Scene, imports.Lights, environment, lut, *displayTargets, draw3D,
+				in.Temporal, nullptr, in.Upscale });
+		}
+
+		const SceneInputs& display = displayInputs ? *displayInputs : sceneInputs;
+		auto postOutput = RecordPost(sceneInputs, display, screen.Output, simulatedParticles);
 
 		if (!overlay.Empty() && sceneOverlayPipeline)
 		{
-			SceneViewports::RecordOverlay(graph, postOutput, in.Width, in.Height, overlay, in.ViewProjection, *sceneOverlayPipeline,
-				*sceneViewport.Layout, bindless->GetTable(), true);
+			SceneViewports::RecordOverlay(graph, postOutput, display.Width, display.Height, overlay, in.ViewProjection,
+				*sceneOverlayPipeline, *sceneViewport.Layout, bindless->GetTable(), true);
 		}
 
 		lap("Build: Screen space, TAA, features and post");
-		std::uint32_t frameWidth = in.Width;
-		std::uint32_t frameHeight = in.Height;
+		std::uint32_t frameWidth = display.Width;
+		std::uint32_t frameHeight = display.Height;
+		// Frame generation: the frame before its UI, and the UI layer once it is drawn.
+		const bool generate = draw3D && in.Upscale && in.Upscale->FrameGeneration && !in.Viewport && !in.DryRun;
+		std::optional<R::GraphTexture> hudless;
 
 		if (in.Input.Capture && in.Input.CaptureScene)
 		{
@@ -438,7 +470,7 @@ namespace Engine
 		{
 			// A main viewport: world panels go on the scene, the scene is scaled into its rect of a
 			// window-sized frame (black around it), and the screen UI covers the whole window.
-			postOutput = RecordUi(sceneInputs, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::World);
+			postOutput = RecordUi(display, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::World);
 			frameWidth = in.WindowWidth;
 			frameHeight = in.WindowHeight;
 			const auto window = CreateTarget(graph, frameWidth, frameHeight, "", S::Format::RGBA8Unorm,
@@ -449,11 +481,21 @@ namespace Engine
 			const RenderFeatureView windowView =
 				BuildFeatureView(in.Input, settings, in.ViewProjection, in.Jitter, in.Cut, in.Temporal, frameWidth, frameHeight);
 			postOutput =
-				RecordUi(sceneInputs, window, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::Screen, &windowView);
+				RecordUi(display, window, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::Screen, &windowView);
 		}
 		else
 		{
-			postOutput = RecordUi(sceneInputs, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports);
+			if (generate)
+			{
+				hudless = RecordHudless(graph, postOutput, frameWidth, frameHeight);
+			}
+
+			postOutput = RecordUi(display, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports);
+
+			if (hudless)
+			{
+				RecordFrameGenerationInputs(graph, *in.Upscale, targets, *hudless, postOutput, frameWidth, frameHeight);
+			}
 		}
 
 		lap("Build: UI");
@@ -569,6 +611,11 @@ namespace Engine
 
 	bool FrameRenderer::RenderExtracted(const RenderFrameInput& requested)
 	{
+		if (auto* upscaler = device.GetUpscaler())
+		{
+			upscaler->Mark(S::LatencyMarker::SimulationEnd);
+		}
+
 		using Clock = std::chrono::steady_clock;
 		const auto cpuStart = Clock::now();
 		auto& I = *impl;
@@ -699,26 +746,80 @@ namespace Engine
 		}
 
 		const auto& camera = input.Camera;
+		// Upscaling renders the scene smaller (and adjusts frameSettings for it); the rest of the
+		// frame keeps the scene's size.
+		const auto upscale = I.PlanUpscale(frameSettings, input, stats, sceneWidth, sceneHeight, viewport.has_value(), !I.framePageSlots.empty());
+		const std::uint32_t renderWidth = upscale.Active ? upscale.RenderWidth : sceneWidth;
+		const std::uint32_t renderHeight = upscale.Active ? upscale.RenderHeight : sceneHeight;
+		stats.Upscaler = upscale.Active ? upscale.Upscaler->GetCapabilities().Name : std::string();
+		stats.RenderSize = { renderWidth, renderHeight };
+		stats.PresentedPerFrame = 1;
+		stats.FrameGenerationError.clear();
+
+		if (upscale.FrameGeneration)
+		{
+			const auto status = upscale.Upscaler->GetFrameGenerationStatus();
+			stats.PresentedPerFrame = status.Active ? status.PresentedPerFrame : 1;
+			stats.FrameGenerationError = status.Error;
+
+			if (!status.Error.empty() && status.Error != I.frameGenerationErrorLogged)
+			{
+				Logging::Write(Logging::Level::Warning, "[Render] Frame generation is off: " + status.Error);
+			}
+
+			I.frameGenerationErrorLogged = status.Error;
+		}
+
+		if (upscale.Upscaler && Logging::GetDebugLevel() >= 2)
+		{
+			const std::string summary = (upscale.Active ? "upscaling " + std::to_string(renderWidth) + "x" + std::to_string(renderHeight) +
+															  " to " + std::to_string(sceneWidth) + "x" + std::to_string(sceneHeight)
+														: std::string("no upscaling")) +
+										", " + std::to_string(stats.PresentedPerFrame) + " frames presented per rendered frame";
+
+			if (summary != I.upscaleFrameLogged)
+			{
+				I.upscaleFrameLogged = summary;
+				Logging::Write(Logging::Level::Debug, "[Render] " + summary);
+			}
+		}
 		// After a failed frame no history can be trusted (it may never have been written): the
 		// next frame starts like a camera cut.
 		const bool historyBroken = std::exchange(I.historyBroken, false);
 		const bool cut = camera.Cut || historyBroken || !I.previousViewProjection;
 		const bool temporalOn = frameSettings.TemporalAntiAliasing && frameSettings.AntiAliasing == AntiAliasingMode::Taa;
-		I.ResetHistories(camera.Cut || historyBroken, temporalOn);
+		I.ResetHistories(camera.Cut || historyBroken, temporalOn && !upscale.Active);
 		I.ApplyCameraWarp();
-		const std::array<float, 2> jitter =
-			temporalOn ? I.temporal->GetJitterNdc(frameSettings.Temporal, sceneWidth, sceneHeight) : std::array<float, 2>{ 0.0f, 0.0f };
+		const std::array<float, 2> jitter = temporalOn ? I.temporal->GetJitterNdc(frameSettings.Temporal, renderWidth, renderHeight)
+													   : std::array<float, 2>{ 0.0f, 0.0f };
 		const auto viewProjection = R::MultiplyRowMajor(camera.Projection, camera.View);
+
+		if (upscale.Upscaler && (upscale.Active || upscale.FrameGeneration))
+		{
+			const auto pixels = temporalOn ? I.temporal->GetJitterPixels(frameSettings.Temporal) : std::array<float, 2>{ 0.0f, 0.0f };
+			I.SetUpscaleConstants(upscale, input, viewProjection, pixels, cut || upscale.Reset);
+		}
 		R::RenderGraph graph;
 		Impl::FrameBuildOutputs built;
 		S::TimelinePoint completion{};
 
 		try
 		{
-			completion =
-				I.BuildAndExecute({ graph, device, frame, frameSettings, input, stats, frameFeatures, sceneWidth, sceneHeight, viewProjection, jitter,
-									  glint, lastCompletion, lap, lateAcquire, cut, temporalOn, width, height, viewport },
-					built);
+			Impl::FrameBuildInputs buildInputs{ graph, device, frame, frameSettings, input, stats, frameFeatures, renderWidth, renderHeight,
+				viewProjection, jitter, glint, lastCompletion, lap, lateAcquire, cut, temporalOn, width, height, viewport };
+			buildInputs.Upscale = upscale.Upscaler ? &upscale : nullptr;
+
+			if (upscale.Upscaler)
+			{
+				upscale.Upscaler->Mark(S::LatencyMarker::RenderSubmitStart);
+			}
+
+			completion = I.BuildAndExecute(buildInputs, built);
+
+			if (upscale.Upscaler)
+			{
+				upscale.Upscaler->Mark(S::LatencyMarker::RenderSubmitEnd);
+			}
 		}
 		catch (...)
 		{

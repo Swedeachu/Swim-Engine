@@ -35,6 +35,52 @@ namespace Engine
 		Taa,
 	};
 
+	// Machine-learned upscaling (RenderSettings::Upscaling): the scene renders smaller and the
+	// device's upscaler (Rhi::Device::GetUpscaler: NVIDIA DLSS on D3D12) reconstructs the frame
+	// from its jittered history, in place of TAA. Native keeps the frame's size (DLAA); Auto picks
+	// by the frame's height (Quality to 1080p, Balanced to 1440p, Performance to 2160p, Ultra
+	// Performance above). Without an upscaler, frames render with TAA at full size.
+	enum class UpscalingMode : std::uint8_t
+	{
+		Off,
+		Native,
+		Quality,
+		Balanced,
+		Performance,
+		UltraPerformance,
+		Auto,
+	};
+
+	// Generated frames between rendered ones (the device's frame generator: DLSS frame
+	// generation). Fixed shows FrameGeneration.Frames generated frames per rendered one; Dynamic
+	// picks the count each frame to reach FrameGeneration.TargetFps (where supported, else
+	// Fixed). Needs the low-latency mode, which it turns on.
+	enum class FrameGenerationSetting : std::uint8_t
+	{
+		Off,
+		Fixed,
+		Dynamic,
+	};
+
+	// The render queue's latency (NVIDIA Reflex): On keeps the CPU just ahead of the GPU;
+	// Boost also keeps the GPU's clocks up when it is not the bottleneck.
+	enum class LowLatencyMode : std::uint8_t
+	{
+		Off,
+		On,
+		Boost,
+	};
+
+	struct FrameGenerationSettings
+	{
+		FrameGenerationSetting Mode = FrameGenerationSetting::Off;
+		std::uint32_t Frames = 1; // Generated per rendered frame (1 = 2x), capped by the device.
+		float TargetFps = 0.0f;	  // Dynamic: the presented rate to reach (0: the display's refresh rate).
+		// Menus and loading screens: generated frames of a still or UI-only screen only add lag
+		// and artifacts. Resumes without a stall.
+		bool Paused = false;
+	};
+
 	// The first-person overlay layer (RenderObjectFlags::Overlay on MeshRenderer::Flags):
 	// held items and arms drawn in front of the whole scene with their own projection.
 	struct OverlaySettings
@@ -153,6 +199,13 @@ namespace Engine
 		// Alpha-masked materials use alpha to coverage. Memory: the seven opaque targets and
 		// depth, times the sample count, on top of the single-sample ones.
 		std::uint32_t MsaaSamples = 1;
+		// Upscaling replaces Taa where the device has an upscaler (RenderStats::Upscaler says
+		// what a frame used).
+		UpscalingMode Upscaling = UpscalingMode::Off;
+		FrameGenerationSettings FrameGeneration{};
+		LowLatencyMode LowLatency = LowLatencyMode::Off;
+		// Sharpening after an upscaler uses this instead of Sharpening (its output is already sharp).
+		float UpscaledSharpening = 0.0f;
 		// FXAA/SMAA smooth only geometric edges (depth steps, normal turns) and keep corners
 		// square, so texture texel edges stay hard; false: every luma edge (classic).
 		bool CrispAntiAliasing = true;
@@ -411,6 +464,12 @@ namespace Engine
 		bool SkyCubemap = false;		 // The sky background drew the FrameRenderer::SetSkyCubemap cube this frame.
 		bool ScreenEffects = false;		 // The screen effects pass (RenderSettings::Effects) ran this frame.
 		std::uint32_t BlurLevels = 0;	 // Screen blur (RenderSettings::Blur) half-size levels this frame, 0 = off.
+		// The upscaler this frame used (RenderSettings::Upscaling), empty for none; the render
+		// size it started from; frames presented per rendered one (frame generation, 1 = off).
+		std::string Upscaler;
+		std::array<std::uint32_t, 2> RenderSize{};
+		std::uint32_t PresentedPerFrame = 1;
+		std::string FrameGenerationError;
 
 		struct PassTiming
 		{

@@ -144,6 +144,27 @@ namespace Swim::RhiD3D12
 		}
 	}
 
+	void D3D12CommandList::ForgetNativeState()
+	{
+		graphicsLayout = nullptr;
+		computeLayout = nullptr;
+		graphicsPipeline = nullptr;
+		graphicsApplied.clear();
+		computeApplied.clear();
+		graphicsDirty = computeDirty = true;
+		graphicsPushDirty = computePushDirty = true;
+		boundPipeline = nullptr;
+		boundTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+		boundStencilReference = ~0u;
+		vertexBuffers = {};
+
+		if (type != Rhi::QueueType::Transfer)
+		{
+			ID3D12DescriptorHeap* heaps[] = { state->Views->Get(), state->Samplers->Get() };
+			list->SetDescriptorHeaps(2, heaps);
+		}
+	}
+
 	void D3D12CommandList::End()
 	{
 		if (!recording || rendering)

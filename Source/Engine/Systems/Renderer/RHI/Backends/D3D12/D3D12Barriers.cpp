@@ -353,6 +353,40 @@ namespace Swim::RhiD3D12
 		{
 			auto& texture = *transition.Texture;
 			const auto range = ToRange(texture, transition.Range);
+			auto& tracked = texture.TrackedStates;
+			const auto to = ToLegacy(transition.After, compute);
+
+			// UAV barriers name the whole resource: one is enough.
+			if (Storage(transition.Before) && Storage(transition.After))
+			{
+				D3D12_RESOURCE_BARRIER uav{ D3D12_RESOURCE_BARRIER_TYPE_UAV };
+				uav.UAV.pResource = texture.GetResource();
+				barriers.push_back(uav);
+				std::fill(tracked.begin(), tracked.end(), to);
+				continue;
+			}
+
+			// The whole texture in one state: one barrier for every subresource.
+			const auto& desc = texture.GetDesc();
+			const auto layers = desc.Dimension == Rhi::TextureDimension::Texture3D ? 1u : desc.ArrayLayers;
+			const bool whole = range.IndexOrFirstMipLevel == 0 && range.NumMipLevels == desc.MipLevels && range.FirstArraySlice == 0 &&
+							   range.NumArraySlices == layers && !tracked.empty();
+
+			if (whole && (transition.Before != State::Undefined || std::all_of(tracked.begin(), tracked.end(),
+																	   [&](D3D12_RESOURCE_STATES state) { return state == tracked[0]; })))
+			{
+				const auto from = transition.Before == State::Undefined ? tracked[0] : ToLegacy(transition.Before, compute);
+
+				if (from != to)
+				{
+					D3D12_RESOURCE_BARRIER barrier{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
+					barrier.Transition = { texture.GetResource(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+					barriers.push_back(barrier);
+				}
+
+				std::fill(tracked.begin(), tracked.end(), to);
+				continue;
+			}
 
 			for (std::uint32_t plane = 0; plane < range.NumPlanes; ++plane)
 			{
@@ -427,6 +461,11 @@ namespace Swim::RhiD3D12
 		}
 
 		RecordBarriers(bufferTransitions, textureTransitions);
+	}
+
+	D3D12_RESOURCE_STATES ToD3D12ResourceState(Rhi::ResourceState state, bool compute)
+	{
+		return ToLegacy(state, compute);
 	}
 
 } // namespace Swim::RhiD3D12

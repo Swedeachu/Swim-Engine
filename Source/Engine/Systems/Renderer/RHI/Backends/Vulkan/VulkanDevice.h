@@ -466,8 +466,31 @@ namespace Swim::RhiVulkan
 			return true;
 		}
 
+		Rhi::Upscaler* GetUpscaler() override { return streamline.get(); }
+
+		void SetStreamline(std::unique_ptr<RhiStreamline::Device> value)
+		{
+			streamline = std::move(value);
+			state->Streamline = streamline.get();
+		}
+
 		~VulkanDevice() override
 		{
+			// Streamline's resources go while the device can still wait for them.
+			if (streamline)
+			{
+				try
+				{
+					WaitIdle();
+				}
+				catch (...)
+				{
+				}
+
+				state->Streamline = nullptr;
+				streamline.reset();
+			}
+
 			// Queued submissions reference the queues this object owns.
 			if (state->SubmitWorker)
 			{
@@ -490,6 +513,7 @@ namespace Swim::RhiVulkan
 		std::unique_ptr<VulkanQueue> graphicsQueue;
 		std::unique_ptr<VulkanQueue> computeQueue;
 		std::unique_ptr<VulkanQueue> transferQueue;
+		std::unique_ptr<RhiStreamline::Device> streamline;
 
 	};
 

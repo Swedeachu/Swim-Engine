@@ -133,6 +133,10 @@ namespace Swim::Rhi
 		// (D3D12: D3D12_COMMAND_QUEUE_PRIORITY_HIGH), so other processes' GPU work queues
 		// behind this one. Never a device requirement.
 		bool HighPriorityGraphicsQueue = false;
+		// Load the vendor upscaling, frame generation and latency runtime where the backend has
+		// one (Device::GetUpscaler). It hooks device and swapchain creation, so it is chosen
+		// with the system.
+		bool Upscalers = false;
 	};
 
 } // namespace Swim::Rhi

@@ -207,10 +207,10 @@ namespace Swim::RhiVulkan
 
 	} // namespace
 
-	PFN_vkGetInstanceProcAddr WrapInstanceProcAddr(PFN_vkGetInstanceProcAddr real)
+	PFN_vkGetInstanceProcAddr WrapInstanceProcAddr(PFN_vkGetInstanceProcAddr real, bool keep)
 	{
 #ifdef _WIN32
-		if (auto* own = LoaderExport<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"))
+		if (auto* own = keep ? nullptr : LoaderExport<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"))
 		{
 			real = own; // The loader reference this module holds stays valid for the process.
 		}

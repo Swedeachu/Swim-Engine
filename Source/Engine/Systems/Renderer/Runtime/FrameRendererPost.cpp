@@ -281,17 +281,14 @@ namespace Engine
 	}
 
 	// Features, particles, TAA, post, screen anti-aliasing and the display-referred features.
-	R::GraphTexture FrameRenderer::Impl::RecordPost(
-		const SceneInputs& in, R::GraphTexture sceneOutput, const std::optional<R::ParticleGraphResources>& particles)
+	R::GraphTexture FrameRenderer::Impl::RecordPost(const SceneInputs& in, const SceneInputs& display, R::GraphTexture sceneOutput,
+		const std::optional<R::ParticleGraphResources>& particles)
 	{
 		auto& I = *this;
 		auto& graph = in.Graph;
 		const auto& settings = in.Settings;
-		const auto& input = in.Input;
-		const auto& featureView = in.FeatureView;
 		const auto& targets = in.Targets;
 		const bool temporalOn = in.Temporal;
-		const bool draw3D = in.Draw3D;
 		R::GraphTexture sceneColor = RunFeatures(in, RenderFeatureStage::BeforeTemporal, sceneOutput);
 		// Particles blend over the finished scene: drawn into the Forward+ color, the
 		// screen-space composite re-fogged them with the depth behind them and the clouds
@@ -306,7 +303,12 @@ namespace Engine
 
 		R::GraphTexture resolved = sceneColor;
 
-		if (temporalOn)
+		if (in.Upscale && in.Upscale->Active)
+		{
+			// The upscaler resolves the jittered frame in place of TAA, at the frame's size.
+			resolved = I.RecordUpscale(graph, *in.Upscale, sceneColor, targets);
+		}
+		else if (temporalOn)
 		{
 			R::TemporalFrame temporalFrame;
 			temporalFrame.Color = sceneColor;
@@ -315,6 +317,21 @@ namespace Engine
 			temporalFrame.Settings = settings.Temporal;
 			resolved = I.temporal->Record(graph, temporalFrame).Output;
 		}
+
+		return RecordPostDisplay(display, resolved);
+	}
+
+	// Motion blur, subframes, post, screen anti-aliasing, looks and the display-referred
+	// features, at the frame's size.
+	R::GraphTexture FrameRenderer::Impl::RecordPostDisplay(const SceneInputs& in, R::GraphTexture resolved)
+	{
+		auto& I = *this;
+		auto& graph = in.Graph;
+		const auto& settings = in.Settings;
+		const auto& input = in.Input;
+		const auto& featureView = in.FeatureView;
+		const auto& targets = in.Targets;
+		const bool draw3D = in.Draw3D;
 
 		if (draw3D && targets.Velocity)
 		{

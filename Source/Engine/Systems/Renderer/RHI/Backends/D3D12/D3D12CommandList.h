@@ -82,6 +82,11 @@ namespace Swim::RhiD3D12
 
 		ID3D12GraphicsCommandList* GetList() const { return list.Get(); }
 
+		// After native work recorded by someone else (a vendor runtime) changed the list's
+		// pipeline, root signatures, heaps or input state: everything is set again at the next
+		// bind, draw or dispatch.
+		void ForgetNativeState();
+
 	  private:
 		struct TextureTransition
 		{

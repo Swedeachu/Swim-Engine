@@ -206,6 +206,7 @@ namespace Engine
 		systemDesc.Checks.Synchronization = desc.Validation && desc.SyncValidation;
 		systemDesc.EchoDiagnostics = true;
 		systemDesc.HighPriorityGraphicsQueue = desc.HighPriority;
+		systemDesc.Upscalers = desc.Upscalers && desc.Window;
 		const auto displayLuid = DisplayAdapterLuid(window);
 
 		// The requested API, then Vulkan when that one is not built in or fails to start.

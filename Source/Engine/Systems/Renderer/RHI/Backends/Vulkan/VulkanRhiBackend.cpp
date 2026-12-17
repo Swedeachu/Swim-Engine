@@ -8,6 +8,8 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanAdapter.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanGraphicsSystem.h"
 
+#include <mutex>
+
 #include <volk.h>
 #include <VkBootstrap.h>
 
@@ -87,6 +89,22 @@ namespace Swim::RhiVulkan
 
 		auto getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(Platform::Internal::GetVulkanInstanceProcAddress());
 
+		// Streamline wraps the whole function lookup, from before the instance exists: it is
+		// started once for the process and stays loaded (the device builder keeps the entry
+		// points it was first given).
+		if (desc.Upscalers)
+		{
+			static std::once_flag once;
+			static std::shared_ptr<RhiStreamline::Runtime>* kept = nullptr;
+			std::call_once(once, [&] { kept = new std::shared_ptr<RhiStreamline::Runtime>(RhiStreamline::Load(*log, RhiStreamline::Api::Vulkan)); });
+
+			if (*kept)
+			{
+				instance->Streamline = *kept;
+				getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(RhiStreamline::GetVulkanInstanceProcAddr(**kept));
+			}
+		}
+
 		if (!getInstanceProcAddr)
 		{
 			log->Record(Rhi::DiagnosticSeverity::Error, "VulkanLoader", "Vulkan instance procedure address is unavailable");
@@ -109,7 +127,7 @@ namespace Swim::RhiVulkan
 		// wrapped lookup holds its own reference and adds the global queue priority at device
 		// creation (VulkanQueuePriority.h); elsewhere vk-bootstrap loads the loader itself.
 #ifdef _WIN32
-		const PFN_vkGetInstanceProcAddr bootstrapProcAddr = WrapInstanceProcAddr(getInstanceProcAddr);
+		const PFN_vkGetInstanceProcAddr bootstrapProcAddr = WrapInstanceProcAddr(getInstanceProcAddr, instance->Streamline != nullptr);
 		vkb::InstanceBuilder instanceBuilder{ bootstrapProcAddr };
 #else
 		vkb::InstanceBuilder instanceBuilder;

@@ -1,5 +1,6 @@
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12CommandList.h"
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Objects.h"
+#include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Streamline.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -135,15 +136,17 @@ namespace Swim::RhiD3D12
 			desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
 		}
 
+		ID3D12Device* creator = state->StreamlineDevice ? state->StreamlineDevice.Get() : state->Device.Get();
+
 		// A priority the driver refuses falls back to a normal queue.
-		if (desc.Priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL && FAILED(state->Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))))
+		if (desc.Priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL && FAILED(creator->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))))
 		{
 			desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
 		}
 
 		if (!queue)
 		{
-			Check(state->Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue", state.get());
+			Check(creator->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue", state.get());
 		}
 		SetDebugName(queue.Get(),
 			type == Rhi::QueueType::Graphics	  ? "Swim direct queue"

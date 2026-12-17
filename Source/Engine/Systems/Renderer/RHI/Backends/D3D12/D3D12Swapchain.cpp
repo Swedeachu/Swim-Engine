@@ -179,6 +179,22 @@ namespace Swim::RhiD3D12
 		}
 
 		const auto buffer = BufferFormat(selected->PixelFormat);
+		// Frame generation is loaded only for a swapchain built while it is on, and owns its
+		// presentation: turning it on or off builds a new swapchain.
+		const bool frameGeneration = state->Streamline && state->Streamline->FrameGenerationWanted();
+
+		if (swapchain && frameGeneration != builtWithFrameGeneration)
+		{
+			ReleaseImages();
+
+			if (latency)
+			{
+				CloseHandle(latency);
+				latency = nullptr;
+			}
+
+			swapchain.Reset();
+		}
 
 		if (!swapchain)
 		{
@@ -194,8 +210,17 @@ namespace Swim::RhiD3D12
 			chain.Flags =
 				DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (state->Features.Tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
 			ComPtr<IDXGISwapChain1> created;
-			Check(state->Factory->CreateSwapChainForHwnd(queue.GetQueue(), window, &chain, nullptr, nullptr, &created),
-				"CreateSwapChainForHwnd", state.get());
+			IDXGIFactory2* factory = state->Factory.Get();
+
+			if (state->Streamline)
+			{
+				state->Streamline->LoadFrameGeneration(frameGeneration);
+				factory = state->StreamlineFactory.Get();
+			}
+
+			Check(factory->CreateSwapChainForHwnd(queue.GetQueue(), window, &chain, nullptr, nullptr, &created), "CreateSwapChainForHwnd",
+				state.get());
+			builtWithFrameGeneration = frameGeneration;
 			Check(created.As(&swapchain), "IDXGISwapChain3", state.get());
 			state->Factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
 			swapchain->SetMaximumFrameLatency(bufferCount - 1);
@@ -314,7 +339,17 @@ namespace Swim::RhiD3D12
 		queue.WaitSemaphores(waits);
 		const UINT interval = mode == Rhi::PresentMode::Fifo ? 1u : 0u;
 		const UINT flags = mode == Rhi::PresentMode::Immediate ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+		if (state->Streamline)
+		{
+			state->Streamline->PresentStart();
+		}
+
 		const HRESULT result = swapchain->Present(interval, flags);
+
+		if (state->Streamline)
+		{
+			state->Streamline->PresentEnd();
+		}
 
 		if (result == DXGI_STATUS_OCCLUDED)
 		{
