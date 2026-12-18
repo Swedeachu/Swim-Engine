@@ -72,6 +72,7 @@ namespace Swim::RhiVulkan
 	struct VulkanDeviceState
 	{
 		std::shared_ptr<VulkanInstanceState> Instance;
+		bool RayQueryEnabled = false; // Acceleration structures and inline ray queries enabled.
 		// Upscaling and frame generation (VulkanStreamline.h); null without them.
 		RhiStreamline::Device* Streamline = nullptr;
 		std::shared_ptr<Rhi::DeviceDiagnostics> Diagnostics = std::make_shared<Rhi::DeviceDiagnostics>();
@@ -157,6 +158,11 @@ namespace Swim::RhiVulkan
 
 			if (Device.device != VK_NULL_HANDLE)
 			{
+				if (Instance && Instance->Streamline)
+				{
+					RhiStreamline::ShutDown(*Instance->Streamline);
+				}
+
 				vkb::destroy_device(Device);
 			}
 		}

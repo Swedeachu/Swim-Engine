@@ -7,6 +7,7 @@
 #include "Game/ManCat/ManCatScenes.h"
 #include "Game/Racing/RaceCommands.h"
 #include "Game/Scenes/MainMenu.h"
+#include "Game/Scenes/PathTracingLab.h"
 #include "Game/Scenes/PortalEndless.h"
 #include "Game/Scenes/PortalLab.h"
 #include "Game/Scenes/ProfileTerrain.h"
@@ -30,6 +31,7 @@ namespace Game
 		scenes.RegisterSceneType<MainMenu>("MainMenu");
 		scenes.RegisterSceneType<Sandbox>("Sandbox");
 		scenes.RegisterSceneType<WaterPlayground>("WaterPlayground");
+		scenes.RegisterSceneType<PathTracingLab>("PathTracingLab");
 		scenes.RegisterSceneType<PortalLab>("PortalLab");
 		scenes.RegisterSceneType<PortalEndless>("PortalEndless");
 		scenes.RegisterSceneType<ProfileTerrain>("ProfileTerrain");

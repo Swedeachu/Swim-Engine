@@ -3,6 +3,7 @@
 #include "Engine/Commands/CommandRegistry.h"
 #include "Engine/Platform/WindowSystem.h"
 
+#include <chrono>
 #include <optional>
 
 namespace Engine
@@ -33,6 +34,10 @@ namespace Engine
 
 		void ToggleFullscreen();
 
+		// The refresh rate (Hz) of the display showing the window: the exclusive mode's when one
+		// is set, else the desktop's; 0 when unknown. Re-read about once a second.
+		float GetRefreshRate();
+
 		// "1920x1080", "1920x1080@144" -> mode; empty or malformed -> nullopt.
 		static std::optional<Swim::Platform::DisplayModeDesc> ParseResolution(std::string_view text);
 
@@ -50,6 +55,8 @@ namespace Engine
 		Swim::Commands::ConsoleVariable* resolution = nullptr;
 		uint32_t lastFullscreen = 1; // Borderless.
 		bool applying = false;
+		float refreshRate = 0.0f;
+		std::chrono::steady_clock::time_point refreshRead{};
 
 	};
 

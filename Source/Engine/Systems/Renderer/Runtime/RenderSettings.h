@@ -6,6 +6,7 @@
 #include "Engine/Systems/Renderer/ForwardPlus/ForwardPlusRecords.h"
 #include "Engine/Systems/Renderer/GpuScene/RenderObjectFlags.h"
 #include "Engine/Systems/Renderer/PostProcess/PostProcessSettings.h"
+#include "Engine/Systems/Renderer/PathTracing/PathTracingSettings.h"
 #include "Engine/Systems/Renderer/Reflections/PlanarReflectionTypes.h"
 #include "Engine/Systems/Renderer/Reflections/ReflectionProbeTypes.h"
 #include "Engine/Systems/Renderer/ScreenSpace/ScreenSpaceSettings.h"
@@ -151,6 +152,13 @@ namespace Engine
 		// coplanar faces and re-rendered only when they need it.
 		Swim::Render::PlanarReflectionSettings PlanarReflections{};
 
+		// How opaque surfaces are lit. PathTraced (where the device has inline ray queries:
+		// FrameRenderer::SupportsPathTracing) traces every pixel the ray tracing scene covers and
+		// switches off what the traces replace (shadow maps, screen-space AO and reflections,
+		// probes, planar reflections, MSAA); without the support it renders as Raster.
+		Swim::Render::LightingTier Lighting = Swim::Render::LightingTier::Raster;
+		Swim::Render::PathTracingSettings PathTracing{};
+
 		// Shadows.
 		bool Shadows = true;
 		// Keep directional cascades between frames: cascade 1 is redrawn every second frame,
@@ -181,7 +189,11 @@ namespace Engine
 		bool Transparent = true;		// The Forward+ transparent sort and pass.
 		// Two-phase Hi-Z occlusion culling of the main view's scene draws: last frame's visible set
 		// is drawn first, its depth builds a hierarchical Z, and the rest is tested against it.
+		// Needs DepthPrepass (the pyramid is built from its depth).
 		bool Occlusion = true;
+		// The main view's depth prepass: the nearest opaque depth first, so the opaque pass shades
+		// each pixel once. Off: one geometry pass, cheaper when draws cost more than shading.
+		bool DepthPrepass = true;
 		// The main 3D view's sky after its opaque pass, only where no geometry is (off: a
 		// full-screen sky first, under the scene). The pixels are the same either way.
 		bool SkyAfterOpaque = true;
@@ -199,6 +211,11 @@ namespace Engine
 		// Alpha-masked materials use alpha to coverage. Memory: the seven opaque targets and
 		// depth, times the sample count, on top of the single-sample ones.
 		std::uint32_t MsaaSamples = 1;
+		// Frames that keep colour alone (no screen-space effect reads normals or motion) draw the
+		// multisampled colour in R11G11B10Float instead of RGBA16Float: half its bytes per sample
+		// for less precision (no alpha, a 6-bit red/green and 5-bit blue mantissa). The resolve
+		// still writes the RGBA16Float scene colour.
+		bool CompactMultisampledColor = false;
 		// Upscaling replaces Taa where the device has an upscaler (RenderStats::Upscaler says
 		// what a frame used).
 		UpscalingMode Upscaling = UpscalingMode::Off;
@@ -470,6 +487,16 @@ namespace Engine
 		std::array<std::uint32_t, 2> RenderSize{};
 		std::uint32_t PresentedPerFrame = 1;
 		std::string FrameGenerationError;
+		// RenderSettings::Lighting: whether this frame was path traced, the ray tracing scene, and
+		// why path tracing is off when it was asked for.
+		bool PathTraced = false;
+		bool PathTracingDenoised = false; // DLSS ray reconstruction denoised the traced frame.
+		std::uint32_t RtInstances = 0;
+		std::uint32_t RtGeometries = 0;
+		std::uint32_t RtBuilds = 0;
+		std::uint64_t RtBlasBytes = 0;
+		std::uint64_t RtPoolBytes = 0;
+		std::string PathTracingError;
 
 		struct PassTiming
 		{

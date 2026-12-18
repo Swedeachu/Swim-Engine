@@ -84,6 +84,41 @@ namespace Engine
 		commands.Unregister("display_list");
 	}
 
+	float WindowSettings::GetRefreshRate()
+	{
+		const auto now = std::chrono::steady_clock::now();
+
+		if (refreshRead != std::chrono::steady_clock::time_point{} && now - refreshRead < std::chrono::seconds(1))
+		{
+			return refreshRate;
+		}
+
+		refreshRead = now;
+		refreshRate = 0.0f;
+
+		if (mode->GetEnum() == 2)
+		{
+			if (const auto exclusive = ParseResolution(resolution->GetString()); exclusive && exclusive->RefreshRate > 0.0f)
+			{
+				refreshRate = exclusive->RefreshRate;
+				return refreshRate;
+			}
+		}
+
+		const uint32_t current = window ? window->GetDisplay() : 0;
+
+		for (const auto& info : windows.GetDisplays())
+		{
+			if (info.Id == current || (current == 0 && info.Primary))
+			{
+				refreshRate = info.DesktopMode.RefreshRate;
+				break;
+			}
+		}
+
+		return refreshRate;
+	}
+
 	void WindowSettings::ToggleFullscreen()
 	{
 		if (mode->GetEnum() == 0)

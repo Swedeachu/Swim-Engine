@@ -52,10 +52,14 @@ namespace Swim::Rhi
 	struct UpscalerCapabilities
 	{
 		bool SuperResolution = false;
+		bool RayReconstruction = false; // Denoises and upscales path traced frames (UpscaleDispatch::Guides).
 		bool FrameGeneration = false;
 		std::uint32_t MaxGeneratedFrames = 0; // 1 doubles the frame rate.
 		bool DynamicFrameGeneration = false;
 		bool LowLatency = false;
+		// UpscalerFeature bits (RhiDiagnostics.h) not loaded with this device but available to
+		// one made with them (GraphicsSystemDesc::UpscalerFeatures); the flags above leave them out.
+		std::uint32_t OnDemand = 0;
 		std::string Name;	// The runtime, for settings and logs.
 		std::string Status; // Why a feature is missing (old driver, unsupported GPU), else empty.
 	};
@@ -91,6 +95,19 @@ namespace Swim::Rhi
 		bool Reset = false;		   // No relation to the last frame (cut, teleport, size change).
 	};
 
+	// A path traced frame's guides for ray reconstruction, render size, ShaderRead. Color is then
+	// the noisy radiance of one frame (no accumulation of its own).
+	struct DenoiseGuides
+	{
+		Texture* DiffuseAlbedo = nullptr;	// rgb: the first hit's diffuse reflectance.
+		Texture* SpecularAlbedo = nullptr;	// rgb: its directional specular reflectance.
+		Texture* NormalRoughness = nullptr; // rgb: world-space normal; a: roughness.
+		// r: world-space distance from the first hit to what its specular ray hit (optional).
+		Texture* SpecularHitDistance = nullptr;
+		std::array<float, 16> WorldToView{}; // Row-major, as UpscalerFrameConstants.
+		std::array<float, 16> ViewToWorld{};
+	};
+
 	// The textures in the states the pass declared for them; the backend restores them.
 	struct UpscaleDispatch
 	{
@@ -103,6 +120,8 @@ namespace Swim::Rhi
 		Extent2D OutputSize;
 		UpscalerQuality Quality = UpscalerQuality::Quality;
 		bool Hdr = true; // Color is linear HDR.
+		// Set with RayReconstruction: the frame is denoised as it is upscaled.
+		const DenoiseGuides* Guides = nullptr;
 	};
 
 	// Tagged once per frame for frame generation, all output size but Depth and Motion; copied

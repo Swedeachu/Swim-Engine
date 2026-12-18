@@ -66,6 +66,9 @@ namespace Engine
 		// power w, for the world normal n (a fixed light from above, so a model lit only by its
 		// emission keeps its shape; w turns a display-referred shade linear).
 		bool EmissiveShaded = false;
+		// The surface shows its emission alone (and fog), skipping lights, shadows and the
+		// environment: cheap for glowing or self-lit surfaces such as sky and weather sprites.
+		bool Unlit = false;
 		std::array<float, 4> EmissiveShade{ 1, 0, 0, 1 };
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> BaseColorTexture;
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> MetallicRoughnessTexture;
@@ -106,7 +109,13 @@ namespace Engine
 		using TextureResolver =
 			std::function<Swim::Assets::AssetHandle<Swim::Assets::TextureAsset>(Swim::Assets::AssetHandle<Swim::Assets::TextureAsset>)>;
 
-		void SetTextureResolver(TextureResolver resolver) { textureResolver = std::move(resolver); }
+		// generation: changes whenever the resolver's answers may have (without it the
+		// materials are rechecked in turn every frame).
+		void SetTextureResolver(TextureResolver resolver, std::function<std::uint64_t()> generation = {})
+		{
+			textureResolver = std::move(resolver);
+			resolverGeneration = std::move(generation);
+		}
 
 		// Returns the material set index (the GPU Scene's MaterialSet). When the material table
 		// has no free row, returns GetDefault() instead and logs one warning per library
@@ -163,6 +172,7 @@ namespace Engine
 			std::shared_ptr<Swim::Render::MaterialInstance> Instance;
 			Swim::Render::GpuMaterialHandle Handle;
 			std::array<std::uint32_t, 5> TextureIndices{};
+			bool Waiting = true; // A texture is not resident yet (it reads the fallback).
 		};
 
 		void Write(Entry& entry, bool force);
@@ -180,6 +190,12 @@ namespace Engine
 		Router router;
 		TextureResolver textureResolver;
 		std::unordered_map<std::uint32_t, Entry> entries;
+		std::uint32_t updates = 0; // Update calls, for the rotating recheck.
+		std::uint64_t releasesSeen = 0;
+		std::uint64_t generationSeen = 0;
+		std::function<std::uint64_t()> resolverGeneration;
+		std::uint64_t resolvedSeen = ~0ull;
+		std::uint32_t rotationLeft = 16; // Frames of the rotating recheck left since the textures last changed.
 		std::uint32_t defaultSet = 0;
 		std::uint64_t exhausted = 0;
 		bool staging = false;

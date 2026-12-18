@@ -50,6 +50,7 @@ namespace Swim::RhiVulkan
 		std::vector<std::uint32_t> poolSignature; // FreeDescriptorPools key.
 		VkDescriptorSet set = VK_NULL_HANDLE;
 		std::vector<std::vector<bool>> initialized;
+		mutable bool complete = false; // Every required element was written (never unwritten after).
 		std::atomic<bool> sealed{ false };
 
 	};

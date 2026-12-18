@@ -94,12 +94,14 @@ namespace Engine
 
 		// Relative artifacts stay relative: Read finds them in the root, else in the packs.
 		const std::string name = desc.Name;
+		contained.erase(name);
 		registrations.emplace(name, std::move(desc));
 	}
 
 	void ShaderLibrary::Invalidate(std::string_view name)
 	{
 		loadedPrograms.erase(std::string(name));
+		contained.erase(std::string(name));
 	}
 
 	std::optional<RuntimeShaderDesc> ShaderLibrary::Find(std::string_view name) const
@@ -153,14 +155,15 @@ namespace Engine
 
 	bool ShaderLibrary::Contains(std::string_view name) const
 	{
-		const auto* desc = Describe(name);
-
-		if (!desc)
+		if (const auto found = contained.find(std::string(name)); found != contained.end())
 		{
-			return false;
+			return found->second;
 		}
 
-		return Exists(desc->Bytecode) && Exists(desc->Reflection);
+		const auto* desc = Describe(name);
+		const bool result = desc && Exists(desc->Bytecode) && Exists(desc->Reflection);
+		contained.emplace(std::string(name), result);
+		return result;
 	}
 
 	std::filesystem::path ShaderLibrary::OnDisk(const std::filesystem::path& artifact) const
@@ -331,7 +334,8 @@ namespace Engine
 		return *cached;
 	}
 
-	RuntimeComputeProgram ShaderLibrary::LoadCompute(std::string_view name) const
+	RuntimeComputeProgram ShaderLibrary::LoadCompute(
+		std::string_view name, std::span<const Swim::Rhi::DescriptorSchemaDesc> explicitSpaces) const
 	{
 		const auto& loaded = Load(name);
 		const std::string label(name);
@@ -348,7 +352,7 @@ namespace Engine
 			throw std::runtime_error("ShaderLibrary: cannot create compute program " + label);
 		}
 
-		program.Layout = device.CreatePipelineLayout({ program.Program.get(), label });
+		program.Layout = device.CreatePipelineLayout({ program.Program.get(), label, explicitSpaces });
 
 		if (!program.Layout)
 		{

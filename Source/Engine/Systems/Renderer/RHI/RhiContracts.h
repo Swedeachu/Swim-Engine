@@ -50,6 +50,8 @@ namespace Swim::Rhi
 	class Timeline;
 	class QueryPool;
 	class Upscaler;
+	class AccelerationStructure;
+	class RayTracingDevice;
 
 	inline constexpr std::uint64_t InfiniteTimeout = std::numeric_limits<std::uint64_t>::max();
 
@@ -411,6 +413,7 @@ namespace Swim::Rhi
 		Buffer* BufferResource = nullptr;
 		TextureView* TextureResource = nullptr;
 		Sampler* SamplerResource = nullptr;
+		const AccelerationStructure* AccelerationStructureResource = nullptr; // DescriptorType::AccelerationStructure.
 		std::uint64_t BufferOffset = 0;
 		std::uint64_t BufferRange = 0;
 	};
@@ -654,17 +657,42 @@ namespace Swim::Rhi
 	{
 		if (lastValid && lastWrites.size() == writes.size() && !writes.empty())
 		{
-			bool same = true;
+			// The same bindings in the same order: only the descriptors that changed are written
+			// (the table still holds the rest from its previous write).
+			thread_local std::vector<DescriptorWrite> changed;
+			changed.clear();
+			bool sameSlots = true;
 
-			for (std::size_t i = 0; i < writes.size() && same; ++i)
+			for (std::size_t i = 0; i < writes.size() && sameSlots; ++i)
 			{
-				same = lastWrites[i] == Key(writes[i]);
+				const auto key = Key(writes[i]);
+				sameSlots = lastWrites[i].Binding == key.Binding && lastWrites[i].ArrayIndex == key.ArrayIndex;
+
+				if (sameSlots && !(lastWrites[i] == key))
+				{
+					changed.push_back(writes[i]);
+				}
 			}
 
-			if (same)
+			if (sameSlots)
 			{
-				++skippedWrites;
-				return false;
+				if (changed.empty())
+				{
+					++skippedWrites;
+					return false;
+				}
+
+				lastValid = false;
+				WriteDescriptors(changed);
+
+				for (std::size_t i = 0; i < writes.size(); ++i)
+				{
+					lastWrites[i] = Key(writes[i]);
+				}
+
+				lastValid = true;
+				++writeCount;
+				return true;
 			}
 		}
 
@@ -1038,6 +1066,9 @@ namespace Swim::Rhi
 		// system was created with GraphicsSystemDesc::Upscalers and the runtime supports this
 		// adapter; else null. Lives as long as the device.
 		virtual Upscaler* GetUpscaler() { return nullptr; }
+
+		// Acceleration structures for inline ray queries (RhiRayTracing.h); null without RayQuery.
+		virtual RayTracingDevice* GetRayTracing() { return nullptr; }
 
 		virtual Queue& GetQueue(QueueType type) = 0;
 

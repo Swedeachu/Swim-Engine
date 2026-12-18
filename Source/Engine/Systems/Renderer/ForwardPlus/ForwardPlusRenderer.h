@@ -8,6 +8,7 @@
 #include "Engine/Systems/Renderer/ForwardPlus/ForwardPlusReference.h"
 #include "Engine/Systems/Renderer/Geometry/GeometryGraphResources.h"
 #include "Engine/Systems/Renderer/GpuMaterials/GpuMaterialGraphResources.h"
+#include "Engine/Systems/Renderer/GpuScene/GpuRetainedBuffer.h"
 #include "Engine/Systems/Renderer/GpuScene/GpuSceneGraphResources.h"
 #include "Engine/Systems/Renderer/Lights/GpuLightGraphResources.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
@@ -18,6 +19,7 @@
 #include <array>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -225,6 +227,8 @@ namespace Swim::Render
 	  public:
 
 		static constexpr Rhi::Format ColorFormat = Rhi::Format::RGBA16Float;
+		// The colour target of ForwardPlusOutputs::CompactColor: no alpha, half the bytes.
+		static constexpr Rhi::Format CompactColorFormat = Rhi::Format::R11G11B10Float;
 		// Float so it can be cleared (the RHI clears only float and normalized targets).
 		static constexpr Rhi::Format ObjectIdFormat = Rhi::Format::R32Float;
 		static constexpr Rhi::Format VelocityFormat = Rhi::Format::RG16Float;
@@ -257,6 +261,8 @@ namespace Swim::Render
 		// (ForwardPlusOpaqueTargetCount or ForwardPlusTransparentTargetCount; fragment outputs
 		// past them are dropped).
 		static Rhi::GraphicsPipelineDesc LeanPipelineDesc(Rhi::GraphicsPipelineDesc pipeline, std::uint32_t targets);
+		// An Opaque or Prepassed desc drawing colour alone in CompactColorFormat.
+		static Rhi::GraphicsPipelineDesc CompactPipelineDesc(Rhi::GraphicsPipelineDesc pipeline);
 
 		bool SupportsLean(ForwardPlusOutputs outputs) const
 		{
@@ -333,6 +339,10 @@ namespace Swim::Render
 
 		GraphTexture ImportNullTexture(RenderGraph& graph, NullTexture which) const;
 
+		// Per-frame records kept in persistent buffers by name (one per view the frames name), so
+		// the draw tables that bind them stay the same from frame to frame.
+		GraphBuffer Retained(RenderGraph& graph, const std::string& name, std::span<const std::byte> bytes) const;
+
 		ForwardPlusRendererDesc desc;
 		std::unique_ptr<Rhi::Sampler> environmentSampler;
 		std::array<std::unique_ptr<Rhi::Texture>, NullTextureCount> nullTextures;
@@ -340,6 +350,9 @@ namespace Swim::Render
 		mutable std::array<bool, NullTextureCount> nullReady{};
 		mutable std::uint64_t nullGraph = 0;
 		mutable std::array<std::optional<GraphTexture>, NullTextureCount> nullHandles;
+		Rhi::Device* device = nullptr;
+		mutable std::mutex retainedMutex;
+		mutable std::unordered_map<std::string, std::unique_ptr<GpuRetainedBuffer>> retained;
 
 	};
 

@@ -116,7 +116,10 @@ namespace Engine
 		// True while the program's parsed artifacts are cached (it was loaded and not invalidated).
 		bool IsLoaded(std::string_view name) const;
 
-		RuntimeComputeProgram LoadCompute(std::string_view name) const;
+		// explicitSpaces: descriptor spaces the program shares with tables made elsewhere (the
+		// bindless table), as LoadGraphics takes them.
+		RuntimeComputeProgram LoadCompute(
+			std::string_view name, std::span<const Swim::Rhi::DescriptorSchemaDesc> explicitSpaces = {}) const;
 
 		// explicitSpaces replaces reflected spaces (the shared bindless space).
 		RuntimeGraphicsProgram LoadGraphics(
@@ -152,6 +155,7 @@ namespace Engine
 		std::unordered_map<std::string, RuntimeShaderDesc> registrations;
 		mutable std::unordered_map<std::string, RuntimeShaderDesc> discovered;
 		mutable std::unordered_map<std::string, std::shared_ptr<const Loaded>> loadedPrograms;
+		mutable std::unordered_map<std::string, bool> contained; // Contains, without asking the disk every frame.
 
 	};
 

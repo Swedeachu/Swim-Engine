@@ -87,6 +87,9 @@ namespace Swim::Render
 		// template has no such parameter.
 		std::uint32_t CountRowsWithFlags(std::string_view parameter, std::uint32_t mask) const;
 
+		// A row's Uint parameter as the GPU will hold it (0 for a missing parameter or row).
+		std::uint32_t ReadRowUint(std::uint32_t row, std::string_view parameter) const;
+
 	  private:
 
 		struct Entry

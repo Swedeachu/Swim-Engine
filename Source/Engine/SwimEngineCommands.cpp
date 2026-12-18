@@ -505,10 +505,19 @@ namespace Engine
 				auto& probes = s.ReflectionProbes;
 				auto& planar = s.PlanarReflections;
 				std::uint32_t ssrHalf = ssr.HalfResolution ? 1u : 0u;
+				std::uint32_t msaaCompact = s.CompactMultisampledColor ? 1u : 0u;
 				std::uint32_t ssrHalfCache = ssr.HalfTapCache ? 1u : 0u;
 				std::uint32_t aoHalf = ao.HalfResolution ? 1u : 0u;
 				std::uint32_t aoLinear = ao.LinearDepth ? 1u : 0u;
 				std::uint32_t probesOn = probes.Enabled ? 1u : 0u;
+				auto& pt = s.PathTracing;
+				std::uint32_t ptOn = s.Lighting == Swim::Render::LightingTier::PathTraced ? 1u : 0u;
+				std::uint32_t ptDebug = static_cast<std::uint32_t>(pt.Debug);
+				std::uint32_t ptReference = pt.ReferenceMode ? 1u : 0u;
+				std::uint32_t ptTemporalLights = pt.TemporalLightReuse ? 1u : 0u;
+				std::uint32_t ptRayReconstruction = pt.RayReconstruction ? 1u : 0u;
+				std::uint32_t upscaling = static_cast<std::uint32_t>(s.Upscaling);
+				std::uint32_t frameGeneration = static_cast<std::uint32_t>(s.FrameGeneration.Mode);
 				struct Knob
 				{
 					const char* Name;
@@ -525,6 +534,7 @@ namespace Engine
 					{ "ssr.distance", &ssr.MaxDistance },
 					{ "ssr.roughness", &ssr.MaxRoughness },
 					{ "ssr.half", nullptr, &ssrHalf },
+					{ "msaa.compact", nullptr, &msaaCompact },
 					{ "ssr.half-cache", nullptr, &ssrHalfCache },
 					{ "ao.half", nullptr, &aoHalf },
 					{ "ao.linear", nullptr, &aoLinear },
@@ -556,6 +566,21 @@ namespace Engine
 					{ "planar.motion", &planar.MotionTolerance },
 					{ "planar.max-age", &planar.MaxAgeSeconds },
 					{ "planar.cull", &planar.CullDistance },
+					{ "pt.enabled", nullptr, &ptOn },
+					{ "pt.bounces", nullptr, &pt.MaxBounces },
+					{ "pt.spp", nullptr, &pt.SamplesPerPixel },
+					{ "pt.candidates", nullptr, &pt.LightCandidates },
+					{ "pt.temporal-lights", nullptr, &ptTemporalLights },
+					{ "pt.history", nullptr, &pt.MaxHistory },
+					{ "pt.history-moving", nullptr, &pt.MaxHistoryMoving },
+					{ "pt.clamp", &pt.IndirectClamp },
+					{ "pt.reference", nullptr, &ptReference },
+					{ "pt.debug", nullptr, &ptDebug },
+					{ "pt.rr", nullptr, &ptRayReconstruction },
+					{ "pt.detail", &pt.TexelDetail },
+					{ "upscaling", nullptr, &upscaling },		 // UpscalingMode: 0 off, 1 native, 2 quality ... 6 auto.
+					{ "fg", nullptr, &frameGeneration },		 // 0 off, 1 fixed, 2 dynamic.
+					{ "fg.frames", nullptr, &s.FrameGeneration.Frames },
 				};
 
 				if (arguments.size() < 2)
@@ -584,10 +609,18 @@ namespace Engine
 						}
 
 						ssr.HalfResolution = ssrHalf != 0u;
+						s.CompactMultisampledColor = msaaCompact != 0u;
 						ssr.HalfTapCache = ssrHalfCache != 0u;
 						ao.HalfResolution = aoHalf != 0u;
 						ao.LinearDepth = aoLinear != 0u;
 						probes.Enabled = probesOn != 0u;
+						s.Lighting = ptOn != 0u ? Swim::Render::LightingTier::PathTraced : Swim::Render::LightingTier::Raster;
+						pt.Debug = static_cast<Swim::Render::PathTracingDebugView>(std::min(ptDebug, 6u));
+						pt.ReferenceMode = ptReference != 0u;
+						pt.TemporalLightReuse = ptTemporalLights != 0u;
+						pt.RayReconstruction = ptRayReconstruction != 0u;
+						s.Upscaling = static_cast<Engine::UpscalingMode>(std::min(upscaling, 6u));
+						s.FrameGeneration.Mode = static_cast<Engine::FrameGenerationSetting>(std::min(frameGeneration, 2u));
 						std::cout << "[Set] " << knob.Name << " -> " << value << "\n";
 						return;
 					}

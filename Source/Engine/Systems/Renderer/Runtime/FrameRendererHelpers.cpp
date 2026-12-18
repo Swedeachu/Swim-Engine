@@ -545,7 +545,7 @@ namespace Engine
 		}
 
 		R::ForwardPlusTargets CreateMsaaTargets(
-			R::RenderGraph& graph, std::uint32_t targetWidth, std::uint32_t targetHeight, S::SampleCount samples)
+			R::RenderGraph& graph, std::uint32_t targetWidth, std::uint32_t targetHeight, S::SampleCount samples, S::Format color)
 		{
 			// Sampled: the resolve loads every sample.
 			const auto create = [&](S::Format format, S::TextureUsage usage, const char* name)
@@ -561,7 +561,7 @@ namespace Engine
 			const auto attachment = S::TextureUsage::ColorAttachment;
 			R::ForwardPlusTargets set;
 			set.Samples = samples;
-			set.Color = create(R::ForwardPlusRenderer::ColorFormat, attachment, "MSAA scene color");
+			set.Color = create(color, attachment, "MSAA scene color");
 			set.ObjectId = create(R::ForwardPlusRenderer::ObjectIdFormat, attachment, "MSAA object id");
 			set.Depth = create(R::CanonicalDepthFormat, S::TextureUsage::DepthStencilAttachment, "MSAA scene depth");
 			set.Velocity = create(R::ForwardPlusRenderer::VelocityFormat, attachment, "MSAA velocity");

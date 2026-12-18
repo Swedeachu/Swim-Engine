@@ -110,6 +110,7 @@ namespace Engine
 		toggles.push_back(Flag("render.async-compute", "Run async compute passes on the compute queue beside graphics", s.AsyncCompute));
 		toggles.push_back(Flag("forward.transparent", "The transparent sort and pass", s.Transparent));
 		toggles.push_back(Flag("visibility.occlusion", "Two-phase Hi-Z occlusion culling of the main view's scene draws", s.Occlusion));
+		toggles.push_back(Flag("forward.depth-prepass", "The main view's depth prepass (off also turns occlusion off)", s.DepthPrepass));
 		toggles.push_back(Flag("lighting.deferred-local-lights", "Local lights in a compute pass (off: in the Forward+ fragment stage)",
 			s.DeferredLocalLights));
 		toggles.push_back(Flag("screen.ao", "GTAO and its blur", s.ScreenSpace.AmbientOcclusion.Enabled));

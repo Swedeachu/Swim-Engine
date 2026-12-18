@@ -1,6 +1,8 @@
 #include "Engine/Systems/Renderer/GpuScene/GpuRecordUpload.h"
+#include "Engine/Systems/Renderer/GpuScene/GpuRetainedBuffer.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderCommandContext.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace Swim::Render
@@ -74,6 +76,82 @@ namespace Swim::Render
 			[](RenderCommandContext&)
 			{
 			});
+	}
+
+	GraphBuffer GpuRetainedBuffer::Import(RenderGraph& graph, std::span<const std::byte> bytes)
+	{
+		using S = Rhi::ResourceState;
+		const std::uint64_t size = std::max<std::uint64_t>((bytes.size() + 15) & ~std::uint64_t(15), 16);
+		const bool same = buffer && valid && contents.size() == bytes.size() && std::memcmp(contents.data(), bytes.data(), bytes.size()) == 0;
+
+		if (++imports > retiredFrames)
+		{
+			while (!retired.empty() && retired.front().first + retiredFrames < imports)
+			{
+				retired.pop_front();
+			}
+		}
+
+		if (!buffer || capacity < size)
+		{
+			if (buffer)
+			{
+				retired.emplace_back(imports, std::move(buffer));
+			}
+
+			capacity = std::max(size, capacity * 2);
+			buffer = device.CreateBuffer({ capacity, usage | Rhi::BufferUsage::TransferDestination, Rhi::MemoryPreference::DeviceLocal, name });
+
+			if (!buffer)
+			{
+				throw std::runtime_error(name + " buffer could not be created");
+			}
+
+			valid = false;
+		}
+
+		const auto imported = graph.ImportBuffer(*buffer, S::ShaderRead);
+
+		// Unchanged: no pass. Data that never changes adds nothing to the frame; data that changes
+		// every frame adds its copy every frame, so the graph's shape changes only when data
+		// starts or stops changing.
+		if (same)
+		{
+			return imported;
+		}
+
+		const std::uint64_t copied = size;
+		auto snapshot = std::make_shared<std::vector<std::byte>>(size);
+		std::memcpy(snapshot->data(), bytes.data(), bytes.size());
+		contents.assign(bytes.begin(), bytes.end());
+		valid = true;
+
+		const auto staging = graph.CreateUpload({ snapshot->size(), Rhi::BufferUsage::TransferSource, 16, name + " staging" },
+			[snapshot](std::span<std::byte> out)
+			{
+				std::memcpy(out.data(), snapshot->data(), snapshot->size());
+			});
+		graph.AddPass(
+			name + " upload", Rhi::QueueType::Graphics,
+			[&](RenderGraphBuilder& b)
+			{
+				b.Read(staging, S::CopySource);
+				b.Write(imported, S::CopyDestination);
+			},
+			[staging, imported, copied](RenderCommandContext& c)
+			{
+				const auto source = c.GetRange(staging);
+				const auto target = c.GetRange(imported);
+				c.Commands().CopyBuffer(*source.Buffer, *target.Buffer, { source.Offset, target.Offset, copied });
+			});
+		graph.Export(imported, S::ShaderRead);
+		graph.OnAbandoned(
+			[this]
+			{
+				valid = false;
+			});
+
+		return imported;
 	}
 
 } // namespace Swim::Render

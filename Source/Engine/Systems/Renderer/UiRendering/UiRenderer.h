@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Swim::Render
@@ -35,6 +36,9 @@ namespace Swim::Render
 	struct UiRenderFrame
 	{
 		std::span<const UI::UiPaintQuad> Paint; // UiDocument::Paint output (logical units).
+		// Nonzero: unique to this paint's content (UiDocument::GetPaintRevision), so a repeat
+		// reuses the quads built for it without comparing them.
+		std::uint64_t PaintRevision = 0;
 		GraphTexture Target;					// ColorAttachment; loaded and blended into unless Clear.
 		float DpiScale = 1.0f;					// The document's Layout DPI scale.
 		float OffsetX = 0.0f;					// Framebuffer pixels (split screen, viewports).
@@ -114,6 +118,25 @@ namespace Swim::Render
 
 		UiRendererDesc desc;
 		std::vector<GpuUiQuad> lastQuads;
+
+		// Quads as last built per paint storage, reused while the paint and build inputs repeat
+		// (a still HUD costs no rebuild).
+		struct BuiltFrame
+		{
+			std::vector<UI::UiPaintQuad> Paint;
+			std::array<float, 3> Placement{};
+			std::array<std::uint32_t, 3> Atlas{};
+			std::vector<std::uint32_t> AtlasTextures;
+			std::array<std::uint32_t, 3> Glint{};
+			std::array<float, 4> GlintColor{};
+			std::vector<GpuUiQuad> Quads;
+			std::vector<Ui::DrawRun> Runs;
+			Ui::QuadBuildStats Stats;
+			std::uint64_t Used = 0;
+			std::uint64_t Revision = 0;
+		};
+		std::unordered_map<const void*, BuiltFrame> built;
+		std::uint64_t builtClock = 0;
 		GpuUiDrawConstants lastConstants;
 		UiRenderStats stats;
 

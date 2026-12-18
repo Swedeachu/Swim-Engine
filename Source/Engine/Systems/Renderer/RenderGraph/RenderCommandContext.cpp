@@ -30,6 +30,29 @@ namespace Swim::Render
 		// on large arrays - a probe atlas has hundreds of subresources.)
 		const auto& uses = definition.Passes[pass].Uses;
 
+		if (r.Kind == GraphKind::Buffer)
+		{
+			if (!declaredBuilt)
+			{
+				declaredBuffers.assign(state.Resources.size(), false);
+
+				for (const auto& use : uses)
+				{
+					if (use.Resource < declaredBuffers.size())
+					{
+						declaredBuffers[use.Resource] = true;
+					}
+				}
+
+				declaredBuilt = true;
+			}
+
+			if (index < declaredBuffers.size() && declaredBuffers[index])
+			{
+				return *state.Resources[index];
+			}
+		}
+
 		for (const auto& use : uses)
 		{
 			if (use.Resource != index)
@@ -119,10 +142,10 @@ namespace Swim::Render
 		auto& texture = Get(resource, { desc.BaseMipLevel, desc.MipLevelCount, desc.BaseArrayLayer, desc.ArrayLayerCount });
 		auto lock = LockShared(state);
 
-		if (state.Graph.definition->Resources[resource.Index].Poolable())
+		// Pooled and imported textures alike: views unused for a frame are dropped.
 		{
 			const Internal::GraphViewKey key{ &texture, desc.Dimension, desc.PixelFormat, desc.BaseMipLevel, desc.MipLevelCount,
-				desc.BaseArrayLayer, desc.ArrayLayerCount, desc.Aspect };
+				desc.BaseArrayLayer, desc.ArrayLayerCount, desc.Aspect, texture.GetCreationId() };
 			auto& cached = state.Views[key];
 
 			if (!cached.View)
@@ -139,20 +162,6 @@ namespace Swim::Render
 			cached.Used = state.Executions;
 			return *cached.View;
 		}
-
-		auto view = state.Device.CreateTextureView(texture, desc);
-
-		if (!view)
-		{
-			throw std::runtime_error("RenderGraph texture view allocation failed");
-		}
-
-		if (lock.owns_lock())
-		{
-			lock.unlock(); // Retain takes it again.
-		}
-
-		return static_cast<Rhi::TextureView&>(Retain(std::move(view)));
 	}
 
 	std::unique_ptr<Rhi::DescriptorTable> RenderCommandContext::CreateDescriptorTable(const Rhi::DescriptorTableDesc& desc)

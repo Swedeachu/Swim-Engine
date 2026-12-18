@@ -114,6 +114,21 @@ namespace Engine
 		sceneViewport = LoadDrawProgram("SceneViewport", &bindlessSpace);
 		skyBackground = LoadDrawProgram("SkyBackground", nullptr);
 		present = LoadDrawProgram("Present", nullptr);
+
+		if (shaders.Contains("PostCompositeRaster"))
+		{
+			postCompositeRaster = LoadDrawProgram("PostCompositeRaster", nullptr);
+			S::GraphicsPipelineDesc rasterDesc{};
+			static constexpr S::Format rasterFormat = S::Format::RGBA8Unorm;
+			rasterDesc.Program = postCompositeRaster.Program.get();
+			rasterDesc.Layout = postCompositeRaster.Layout.get();
+			rasterDesc.ColorFormats = { &rasterFormat, 1 };
+			rasterDesc.DepthStencil.DepthTest = false;
+			rasterDesc.DepthStencil.DepthWrite = false;
+			rasterDesc.Raster.Cull = S::CullMode::None;
+			rasterDesc.DebugName = "Post composite (raster)";
+			postCompositeRasterPipeline = device.CreateGraphicsPipeline(rasterDesc);
+		}
 		forwardOpaquePipeline = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::PipelineDesc(
 											R::ForwardPlusBin::Opaque, *forwardOpaque.Program, *forwardOpaque.Layout)),
 			"Forward+ opaque");
@@ -339,6 +354,10 @@ namespace Engine
 			[library = meshes.get()](MeshLibrary::TextureHandle texture)
 			{
 				return library->Resolve(texture);
+			},
+			[library = meshes.get()]
+			{
+				return library->GetReplacementCount();
 			});
 
 		scene = std::make_unique<R::GpuScene>(device, R::GpuSceneDesc{ desc.MaxObjects, "Runtime scene" });
@@ -520,6 +539,8 @@ namespace Engine
 		postDesc.BloomUpsample = { postBloomUp.Pipeline.get(), postBloomUp.Layout.get(), postBloomUp.Space };
 		postDesc.Composite = { postComposite.Pipeline.get(), postComposite.Layout.get(), postComposite.Space };
 		postDesc.CompositeHdr = { postCompositeHdr.Pipeline.get(), postCompositeHdr.Layout.get(), postCompositeHdr.Space };
+		postDesc.CompositeRaster = postCompositeRasterPipeline.get();
+		postDesc.CompositeRasterLayout = postCompositeRaster.Layout.get();
 		post = std::make_unique<R::PostProcessor>(device, postDesc);
 
 		ui = std::make_unique<R::UiRenderer>();

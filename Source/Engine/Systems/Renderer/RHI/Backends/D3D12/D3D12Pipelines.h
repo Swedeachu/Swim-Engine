@@ -75,6 +75,7 @@ namespace Swim::RhiD3D12
 		};
 
 		static std::unique_ptr<D3D12PipelineLayout> Create(std::shared_ptr<D3D12DeviceState> state, const Rhi::PipelineLayoutDesc& desc);
+		~D3D12PipelineLayout() override;
 
 		std::uintptr_t GetNativeHandle() const override { return reinterpret_cast<std::uintptr_t>(rootSignature.Get()); }
 
@@ -217,6 +218,7 @@ namespace Swim::RhiD3D12
 		mutable std::vector<D3D12SamplerBlocks::Key> heldSamplerKeys; // The newest is the bound one.
 		std::map<std::uint32_t, D3D12_GPU_VIRTUAL_ADDRESS> bufferAddresses;
 		std::vector<std::vector<bool>> written; // By slot, then element.
+		mutable bool complete = false;		 // Every required element was written (never unwritten after).
 		std::uint64_t version = 0;
 	};
 

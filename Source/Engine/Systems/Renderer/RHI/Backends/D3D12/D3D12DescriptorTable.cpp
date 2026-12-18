@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Pipelines.h"
+#include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12RayTracing.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -230,6 +231,11 @@ namespace Swim::RhiD3D12
 
 	bool D3D12DescriptorTable::IsComplete() const
 	{
+		if (complete)
+		{
+			return true;
+		}
+
 		for (std::size_t index = 0; index < written.size(); ++index)
 		{
 			if (!space.Slots[index].Binding.PartiallyBound &&
@@ -239,6 +245,7 @@ namespace Swim::RhiD3D12
 			}
 		}
 
+		complete = true;
 		return true;
 	}
 
@@ -299,7 +306,9 @@ namespace Swim::RhiD3D12
 				continue;
 			}
 
-			auto* buffer = static_cast<D3D12Buffer*>(write.BufferResource);
+			auto* buffer = write.AccelerationStructureResource
+				? &static_cast<const D3D12AccelerationStructure*>(write.AccelerationStructureResource)->GetBuffer()
+				: static_cast<D3D12Buffer*>(write.BufferResource);
 
 			if (!buffer)
 			{
@@ -319,8 +328,7 @@ namespace Swim::RhiD3D12
 			{
 				const auto bytes = std::min<std::uint64_t>(
 					AlignUp64(range, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT), D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16u);
-				const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ buffer->GetAddress() + write.BufferOffset, static_cast<UINT>(bytes) };
-				device->CreateConstantBufferView(&cbv, destination);
+				buffer->WriteView(D3D12Buffer::ConstantBufferView, write.BufferOffset, bytes, 0, destination);
 			}
 			else if (type == Rhi::DescriptorType::AccelerationStructure)
 			{
@@ -350,26 +358,11 @@ namespace Swim::RhiD3D12
 			}
 			else if (type == Rhi::DescriptorType::StorageBuffer)
 			{
-				D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
-				uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-				uav.Format = stride ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
-				uav.Buffer.FirstElement = write.BufferOffset / (stride ? stride : 4u);
-				uav.Buffer.NumElements = static_cast<UINT>(range / (stride ? stride : 4u));
-				uav.Buffer.StructureByteStride = stride;
-				uav.Buffer.Flags = stride ? D3D12_BUFFER_UAV_FLAG_NONE : D3D12_BUFFER_UAV_FLAG_RAW;
-				device->CreateUnorderedAccessView(buffer->GetResource(), nullptr, &uav, destination);
+				buffer->WriteView(D3D12Buffer::UnorderedAccessView, write.BufferOffset, range, stride, destination);
 			}
 			else
 			{
-				D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-				srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-				srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-				srv.Format = stride ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
-				srv.Buffer.FirstElement = write.BufferOffset / (stride ? stride : 4u);
-				srv.Buffer.NumElements = static_cast<UINT>(range / (stride ? stride : 4u));
-				srv.Buffer.StructureByteStride = stride;
-				srv.Buffer.Flags = stride ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW;
-				device->CreateShaderResourceView(buffer->GetResource(), &srv, destination);
+				buffer->WriteView(D3D12Buffer::ShaderResourceView, write.BufferOffset, range, stride, destination);
 			}
 
 			marked();

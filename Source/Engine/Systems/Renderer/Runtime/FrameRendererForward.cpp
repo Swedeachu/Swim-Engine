@@ -31,6 +31,7 @@ namespace Engine
 	RenderFeatureContext::Services FrameRenderer::Impl::FeatureServices()
 	{
 		RenderFeatureContext::Services services;
+		services.Tables = &featureTableCache;
 		services.LoadCompute = [this](std::string_view name) -> const RuntimeComputeProgram&
 		{
 			auto& slot = featurePrograms[std::string(name)];
@@ -259,7 +260,7 @@ namespace Engine
 		// Two-phase Hi-Z occlusion: the early phase here, the late one once the early set's depth
 		// is down (RecordForward), and a Single cull for the transparent bin.
 		// With no engine objects there is nothing to occlude: one cull, no HZB or late passes.
-		out.TwoPhase = settings.Occlusion && !in.MsaaTargets && scene->GetStats().LiveObjects > 0 &&
+		out.TwoPhase = settings.Occlusion && settings.DepthPrepass && !in.MsaaTargets && scene->GetStats().LiveObjects > 0 &&
 			forward->SupportsTwoPhaseOcclusion(in.Graph, in.Targets);
 
 		// Blended materials exist (the rows already hold this frame's imports): else no transparent cull.
@@ -396,6 +397,7 @@ namespace Engine
 
 		forwardFrame.View.OverlayNear = std::max(settings.Overlay.Near, 1.0e-4f);
 		forwardFrame.Transparent = settings.Transparent;
+		forwardFrame.DepthPrepass = settings.DepthPrepass;
 		forwardFrame.EngineTransparent = out.EngineTransparent;
 		// With no local lights the deferred pass would add nothing (the forward loop over an empty
 		// cluster gives the same result without the extra target and compute pass).
@@ -405,7 +407,7 @@ namespace Engine
 
 		// RenderSettings::Occlusion off: features cull against the frustum only (no feature HZB,
 		// no late cull; IndirectCuller draws every item in the frustum early).
-		if (settings.Occlusion && std::any_of(in.Features.begin(), in.Features.end(), OccludesGeometry))
+		if (settings.Occlusion && settings.DepthPrepass && std::any_of(in.Features.begin(), in.Features.end(), OccludesGeometry))
 		{
 			forwardFrame.BeforeOpaque = [this, &in, &out](R::RenderGraph& g, std::optional<R::GraphTexture> depth)
 			{
@@ -587,6 +589,30 @@ namespace Engine
 			};
 		}
 
+		if (settings.Lighting == R::LightingTier::PathTraced)
+		{
+			in.Stats.PathTracingError = !device.GetRayTracing() ? "the device has no inline ray queries"
+				: !pathTracing.Error.empty()					 ? pathTracing.Error
+				: in.MsaaTargets								 ? "multisampling is on"
+																 : "";
+		}
+
+		// Path traced: the opaque result is replaced where the ray tracing scene covers it, after
+		// the sky (so kept raster pixels and the sky behind them stay).
+		if (I.PathTracingActive(settings) && !in.MsaaTargets)
+		{
+			mainFrame.AfterOpaque = [this, &in, sky = std::move(mainFrame.AfterOpaque)](
+										R::RenderGraph& g, R::GraphTexture color, R::GraphTexture depth)
+			{
+				if (sky)
+				{
+					sky(g, color, depth);
+				}
+
+				RecordPathTracing(in, color, depth);
+			};
+		}
+
 		if (in.MsaaTargets)
 		{
 			// Multisampled: the opaque geometry into the multisampled targets, the resolve, then
@@ -596,7 +622,9 @@ namespace Engine
 			opaqueFrame.DeferLocalLights = false;
 			opaqueFrame.BeforeTransparent = {};
 			opaqueFrame.BeforeTransparentLayers = {};
-			I.msaaPasses.at(static_cast<std::uint32_t>(in.MsaaTargets->Samples)).Forward->Record(in.Graph, opaqueFrame, *in.MsaaTargets);
+			auto& msaa = I.msaaPasses.at(static_cast<std::uint32_t>(in.MsaaTargets->Samples));
+			(in.MsaaTargets->Outputs == R::ForwardPlusOutputs::CompactColor ? msaa.ForwardCompact : msaa.Forward)
+				->Record(in.Graph, opaqueFrame, *in.MsaaTargets);
 			I.RecordMsaaResolve(in.Graph, *in.MsaaTargets, in.Targets, in.Width, in.Height);
 			auto layerFrame = forwardFrame;
 			layerFrame.Opaque = false;

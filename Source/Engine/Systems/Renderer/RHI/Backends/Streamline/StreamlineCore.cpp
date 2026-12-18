@@ -8,11 +8,12 @@
 
 	#include <filesystem>
 	#include <iterator>
+	#include <vector>
 
 namespace Swim::RhiStreamline
 {
 
-	std::shared_ptr<Runtime> Load(Rhi::DiagnosticLog& log, Api api)
+	std::shared_ptr<Runtime> Load(Rhi::DiagnosticLog& log, Api api, std::uint32_t wanted)
 	{
 		wchar_t exe[MAX_PATH]{};
 
@@ -54,9 +55,27 @@ namespace Swim::RhiStreamline
 			return nullptr;
 		}
 
-		const std::wstring pluginFolder = folder.wstring();
+		// Streamline opens every library in its plugin folder at startup (seconds for the large
+		// models) and uses the first folder with plugins in it, so the latency plugins alone sit
+		// in Streamline/ and the full set in Streamline/Upscaling/, used only when a feature
+		// there is wanted.
+		std::vector<sl::Feature> features{ sl::kFeatureReflex, sl::kFeaturePCL };
+
+		for (const auto& [bit, feature] : { std::pair{ Rhi::UpscalerSuperResolution, sl::kFeatureDLSS },
+				 std::pair{ Rhi::UpscalerRayReconstruction, sl::kFeatureDLSS_RR }, std::pair{ Rhi::UpscalerFrameGeneration, sl::kFeatureDLSS_G } })
+		{
+			if ((wanted & bit) != 0u)
+			{
+				features.push_back(feature);
+			}
+		}
+
+		const auto full = folder / L"Upscaling";
+		const bool hasFull = std::filesystem::exists(full, error);
+		const std::wstring pluginFolder = (features.size() > 2 && hasFull ? full : folder).wstring();
+		r.OnDemand = hasFull ? ~wanted & (Rhi::UpscalerSuperResolution | Rhi::UpscalerRayReconstruction | Rhi::UpscalerFrameGeneration) : 0u;
 		const wchar_t* paths[] = { pluginFolder.c_str() };
-		const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+
 		sl::Preferences preferences{};
 		preferences.showConsole = false;
 		preferences.logLevel = Logging::GetDebugLevel() >= 3 ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
@@ -67,8 +86,8 @@ namespace Swim::RhiStreamline
 		// No over-the-air updates: the shipped, signed plugins are what runs.
 		preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
 							sl::PreferenceFlags::eUseFrameBasedResourceTagging;
-		preferences.featuresToLoad = features;
-		preferences.numFeaturesToLoad = static_cast<std::uint32_t>(std::size(features));
+		preferences.featuresToLoad = features.data();
+		preferences.numFeaturesToLoad = static_cast<std::uint32_t>(features.size());
 		preferences.engine = sl::EngineType::eCustom;
 		preferences.engineVersion = "1.0";
 		preferences.projectId = ProjectId;
@@ -88,6 +107,8 @@ namespace Swim::RhiStreamline
 
 	void* GetVulkanInstanceProcAddr(const Runtime& runtime) { return runtime.VulkanGetInstanceProcAddr; }
 
+	void ShutDown(Runtime& runtime) { runtime.ShutDown(); }
+
 } // namespace Swim::RhiStreamline
 
 #else
@@ -95,9 +116,11 @@ namespace Swim::RhiStreamline
 namespace Swim::RhiStreamline
 {
 
-	std::shared_ptr<Runtime> Load(Rhi::DiagnosticLog&, Api) { return nullptr; }
+	std::shared_ptr<Runtime> Load(Rhi::DiagnosticLog&, Api, std::uint32_t) { return nullptr; }
 
 	void* GetVulkanInstanceProcAddr(const Runtime&) { return nullptr; }
+
+	void ShutDown(Runtime&) {}
 
 } // namespace Swim::RhiStreamline
 

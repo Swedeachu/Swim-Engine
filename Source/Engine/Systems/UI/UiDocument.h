@@ -30,6 +30,7 @@ namespace Swim::UI
 		float Width = 0.0f;
 		float Height = 0.0f;
 		bool Contains(UiPoint point) const;
+		bool operator==(const UiRect&) const = default;
 	};
 
 	struct UiColor
@@ -570,6 +571,8 @@ namespace Swim::UI
 		UiBlend Blend = UiBlend::Normal; // Images only.
 		float Glint = 0.0f;				 // Images only: UiImage::Glint.
 		std::int32_t Layer = 0;			 // The node's effective UiStyle::Layer (set by Paint).
+
+		bool operator==(const UiPaintQuad&) const = default;
 	};
 
 	enum class UiEventKind : std::uint8_t

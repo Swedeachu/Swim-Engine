@@ -12,7 +12,6 @@
 
 #include <cctype>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <optional>
@@ -207,6 +206,7 @@ namespace Engine
 		systemDesc.EchoDiagnostics = true;
 		systemDesc.HighPriorityGraphicsQueue = desc.HighPriority;
 		systemDesc.Upscalers = desc.Upscalers && desc.Window;
+		systemDesc.UpscalerFeatures = desc.UpscalerFeatures;
 		const auto displayLuid = DisplayAdapterLuid(window);
 
 		// The requested API, then Vulkan when that one is not built in or fails to start.
@@ -284,8 +284,9 @@ namespace Engine
 		if (window)
 		{
 			Swim::Rhi::SwapchainDesc swapchainDesc;
-			// The frame arrives sRGB-encoded in RGBA8Unorm; a UNORM swapchain takes it as is.
-			swapchainDesc.PreferredFormat = Swim::Rhi::Format::BGRA8Unorm;
+			// The frame arrives sRGB-encoded in RGBA8Unorm; a UNORM swapchain takes it as is, and in
+			// the same format the frame can be written straight into the image (FrameRenderer).
+			swapchainDesc.PreferredFormat = Swim::Rhi::Format::RGBA8Unorm;
 			swapchainDesc.ImageCount = 3;
 			swapchainDesc.Vsync = vsync;
 			swapchain = device->CreateSwapchain(*window, swapchainDesc);

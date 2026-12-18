@@ -29,6 +29,10 @@ namespace Swim::Render
 		PostProgram BloomUpsample;	 // SwimPostBloomUpsample
 		PostProgram Composite;		 // SwimPostComposite (RGBA8Unorm output)
 		PostProgram CompositeHdr;	 // SwimPostCompositeHdr (RGBA16Float output)
+		// Optional, SwimPostCompositeRaster drawing into an RGBA8Unorm colour target (descriptor
+		// space 0): used for an sRGB output without Storage usage (a swapchain image).
+		Rhi::GraphicsPipeline* CompositeRaster = nullptr;
+		Rhi::PipelineLayout* CompositeRasterLayout = nullptr;
 		std::string DebugName = "Post";
 	};
 
@@ -36,6 +40,8 @@ namespace Swim::Render
 	{
 		GraphTexture Source; // HDR scene color: RGBA16Float, Sampled, 2D.
 		// Same size. Storage; RGBA8Unorm for OutputEncoding::Srgb, RGBA16Float for HDR10/scRGB.
+		// An RGBA8Unorm colour attachment without Storage takes the raster composite
+		// (PostProcessorDesc::CompositeRaster).
 		GraphTexture Output;
 		PostProcessSettings Settings;
 		float DeltaTime = 0.0f; // Seconds since the previous frame (exposure adaptation).

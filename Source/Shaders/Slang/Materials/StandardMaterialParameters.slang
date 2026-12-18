@@ -15,6 +15,8 @@ static const uint StandardMaterialFlagPixelArt = 1u << 3;
 static const uint StandardMaterialFlagPixelArtSmooth = 1u << 4;
 // The emission takes a fixed directional shade (StandardMaterialParameters::EmissiveShade).
 static const uint StandardMaterialFlagEmissiveShade = 1u << 5;
+// Emission alone (and fog): no lights, shadows or environment.
+static const uint StandardMaterialFlagUnlit = 1u << 6;
 
 struct StandardMaterialParameters
 {

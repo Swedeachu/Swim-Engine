@@ -3,6 +3,8 @@
 #include "Engine/Systems/Renderer/RenderGraph/GraphHandle.h"
 #include "Engine/Systems/Renderer/RHI/RhiContracts.h"
 
+#include <vector>
+
 namespace Swim::Render::Internal
 {
 
@@ -61,6 +63,9 @@ namespace Swim::Render
 		std::uint32_t pass;
 		Rhi::CommandList& commands;
 		std::uint32_t tables = 0;
+		// The buffers this pass declared, by resource index (built on the first lookup).
+		mutable std::vector<bool> declaredBuffers;
+		mutable bool declaredBuilt = false;
 
 	};
 

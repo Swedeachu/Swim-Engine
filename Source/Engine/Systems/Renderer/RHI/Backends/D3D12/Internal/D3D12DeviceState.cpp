@@ -56,6 +56,31 @@ namespace Swim::RhiD3D12
 			std::to_string(capacity) + " in use, " + std::to_string(freeRanges.size()) + " free ranges, " + std::to_string(count) + " asked)");
 	}
 
+	std::uint32_t D3D12DescriptorHeap::TryAllocate(std::uint32_t count)
+	{
+		std::scoped_lock lock(mutex);
+
+		for (auto range = freeRanges.begin(); range != freeRanges.end(); ++range)
+		{
+			if (range->second >= count)
+			{
+				const auto start = range->first;
+				const auto remaining = range->second - count;
+				freeRanges.erase(range);
+
+				if (remaining != 0)
+				{
+					freeRanges.emplace(start + count, remaining);
+				}
+
+				used += count;
+				return start;
+			}
+		}
+
+		return Invalid;
+	}
+
 	void D3D12DescriptorHeap::Free(std::uint32_t index, std::uint32_t count)
 	{
 		if (index == Invalid || count == 0)

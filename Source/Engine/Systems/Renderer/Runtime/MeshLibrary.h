@@ -129,6 +129,9 @@ namespace Engine
 
 		Stats GetStats() const;
 
+		// Counts texture replacements: Resolve's answers may change when it does.
+		std::uint64_t GetReplacementCount() const { return replacements; }
+
 		// A two-colour checkerboard (cells x cells squares).
 		TextureHandle RegisterChecker(
 			std::string_view name, std::uint32_t size, std::uint32_t cells, std::array<std::uint8_t, 4> a, std::array<std::uint8_t, 4> b);

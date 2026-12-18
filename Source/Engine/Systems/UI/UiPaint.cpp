@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <unordered_map>
 
@@ -631,7 +632,9 @@ namespace Swim::UI
 
 		if (impl->RepaintedNodes > 0 || impl->Quads.size() != previousCount || impl->PaintedLayoutRevision != impl->Revision)
 		{
-			++impl->PaintRevision;
+			// From one counter for every document, so a revision never repeats across documents.
+			static std::atomic<std::uint64_t> paintRevisions{ 0 };
+			impl->PaintRevision = ++paintRevisions;
 			impl->PaintedLayoutRevision = impl->Revision;
 		}
 

@@ -178,6 +178,46 @@ struct ShadedPixel
 	bool UseDebug;
 };
 
+// StandardMaterialFlagUnlit: the emission alone (and fog), from the base colour and emissive
+// texels only. A blended texel with no coverage is discarded: nothing to blend.
+ShadedPixel ShadeUnlitPixel(VertexOutput input, ForwardView view, StandardMaterialParameters material, float2 uvDx, float2 uvDy)
+{
+	const float4 baseTexel = ForwardMaterialTexel(material, material.BaseColorTexture, input.Uv, uvDx, uvDy);
+	const float3 emissiveTexel = material.EmissiveTexture == material.BaseColorTexture
+		? baseTexel.rgb
+		: ForwardMaterialTexel(material, material.EmissiveTexture, input.Uv, uvDx, uvDy).rgb;
+	const float alpha = material.BaseColorFactor.a * baseTexel.a;
+	const bool masked = (material.Flags & StandardMaterialFlagAlphaMask) != 0u && alpha < material.AlphaCutoff;
+	const bool empty = (material.Flags & StandardMaterialFlagAlphaBlend) != 0u && alpha < 1.0 / 255.0;
+	if (masked || empty)
+	{
+		discard;
+	}
+	const float4 overlay = material.OverlayColor;
+	ForwardLighting lit;
+	lit.Radiance = material.EmissiveFactor * lerp(emissiveTexel, overlay.rgb, overlay.a);
+	lit.Indirect = float3(0.0, 0.0, 0.0);
+	lit.Reflectance = float3(0.0, 0.0, 0.0);
+	lit.Specular = float3(0.0, 0.0, 0.0);
+	if ((input.Flags & 2u) == 0u)
+	{
+		ForwardApplySurfaceFog(view, lit, input.WorldPosition);
+	}
+	ShadedPixel pixel;
+	pixel.Specular = lit.Specular;
+	pixel.Reflectance = lit.Reflectance;
+	pixel.Indirect = lit.Indirect;
+	pixel.Color = float4(lit.Radiance, alpha);
+	pixel.Coverage = 1.0;
+	pixel.Normal = normalize(input.Normal);
+	pixel.Roughness = 1.0;
+	pixel.BaseColor = float3(0.0, 0.0, 0.0);
+	pixel.Metallic = 0.0;
+	pixel.UseDebug = false;
+	pixel.Debug = float4(0.0, 0.0, 0.0, 1.0);
+	return pixel;
+}
+
 ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 {
 	const ForwardView view = Views[0];
@@ -196,6 +236,10 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	if (ForwardCullsFace(material, frontFacing))
 	{
 		discard;
+	}
+	[branch] if ((material.Flags & StandardMaterialFlagUnlit) != 0u)
+	{
+		return ShadeUnlitPixel(input, view, material, uvDx, uvDy);
 	}
 	StandardPbrTexels texels;
 	texels.BaseColor = ForwardMaterialTexel(material, material.BaseColorTexture, input.Uv, uvDx, uvDy);

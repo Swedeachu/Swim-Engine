@@ -28,6 +28,7 @@ namespace Engine
 			flags |= desc.PixelArt ? Pbr::FlagPixelArt : 0u;
 			flags |= desc.PixelArt && desc.PixelArtSmooth ? Pbr::FlagPixelArtSmooth : 0u;
 			flags |= desc.EmissiveShaded ? Pbr::FlagEmissiveShade : 0u;
+			flags |= desc.Unlit ? Pbr::FlagUnlit : 0u;
 			return flags;
 		}
 
@@ -88,11 +89,16 @@ namespace Engine
 			d.NormalTexture, d.EmissiveTexture, d.OcclusionTexture };
 		std::array<std::uint32_t, 5> indices{};
 
+		bool waiting = false;
+
 		for (std::size_t i = 0; i < textures.size(); ++i)
 		{
 			const auto texture = textureResolver && textures[i].IsValid() ? textureResolver(textures[i]) : textures[i];
 			indices[i] = texture.IsValid() ? residency.GetBindlessIndex(texture) : Swim::Render::BindlessResourceTable::FallbackIndex;
+			waiting |= texture.IsValid() && indices[i] == Swim::Render::BindlessResourceTable::FallbackIndex;
 		}
+
+		entry.Waiting = waiting;
 
 		if (!force && indices == entry.TextureIndices)
 		{
@@ -326,10 +332,31 @@ namespace Engine
 
 	void MaterialLibrary::Update()
 	{
+		// Materials waiting for a texture when a texture got its bindless index; every material
+		// after a release; the rest in turn (a sixteenth a frame) for sixteen frames after any
+		// texture or the resolver's mapping changed (a remapped texture), then not at all.
+		const std::uint32_t turn = updates++ & 15u;
+		const std::uint64_t resolved = residency.GetBindlessGeneration() + (resolverGeneration ? resolverGeneration() : 0);
+
+		if (resolved != resolvedSeen || !resolverGeneration)
+		{
+			resolvedSeen = resolved;
+			rotationLeft = 16;
+		}
+
+		const bool rotate = rotationLeft > 0;
+		rotationLeft -= rotate ? 1u : 0u;
+		const bool all = residency.GetReleaseCount() != releasesSeen;
+		const bool registered = residency.GetBindlessGeneration() != generationSeen;
+		releasesSeen = residency.GetReleaseCount();
+		generationSeen = residency.GetBindlessGeneration();
+
 		for (auto& [set, entry] : entries)
 		{
-			(void)set;
-			Write(entry, false);
+			if (all || (registered && entry.Waiting) || (rotate && (set & 15u) == turn))
+			{
+				Write(entry, false);
+			}
 		}
 	}
 

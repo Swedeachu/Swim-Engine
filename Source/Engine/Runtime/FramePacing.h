@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <vector>
 
 namespace Engine
 {
@@ -57,6 +58,15 @@ namespace Engine
 
 		void EndFrame();
 
+		// Pipelined frames, for the GPU-bound low-latency wait: the frame's commands were
+		// submitted, the GPU freed the previous frame's slot (after waiting that long), and the
+		// GPU time of a recent frame. With these, video_low_latency also waits, before input is
+		// sampled, until the frame on the GPU is about to finish, so a GPU-bound frame does not
+		// queue behind a whole frame.
+		void NoteSubmitted();
+		void NoteFrameSlot(double waitedMilliseconds);
+		void NoteGpuTime(double milliseconds);
+
 		const FramePacingStats& GetStats() const { return stats; }
 
 	  private:
@@ -80,6 +90,17 @@ namespace Engine
 		std::chrono::steady_clock::time_point capDeadline{}; // The cap's schedule: one period per frame.
 		std::chrono::steady_clock::time_point inputTime{};
 		bool haveLast = false;
+		std::chrono::steady_clock::time_point slotFreed{};
+		bool haveSlot = false;
+		double gpuMilliseconds = 0.0;	 // Smoothed.
+		double frameMilliseconds = 0.0;	 // Smoothed start to start.
+		// video_frame_times: start-to-start times being recorded, and how many to record.
+		std::vector<double> recorded;
+		std::size_t recording = 0;
+		double submitMilliseconds = 0.0; // Smoothed input sample -> submitted.
+		double marginMilliseconds = 1.0; // Adapted so the slot wait stays short but present.
+
+		void WaitForGpuBound();
 		std::uint64_t lastSubmitted = 0;
 		std::deque<Pending> pending;
 

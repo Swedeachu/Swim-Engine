@@ -34,6 +34,9 @@ namespace Swim::Render
 		All,			// Colour, object id, velocity, normal, indirect, reflectance, specular.
 		ColorAndNormal, // Colour, object id, velocity, normal.
 		Color,			// Colour alone.
+		// Colour alone in ForwardPlusRenderer::CompactColorFormat: the multisampled targets with
+		// RenderSettings::CompactMultisampledColor (resolved into Color's RGBA16Float).
+		CompactColor,
 	};
 
 	constexpr std::uint32_t ForwardPlusOpaqueTargetCount(ForwardPlusOutputs outputs)

@@ -33,7 +33,8 @@ namespace Engine
 				return feature && feature->Enabled && feature->UsesRenderMask();
 			});
 
-		if (temporal || settings.MotionBlur.Active() || (screenAa && settings.CrispAntiAliasing) || masks ||
+		// The path tracer reprojects its history with the raster velocity.
+		if (temporal || settings.Lighting == R::LightingTier::PathTraced || settings.MotionBlur.Active() || (screenAa && settings.CrispAntiAliasing) || masks ||
 			(ScreenLooks::Active(settings) && looksEnabled))
 		{
 			return R::ForwardPlusOutputs::ColorAndNormal;
@@ -306,7 +307,8 @@ namespace Engine
 		if (in.Upscale && in.Upscale->Active)
 		{
 			// The upscaler resolves the jittered frame in place of TAA, at the frame's size.
-			resolved = I.RecordUpscale(graph, *in.Upscale, sceneColor, targets);
+			resolved = I.RecordUpscale(graph, *in.Upscale, sceneColor, targets, in.Input.Camera);
+			resolved = I.RecordTexelDetail(graph, resolved, display.Targets.Depth, in.Upscale->OutputWidth, in.Upscale->OutputHeight, in.Upscale->RenderWidth);
 		}
 		else if (temporalOn)
 		{
@@ -341,9 +343,24 @@ namespace Engine
 		resolved = I.subframes.Record(graph, featureView, settings, resolved, I.FeatureServices());
 		resolved = RunFeatures(in, RenderFeatureStage::BeforePostProcess, resolved);
 
-		auto postOutput = CreateTarget(graph, in.Width, in.Height, "", S::Format::RGBA8Unorm,
-			S::TextureUsage::Storage | S::TextureUsage::ColorAttachment | S::TextureUsage::Sampled | S::TextureUsage::TransferSource,
-			"Frame");
+		// Into the acquired image itself when nothing after the composite samples the frame (screen
+		// anti-aliasing, looks, display-referred features, blur, screen effects): the UI draws on
+		// it and no present pass copies it.
+		const bool screenAntiAliasing = draw3D && (settings.AntiAliasing == AntiAliasingMode::Fxaa ||
+													  settings.AntiAliasing == AntiAliasingMode::Smaa1x || settings.Sharpening > 0.0f);
+		const bool afterPostFeatures = draw3D && std::any_of(in.Features.begin(), in.Features.end(),
+													 [&](const auto& feature)
+													 {
+														 return feature && feature->Enabled && feature->GetStage() == RenderFeatureStage::AfterPostProcess &&
+																(settings.CinematicEffects || !feature->IsCinematic());
+													 });
+		const bool direct = I.directFrame && !screenAntiAliasing && !afterPostFeatures && !(draw3D && ScreenLooks::Active(settings) && I.looksEnabled) &&
+							ScreenBlurLevels(settings, featureView.Height) == 0 && !ScreenEffectsActive(settings);
+		auto postOutput = direct ? *I.directFrame
+								 : CreateTarget(graph, in.Width, in.Height, "", S::Format::RGBA8Unorm,
+									   S::TextureUsage::Storage | S::TextureUsage::ColorAttachment | S::TextureUsage::Sampled |
+										   S::TextureUsage::TransferSource,
+									   "Frame");
 		R::PostProcessFrame postFrame;
 		postFrame.Source = resolved;
 		postFrame.Output = postOutput;
@@ -461,7 +478,10 @@ namespace Engine
 				I.attachedAtlas = input.GlyphAtlas;
 				// Nothing may throw between Update and the flag, or AbortFrame would skip the atlas.
 				static_assert(std::is_nothrow_move_assignable_v<R::UiAtlasFrame>);
-				I.uiAtlasFrame = I.atlasTextures->Update(graph, *input.GlyphAtlas);
+				{
+					std::scoped_lock atlasLock(I.atlasMutex);
+					I.uiAtlasFrame = I.atlasTextures->Update(graph, *input.GlyphAtlas);
+				}
 				atlasPending = true;
 			}
 
@@ -583,6 +603,7 @@ namespace Engine
 
 					R::UiRenderFrame uiFrame;
 					uiFrame.Paint = paint;
+					uiFrame.PaintRevision = entry.Layered || !item.Painted ? 0 : item.PaintRevision;
 					uiFrame.Target = target;
 					uiFrame.DpiScale = item.DpiScale;
 					uiFrame.OffsetX = item.ClipFromCanvas ? 0.0f : item.OffsetX;
@@ -648,10 +669,16 @@ namespace Engine
 		}
 		else if (frame.Target)
 		{
-			const auto surface = graph.ImportTexture(*frame.Target, frame.Presented ? ResourceState::Present : ResourceState::Undefined);
-			const auto format = renderDevice.GetSwapchainFormat();
-			AddPresentPass(graph, postOutput, surface, GetPresentPipeline(format), *present.Layout, *presentSampler, IsSrgbFormat(format),
-				width, height);
+			const auto surface =
+				directFrame ? *directFrame : graph.ImportTexture(*frame.Target, frame.Presented ? ResourceState::Present : ResourceState::Undefined);
+
+			if (postOutput != surface)
+			{
+				const auto format = renderDevice.GetSwapchainFormat();
+				AddPresentPass(graph, postOutput, surface, GetPresentPipeline(format), *present.Layout, *presentSampler, IsSrgbFormat(format),
+					width, height);
+			}
+
 			graph.Export(surface, ResourceState::Present);
 		}
 		else

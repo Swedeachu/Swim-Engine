@@ -6,6 +6,8 @@
 #include "Engine/Logging/Log.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -18,18 +20,20 @@ namespace Engine
 	static_assert(
 		sizeof(R::GpuReflectionProbeRecord) == R::ScreenSpaceProbeRecordBytes && R::MaxReflectionProbes == R::ScreenSpaceMaxProbes);
 
+	void FrameRenderer::BeginLatencyFrame()
+	{
+		if (auto* upscaler = device.GetUpscaler())
+		{
+			upscaler->BeginFrame();
+		}
+	}
+
 	void FrameRenderer::BeginFrame()
 	{
 		// No GPU wait here: the previous frame keeps running on the GPU while the engine
 		// updates UI, gameplay, physics and render extraction for the next one. Every
 		// Collect/Update below only checks completion values (non-blocking); Render waits
 		// for the previous submission right before it acquires and records (GatherTimings).
-		// The frame's latency timing starts here, before its simulation (and with low latency
-		// on, waits so the GPU queue stays short).
-		if (auto* upscaler = device.GetUpscaler())
-		{
-			upscaler->BeginFrame();
-		}
 
 		impl->scene->Collect();
 		impl->materialTable->Collect();
@@ -362,8 +366,10 @@ namespace Engine
 				targets.Outputs = R::ForwardPlusOutputs::All;
 			}
 
-			msaaTargets = CreateMsaaTargets(graph, in.Width, in.Height, msaaSamples);
-			msaaTargets->Outputs = targets.Outputs;
+			const bool compact = settings.CompactMultisampledColor && targets.Outputs == R::ForwardPlusOutputs::Color;
+			msaaTargets = CreateMsaaTargets(graph, in.Width, in.Height, msaaSamples,
+				compact ? R::ForwardPlusRenderer::CompactColorFormat : R::ForwardPlusRenderer::ColorFormat);
+			msaaTargets->Outputs = compact ? R::ForwardPlusOutputs::CompactColor : targets.Outputs;
 		}
 
 		if (draw3D && settings.ScreenSpace.Reflections.Enabled && settings.ScreenSpace.Reflections.BackFaces &&
@@ -446,6 +452,26 @@ namespace Engine
 		}
 
 		const SceneInputs& display = displayInputs ? *displayInputs : sceneInputs;
+		directFrame.reset();
+
+		{
+			static const bool directAllowed = []
+			{
+				const char* value = std::getenv("SWIM_DIRECT_FRAME");
+				return !value || std::strcmp(value, "0") != 0;
+			}();
+			const bool generating = draw3D && in.Upscale && in.Upscale->FrameGeneration;
+			auto* image = in.Frame.Target;
+
+			if (directAllowed && image && !in.LateAcquire && !in.Viewport && !generating && !in.Input.Capture && !in.DryRun && overlay.Empty() &&
+				image->GetDesc().PixelFormat == S::Format::RGBA8Unorm &&
+				postCompositeRasterPipeline &&
+				image->GetDesc().Extent.Width == display.Width && image->GetDesc().Extent.Height == display.Height)
+			{
+				directFrame = graph.ImportTexture(*image, in.Frame.Presented ? ResourceState::Present : ResourceState::Undefined);
+			}
+		}
+
 		auto postOutput = RecordPost(sceneInputs, display, screen.Output, simulatedParticles);
 
 		if (!overlay.Empty() && sceneOverlayPipeline)
@@ -506,6 +532,7 @@ namespace Engine
 		}
 
 		RecordPresentation(graph, in.Frame, in.LateAcquire, postOutput, frameWidth, frameHeight);
+		directFrame.reset();
 
 		lap("Build: capture and presentation");
 		const auto hitsBefore = graphCache.GetHits();
@@ -756,6 +783,12 @@ namespace Engine
 		stats.PresentedPerFrame = 1;
 		stats.FrameGenerationError.clear();
 
+		if (upscale.FrameGenerationResting > 0.0f)
+		{
+			stats.FrameGenerationError =
+				"resting, the game already renders above the " + std::to_string(static_cast<int>(upscale.FrameGenerationResting + 0.5f)) + " Hz refresh rate";
+		}
+
 		if (upscale.FrameGeneration)
 		{
 			const auto status = upscale.Upscaler->GetFrameGenerationStatus();
@@ -897,6 +930,11 @@ namespace Engine
 		return true;
 	}
 
+	bool FrameRenderer::SupportsPathTracing() const
+	{
+		return impl->device.GetRayTracing() != nullptr && impl->shaders.Contains("PathTrace");
+	}
+
 	std::optional<std::size_t> FrameRenderer::Prewarm(const RenderSettings& target)
 	{
 		auto& I = *impl;
@@ -962,6 +1000,18 @@ namespace Engine
 		settings.Sanitize();
 		frameSettings = settings;
 
+		// Path traced: the traces replace shadow maps, screen-space AO and reflections, probes and
+		// planar reflections; the integrator needs single-sample targets.
+		if (impl->PathTracingActive(frameSettings))
+		{
+			frameSettings.MsaaSamples = 1;
+			frameSettings.Shadows = false;
+			frameSettings.ScreenSpace.AmbientOcclusion.Enabled = false;
+			frameSettings.ScreenSpace.Reflections.Enabled = false;
+			frameSettings.ReflectionProbes.Enabled = false;
+			frameSettings.PlanarReflections.Enabled = false;
+		}
+
 		for (const auto* removed : impl->removedFeatures)
 		{
 			impl->environmentFeatureFailures.erase(removed);
@@ -1021,6 +1071,11 @@ namespace Engine
 			impl->stagedSkyOn.reset();
 			publishedStats = stats;
 		}
+	}
+
+	std::mutex& FrameRenderer::GetGlyphAtlasMutex()
+	{
+		return impl->atlasMutex;
 	}
 
 	void FrameRenderer::WaitForFrameSlot()

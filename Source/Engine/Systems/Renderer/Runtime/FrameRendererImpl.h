@@ -28,6 +28,7 @@
 #include "Engine/Systems/Renderer/Residency/TextureResidency.h"
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
+#include "Engine/Systems/Renderer/PathTracing/RtScene.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MotionBlur.h"
 #include "Engine/Systems/Renderer/Runtime/RenderDevice.h"
@@ -147,8 +148,8 @@ namespace Engine
 			R::RenderGraph& graph, std::uint32_t targetWidth, std::uint32_t targetHeight, const char* prefix);
 
 		// The multisampled Forward+ targets the sky and opaque passes draw into (no back depth).
-		R::ForwardPlusTargets CreateMsaaTargets(
-			R::RenderGraph& graph, std::uint32_t targetWidth, std::uint32_t targetHeight, S::SampleCount samples);
+		R::ForwardPlusTargets CreateMsaaTargets(R::RenderGraph& graph, std::uint32_t targetWidth, std::uint32_t targetHeight,
+			S::SampleCount samples, S::Format color = R::ForwardPlusRenderer::ColorFormat);
 
 	} // namespace FrameRendererDetail
 
@@ -190,7 +191,7 @@ namespace Engine
 		std::unique_ptr<S::GraphicsPipeline> forwardDeferredPipeline;
 		RuntimeComputeProgram forwardLocalLights;
 		RuntimeGraphicsProgram forwardOpaque, forwardTransparent, forwardDepth, forwardPrepassed, shadowDepth, shadowMasked, particleRender,
-			uiQuad, sceneViewport, skyBackground, present;
+			uiQuad, sceneViewport, skyBackground, present, postCompositeRaster;
 		std::unique_ptr<S::GraphicsPipeline> forwardOpaquePipeline, forwardTransparentPipeline, forwardDepthPipeline,
 			forwardPrepassedPipeline, shadowDepthPipeline, shadowMaskedPipeline;
 		// Lean Forward+ pipelines (ForwardPlusRendererDesc::OpaqueLean): [0] colour and normal, [1] colour.
@@ -201,6 +202,7 @@ namespace Engine
 			sceneViewportOverlayDepthPipeline, sceneOverlayPipeline;
 		SceneOverlay overlay; // The main view's (SetOverlay).
 		std::map<S::Format, std::unique_ptr<S::GraphicsPipeline>> presentPipelines;
+		std::unique_ptr<S::GraphicsPipeline> postCompositeRasterPipeline; // RGBA8Unorm (FrameRenderer::Impl::directFrame).
 
 		// Shared resources.
 		std::unique_ptr<S::Texture> whiteTexture;
@@ -252,6 +254,7 @@ namespace Engine
 		std::unique_ptr<R::UiAtlasTextures> atlasTextures;
 		std::unique_ptr<SceneViewports> viewports;
 		const Swim::Text::GlyphAtlas* attachedAtlas = nullptr;
+		std::mutex atlasMutex; // FrameRenderer::GetGlyphAtlasMutex.
 		// This frame's glyph atlas upload: made by the first UI pass, reused by the next (a
 		// main viewport draws the world panels and the screen UI in two passes).
 		R::UiAtlasFrame uiAtlasFrame;
@@ -373,12 +376,70 @@ namespace Engine
 
 		// History.
 		std::optional<std::array<float, 16>> previousViewProjection;
+
+		// RenderSettings::Lighting = PathTraced (FrameRendererPathTracing.cpp).
+		struct PathTracingState
+		{
+			std::unique_ptr<R::RtScene> Scene;
+			std::unique_ptr<RuntimeComputeProgram> Import;
+			std::unique_ptr<RuntimeComputeProgram> Trace;
+			std::unique_ptr<RuntimeComputeProgram> Accumulate;
+			std::unique_ptr<RuntimeComputeProgram> Detail;
+			std::unique_ptr<RuntimeComputeProgram> DetailApply;
+			std::array<std::unique_ptr<S::Texture>, 2> History;	 // Accumulated radiance, ping-pong.
+			std::array<std::unique_ptr<S::Texture>, 2> Surfaces; // First-hit normal and distance, ping-pong.
+			std::array<std::unique_ptr<S::Buffer>, 2> Reservoirs; // Local-light reservoirs, ping-pong.
+			std::array<bool, 2> Initialized{};
+			std::uint32_t Width = 0;
+			std::uint32_t Height = 0;
+			std::uint32_t Current = 0;
+			bool HistoryValid = false;
+			std::uint32_t Frame = 0;
+			std::optional<std::array<float, 16>> PreviousViewProjection;
+			std::string Error; // Set once path tracing failed; it stays off.
+			// This frame's ray reconstruction guides (the upscale pass reads them); Graph is the
+			// graph they belong to, so a stale set is never used.
+			struct Guides
+			{
+				std::uint64_t Graph = 0;
+				R::GraphTexture DiffuseAlbedo;
+				R::GraphTexture SpecularAlbedo;
+				R::GraphTexture NormalRoughness;
+				R::GraphTexture SpecularHitDistance;
+			};
+			std::optional<Guides> FrameGuides;
+			// This frame's scene for the texel detail pass after the upscaler.
+			struct DetailScene
+			{
+				std::uint64_t Graph = 0;
+				const S::AccelerationStructure* Tlas = nullptr;
+				const S::Buffer* Records = nullptr;
+				std::uint64_t RecordBytes = 0;
+				R::GraphPass BuildPass{};
+				R::GraphBuffer Vertices{};
+				R::GraphBuffer Indices{};
+				R::GraphBuffer Palette{};
+				R::GraphTexture Voxel{};
+				S::Format VoxelFormat = S::Format::RGBA8Unorm;
+				std::uint32_t VoxelLayers = 1;
+				std::array<float, 16> InverseViewProjection{};
+				std::array<float, 4> Camera{};
+				float Strength = 1.0f;
+				float Magnify = 1.0f; // How much narrower than about 70 degrees the view is (zoom).
+			};
+			std::optional<DetailScene> FrameDetail;
+		};
+
+		PathTracingState pathTracing;
 		bool historyBroken = false; // A frame failed: the next starts like a camera cut.
 		ViewportSizer viewportSizer; // The scene's size under a main viewport.
 		std::optional<RenderCamera> lastValidCamera;
 		bool cameraRejected = false; // The latest camera was unusable (logged once per run of them).
 		std::uint64_t frameIndex = 0;
-		std::uint32_t residentMeshes = 0; // Stats only: counted every 32 extractions (a scan of every mesh).
+		// Stats only: a scan of every mesh, every 32 extractions while assets are pending or the
+		// requests changed, otherwise every 1024.
+		std::uint32_t residentMeshes = 0;
+		std::array<std::uint32_t, 2> countedRequests{};
 		std::uint32_t residentTextures = 0;
 		double featureTime = 0.0;
 		std::unordered_map<std::string, std::unique_ptr<RuntimeComputeProgram>> featurePrograms; // Loaded on first use.
@@ -408,6 +469,9 @@ namespace Engine
 			std::unique_ptr<S::GraphicsPipeline> Sky, Depth, Opaque, Prepassed;
 			std::array<std::unique_ptr<S::GraphicsPipeline>, 2> OpaqueLean, PrepassedLean;
 			std::unique_ptr<R::ForwardPlusRenderer> Forward;
+			// ForwardPlusOutputs::CompactColor targets (RenderSettings::CompactMultisampledColor).
+			std::unique_ptr<S::GraphicsPipeline> SkyCompact, OpaqueCompact, PrepassedCompact;
+			std::unique_ptr<R::ForwardPlusRenderer> ForwardCompact;
 		};
 
 		std::map<std::uint32_t, MsaaPasses> msaaPasses;
@@ -429,7 +493,7 @@ namespace Engine
 		R::GraphTexture ImportSkyCube(R::RenderGraph& graph);
 
 		// The SkyCubemap pipeline for a sample count; null when unavailable.
-		S::GraphicsPipeline* SkyCubePipeline(S::SampleCount samples);
+		S::GraphicsPipeline* SkyCubePipeline(S::SampleCount samples, S::Format color);
 		std::set<std::uint32_t> msaaFailed;					 // Counts whose pipelines could not be made (logged once).
 		RuntimeGraphicsProgram forwardDepthCoverage; // Loaded with the first multisampled frame.
 		// The resolve per ForwardPlusOutputs (All, ColorAndNormal, Color): it reads and writes only
@@ -445,6 +509,7 @@ namespace Engine
 			S::Upscaler* Upscaler = nullptr;
 			bool Active = false;		  // The upscaler resolves the frame in place of TAA.
 			bool FrameGeneration = false; // Its inputs are tagged this frame.
+			float FrameGenerationResting = 0.0f; // The refresh rate the game already renders at (frame generation rests).
 			S::UpscalerQuality Quality = S::UpscalerQuality::Quality;
 			std::uint32_t OutputWidth = 0; // The scene's size; the frame renders at Width x Height.
 			std::uint32_t OutputHeight = 0;
@@ -466,7 +531,7 @@ namespace Engine
 
 		// The upscaler's pass: render-size colour, depth and velocity to an output-size colour.
 		R::GraphTexture RecordUpscale(R::RenderGraph& graph, const UpscalePlan& plan, R::GraphTexture color,
-			const R::ForwardPlusTargets& targets);
+			const R::ForwardPlusTargets& targets, const RenderCamera& camera);
 
 		// Output-size depth, object id, velocity and normal for the passes after the upscaler.
 		R::ForwardPlusTargets RecordUpscaleGuides(R::RenderGraph& graph, const UpscalePlan& plan, const R::ForwardPlusTargets& targets);
@@ -494,6 +559,11 @@ namespace Engine
 		std::string upscaleStatusLogged;
 		std::string upscaleFrameLogged;		 // Debug level 2: the last upscale summary written.
 		std::string frameGenerationErrorLogged;
+		// The rendered frame rate, for resting frame generation at the display's refresh rate.
+		std::chrono::steady_clock::time_point renderedFrameLast{};
+		std::chrono::steady_clock::time_point frameGenerationSwitched{};
+		double renderedFrameSeconds = 0.0;
+		bool frameGenerationResting = false;
 
 		// The sample count a frame's scene geometry uses: the setting, lowered to the device's
 		// limit, or one sample when the multisampled passes are unavailable.
@@ -654,6 +724,14 @@ namespace Engine
 
 		// SceneInputs must outlive the frame's graph recording: the Forward+ hooks read it.
 		std::optional<R::ForwardPlusGraphResources> RecordForward(const SceneInputs& in, const FeatureGeometry& geometry, ScenePasses& out);
+		// Path tracing is asked for and the device and shader set can do it.
+		bool PathTracingActive(const RenderSettings& settings) const;
+		// Traces the opaque scene and writes it over the scene colour (after the opaque pass).
+		void RecordPathTracing(const SceneInputs& in, R::GraphTexture color, R::GraphTexture depth);
+		// The upscaled colour with the voxel textures' output-size detail (RecordPathTracing's
+		// FrameDetail of this graph; color itself without one).
+		R::GraphTexture RecordTexelDetail(R::RenderGraph& graph, R::GraphTexture color, R::GraphTexture depth, std::uint32_t width, std::uint32_t height,
+			std::uint32_t renderWidth);
 
 		// Portals (FrameRendererPortals.cpp): the views through them, then their openings as
 		// opaque draws of the main frame. Called once out.Forward describes the main view.
@@ -866,6 +944,10 @@ namespace Engine
 
 		void RecordPresentation(R::RenderGraph& graph, const RenderDevice::Frame& frame, bool lateAcquire, R::GraphTexture postOutput,
 			std::uint32_t width, std::uint32_t height);
+		// Set while a frame is built: the acquired image, imported, which the post composite
+		// writes itself when nothing after it needs a frame target of its own (no present copy).
+		// SWIM_DIRECT_FRAME=0 keeps the copy.
+		std::optional<R::GraphTexture> directFrame;
 
 		S::TimelinePoint PresentHeldFrame(const RenderDevice::Frame& frame, std::uint32_t width, std::uint32_t height);
 
@@ -895,6 +977,9 @@ namespace Engine
 		Held& HeldFrame(std::uint32_t slot, std::uint32_t width, std::uint32_t height);
 
 		void EnsureEnvironmentTargets(std::uint32_t resolution);
+
+		// Last, so its tables go before the programs and layouts they were made for.
+		RenderFeatureTableCache featureTableCache;
 	};
 
 } // namespace Engine

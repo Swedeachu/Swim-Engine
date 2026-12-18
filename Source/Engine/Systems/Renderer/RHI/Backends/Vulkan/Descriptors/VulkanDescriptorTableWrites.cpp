@@ -2,6 +2,7 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanFormatUtils.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanResourceAccess.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Internal/VulkanTransferUtils.h"
+#include "Engine/Systems/Renderer/RHI/RhiRayTracing.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Resources/VulkanBuffer.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Resources/VulkanSampler.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Descriptors/VulkanDescriptorImages.h"
@@ -43,10 +44,14 @@ namespace Swim::RhiVulkan
 		thread_local std::vector<VkWriteDescriptorSet> native;
 		thread_local std::vector<VkDescriptorImageInfo> images;
 		thread_local std::vector<VkDescriptorBufferInfo> buffers;
+		thread_local std::vector<VkAccelerationStructureKHR> structures;
+		thread_local std::vector<VkWriteDescriptorSetAccelerationStructureKHR> structureWrites;
 		thread_local std::vector<std::size_t> bindingIndices;
 		native.assign(writes.size(), {});
 		images.assign(writes.size(), {});
 		buffers.assign(writes.size(), {});
+		structures.assign(writes.size(), VK_NULL_HANDLE);
+		structureWrites.assign(writes.size(), {});
 		bindingIndices.clear();
 
 		for (std::size_t index = 0; index < writes.size(); ++index)
@@ -90,6 +95,20 @@ namespace Swim::RhiVulkan
 			{
 				images[index] = BuildVulkanImageDescriptor(GetState(), *binding, write);
 				target.pImageInfo = &images[index];
+			}
+			else if (binding->Type == Rhi::DescriptorType::AccelerationStructure)
+			{
+				if (!write.AccelerationStructureResource || write.TextureResource || write.SamplerResource || write.BufferResource)
+				{
+					throw std::invalid_argument("Acceleration structure descriptor requires exactly one acceleration structure");
+				}
+
+				structures[index] = FromNativeHandle<VkAccelerationStructureKHR>(write.AccelerationStructureResource->GetNativeHandle());
+				auto& structure = structureWrites[index];
+				structure.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+				structure.accelerationStructureCount = 1;
+				structure.pAccelerationStructures = &structures[index];
+				target.pNext = &structure;
 			}
 			else
 			{

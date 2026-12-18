@@ -412,35 +412,41 @@ namespace Engine
 	RenderFeatureDraw::RenderFeatureDraw(RenderFeatureDrawContext& contextValue, std::string program, RenderFeatureGeometryPipeline pipelineValue)
 		: context(contextValue), programName(std::move(program)), pipeline(pipelineValue)
 	{
+		bindings.reserve(16);
 	}
 
 	RenderFeatureDraw& RenderFeatureDraw::Buffer(std::string_view name, R::GraphBuffer buffer)
 	{
 		bindings.push_back({ std::string(name), Kind::Buffer, buffer, {}, nullptr, nullptr, {} });
+		resolved = false;
 		return *this;
 	}
 
 	RenderFeatureDraw& RenderFeatureDraw::Texture(std::string_view name, R::GraphTexture texture)
 	{
 		bindings.push_back({ std::string(name), Kind::Texture, {}, texture, nullptr, nullptr, {} });
+		resolved = false;
 		return *this;
 	}
 
 	RenderFeatureDraw& RenderFeatureDraw::Texture(std::string_view name, S::TextureView& view)
 	{
 		bindings.push_back({ std::string(name), Kind::View, {}, {}, &view, nullptr, {} });
+		resolved = false;
 		return *this;
 	}
 
 	RenderFeatureDraw& RenderFeatureDraw::Sampler(std::string_view name, std::string_view kind)
 	{
 		bindings.push_back({ std::string(name), Kind::Sampler, {}, {}, nullptr, nullptr, std::string(kind) });
+		resolved = false;
 		return *this;
 	}
 
 	RenderFeatureDraw& RenderFeatureDraw::Sampler(std::string_view name, S::Sampler& sampler)
 	{
 		bindings.push_back({ std::string(name), Kind::SamplerObject, {}, {}, nullptr, &sampler, {} });
+		resolved = false;
 		return *this;
 	}
 
@@ -457,16 +463,114 @@ namespace Engine
 		auto& layout = *pipeline.Program->Layout;
 		const auto& reflected = pipeline.Program->Bindings;
 
-		for (const auto& binding : bindings)
+		// Which binding each reflected slot takes: matched by name once per program and list of
+		// names (a feature binds the same names every frame), not for every draw.
+		struct Match
 		{
-			if (std::none_of(reflected.begin(), reflected.end(),
-					[&](const RuntimeBinding& b)
-					{
-						return b.Name == binding.Name && b.Space >= 2;
-					}))
+			const void* Program = nullptr;
+			const void* Layout = nullptr;
+			std::vector<std::string> Names;
+			std::vector<std::int32_t> Slots;
+		};
+		thread_local std::vector<Match> matches;
+		const auto sameMatch = [&](const Match& m)
+		{
+			if (m.Program != &*pipeline.Program || m.Layout != &layout || m.Names.size() != bindings.size() || m.Slots.size() != reflected.size())
 			{
-				throw std::invalid_argument(label() + ": the program has no feature parameter named '" + binding.Name + "'");
+				return false;
 			}
+
+			for (std::size_t i = 0; i < bindings.size(); ++i)
+			{
+				if (m.Names[i] != bindings[i].Name)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		};
+		auto match = std::find_if(matches.begin(), matches.end(), sameMatch);
+
+		if (match == matches.end())
+		{
+			for (const auto& binding : bindings)
+			{
+				if (std::none_of(reflected.begin(), reflected.end(),
+						[&](const RuntimeBinding& b)
+						{
+							return b.Name == binding.Name && b.Space >= 2;
+						}))
+				{
+					throw std::invalid_argument(label() + ": the program has no feature parameter named '" + binding.Name + "'");
+				}
+			}
+
+			Match made{ &*pipeline.Program, &layout, {}, std::vector<std::int32_t>(reflected.size(), -1) };
+
+			for (std::size_t i = 0; i < reflected.size(); ++i)
+			{
+				if (reflected[i].Space < 2)
+				{
+					continue;
+				}
+
+				const auto found = std::find_if(bindings.begin(), bindings.end(),
+					[&](const Binding& b)
+					{
+						return b.Name == reflected[i].Name;
+					});
+
+				if (found == bindings.end())
+				{
+					throw std::invalid_argument(label() + ": parameter '" + reflected[i].Name + "' was not bound");
+				}
+
+				made.Slots[i] = static_cast<std::int32_t>(found - bindings.begin());
+			}
+
+			for (const auto& binding : bindings)
+			{
+				made.Names.push_back(binding.Name);
+			}
+
+			if (matches.size() >= 256)
+			{
+				matches.erase(matches.begin());
+			}
+
+			matches.push_back(std::move(made));
+			match = std::prev(matches.end());
+		}
+
+		const auto& slotBindings = match->Slots;
+
+		const auto rebind = [&]
+		{
+			list.BindGraphicsPipeline(*pipeline.Pipeline);
+			list.BindDescriptorTable(0, context.FrameTable(layout));
+
+			if (context.draw.Bindless)
+			{
+				list.BindDescriptorTable(1, *context.draw.Bindless);
+			}
+
+			for (const auto& [space, table] : tables)
+			{
+				list.BindDescriptorTable(space, *table);
+			}
+
+			if (!constants.empty())
+			{
+				list.PushConstants(layout.GetInterface().PushConstants.front().Stages, 0, constants);
+			}
+		};
+
+		// Drawn again with the same bindings: only the binds are recorded again.
+		if (resolved)
+		{
+			rebind();
+			return;
 		}
 
 		list.BindGraphicsPipeline(*pipeline.Pipeline);
@@ -476,6 +580,8 @@ namespace Engine
 		{
 			list.BindDescriptorTable(1, *context.draw.Bindless);
 		}
+
+		tables.clear();
 
 		// The feature spaces (2 and up) in reflection order; reused per thread, no allocation per draw.
 		thread_local std::vector<std::uint32_t> spaces;
@@ -490,27 +596,33 @@ namespace Engine
 			}
 		}
 
+		auto* cache = context.services.Tables;
+		thread_local std::vector<RenderFeatureTableCache::Key> keys;
+		// Texture bindings of a cached table: the write's index, texture and view (made on a miss).
+		struct PendingView
+		{
+			std::size_t Write = 0;
+			S::Texture* Texture = nullptr;
+			S::TextureViewDesc Desc;
+		};
+		thread_local std::vector<PendingView> pendingViews;
+
 		for (const auto space : spaces)
 		{
 			writes.clear();
+			keys.clear();
+			pendingViews.clear();
 
-			for (const auto& slot : reflected)
+			for (std::size_t index = 0; index < reflected.size(); ++index)
 			{
+				const auto& slot = reflected[index];
+
 				if (slot.Space != space)
 				{
 					continue;
 				}
 
-				const auto found = std::find_if(bindings.begin(), bindings.end(),
-					[&](const Binding& b)
-					{
-						return b.Name == slot.Name;
-					});
-
-				if (found == bindings.end())
-				{
-					throw std::invalid_argument(label() + ": parameter '" + slot.Name + "' was not bound");
-				}
+				const auto found = bindings.begin() + slotBindings[index];
 
 				const bool isBuffer = slot.Type == Type::ReadOnlyStorageBuffer || slot.Type == Type::StorageBuffer;
 				const bool compatible = (isBuffer && found->Type == Kind::Buffer) ||
@@ -524,6 +636,7 @@ namespace Engine
 
 				S::DescriptorWrite write{};
 				write.Binding = slot.Binding;
+				RenderFeatureTableCache::Key key{ slot.Binding, 0, 0, 0, 0 };
 
 				switch (found->Type)
 				{
@@ -533,6 +646,9 @@ namespace Engine
 					write.BufferResource = range.Buffer;
 					write.BufferOffset = range.Offset;
 					write.BufferRange = range.Size;
+					key.Id = range.Buffer ? range.Buffer->GetCreationId() : 0;
+					key.Offset = range.Offset;
+					key.Range = range.Size;
 					break;
 				}
 				case Kind::Texture:
@@ -557,21 +673,129 @@ namespace Engine
 					viewDesc.MipLevelCount = desc.MipLevels;
 					viewDesc.ArrayLayerCount = desc.ArrayLayers;
 					viewDesc.Aspect = S::IsDepthFormat(desc.PixelFormat) ? S::TextureAspect::Depth : S::TextureAspect::Automatic;
-					write.TextureResource = &c.CreateView(found->TextureHandle, viewDesc);
+
+					if (cache)
+					{
+						auto& texture = c.Get(found->TextureHandle);
+						key.Id = texture.GetCreationId();
+						key.Offset = static_cast<std::uint64_t>(viewDesc.Dimension) | std::uint64_t(viewDesc.MipLevelCount) << 8 |
+									 std::uint64_t(viewDesc.ArrayLayerCount) << 24 | std::uint64_t(viewDesc.Aspect) << 48;
+						key.Range = static_cast<std::uint64_t>(viewDesc.PixelFormat);
+						pendingViews.push_back({ writes.size(), &texture, viewDesc });
+					}
+					else
+					{
+						write.TextureResource = &c.CreateView(found->TextureHandle, viewDesc);
+					}
 					break;
 				}
 				case Kind::View:
 					write.TextureResource = found->ViewObject;
+					key.Id = found->ViewObject ? found->ViewObject->GetCreationId() : 0;
 					break;
 				case Kind::Sampler:
 					write.SamplerResource = &context.services.GetSampler(found->SamplerKind);
+					key.Id = write.SamplerResource->GetCreationId();
 					break;
 				case Kind::SamplerObject:
 					write.SamplerResource = found->SamplerObject;
+					key.Id = found->SamplerObject ? found->SamplerObject->GetCreationId() : 0;
 					break;
 				}
 
 				writes.push_back(write);
+				keys.push_back(key);
+			}
+
+			if (cache)
+			{
+				std::uint64_t hash = 1469598103934665603ull;
+				const auto mix = [&](std::uint64_t value)
+				{
+					hash = (hash ^ value) * 1099511628211ull;
+				};
+
+				for (const auto& key : keys)
+				{
+					mix(key.Binding);
+					mix(key.Id);
+					mix(key.Offset);
+					mix(key.Range);
+				}
+
+				auto& device = c.Device();
+				const auto generation = device.GetPipelineLayoutGeneration();
+				std::scoped_lock lock(cache->Mutex);
+				auto entry = std::find_if(cache->Entries.begin(), cache->Entries.end(),
+					[&](const RenderFeatureTableCache::Entry& e)
+					{
+						return e.Hash == hash && e.Layout == &layout && e.Space == space && e.Generation == generation && e.Keys == keys;
+					});
+
+				if (entry == cache->Entries.end())
+				{
+					RenderFeatureTableCache::Entry made{ &layout, space, generation, hash, keys, {}, nullptr, 0 };
+
+					for (const auto& pending : pendingViews)
+					{
+						made.Views.push_back(device.CreateTextureView(*pending.Texture, pending.Desc));
+						writes[pending.Write].TextureResource = made.Views.back().get();
+					}
+
+					made.Table = device.CreateDescriptorTable({ &layout, space, 0, programName });
+
+					if (!made.Table)
+					{
+						throw std::runtime_error(label() + " descriptor table could not be created");
+					}
+
+					made.Table->Write(writes);
+
+					// The least recently used table goes with this frame's retired objects, so
+					// frames still in flight keep it until they finish.
+					if (cache->Entries.size() >= RenderFeatureTableCache::Capacity)
+					{
+						const auto oldest = std::min_element(cache->Entries.begin(), cache->Entries.end(),
+							[](const auto& a, const auto& b) { return a.Used < b.Used; });
+						c.Retain(std::move(oldest->Table));
+
+						for (auto& view : oldest->Views)
+						{
+							c.Retain(std::move(view));
+						}
+
+						*oldest = std::move(cache->Entries.back());
+						cache->Entries.pop_back();
+					}
+
+					cache->Entries.push_back(std::move(made));
+					entry = std::prev(cache->Entries.end());
+				}
+
+				entry->Used = ++cache->Clock;
+				list.BindDescriptorTable(space, *entry->Table);
+				tables.emplace_back(space, entry->Table.get());
+				continue;
+			}
+
+			const auto same = [](const S::DescriptorWrite& a, const S::DescriptorWrite& b)
+			{
+				return a.Binding == b.Binding && a.ArrayIndex == b.ArrayIndex && a.BufferResource == b.BufferResource &&
+					   a.TextureResource == b.TextureResource && a.SamplerResource == b.SamplerResource &&
+					   a.AccelerationStructureResource == b.AccelerationStructureResource && a.BufferOffset == b.BufferOffset &&
+					   a.BufferRange == b.BufferRange;
+			};
+			const auto cached = std::find_if(context.featureTables.begin(), context.featureTables.end(),
+				[&](const RenderFeatureDrawContext::CachedTable& t)
+				{
+					return t.Layout == &layout && t.Space == space && std::equal(t.Writes.begin(), t.Writes.end(), writes.begin(), writes.end(), same);
+				});
+
+			if (cached != context.featureTables.end())
+			{
+				list.BindDescriptorTable(space, *cached->Table);
+				tables.emplace_back(space, cached->Table);
+				continue;
 			}
 
 			auto table = c.CreateDescriptorTable({ &layout, space, 0, programName });
@@ -582,7 +806,10 @@ namespace Engine
 			}
 
 			table->WriteIfChanged(writes);
-			list.BindDescriptorTable(space, static_cast<S::DescriptorTable&>(c.Retain(std::move(table))));
+			auto& kept = static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
+			context.featureTables.push_back({ &layout, space, writes, &kept });
+			list.BindDescriptorTable(space, kept);
+			tables.emplace_back(space, &kept);
 		}
 
 		const auto& ranges = layout.GetInterface().PushConstants;
@@ -596,6 +823,8 @@ namespace Engine
 
 			list.PushConstants(ranges.front().Stages, 0, constants);
 		}
+
+		resolved = true;
 	}
 
 	void RenderFeatureDraw::Draw(std::uint32_t vertexCount, std::uint32_t instanceCount, std::uint32_t firstVertex, std::uint32_t firstInstance)

@@ -174,7 +174,11 @@ namespace Engine
 			break;
 		}
 
-		if (outputs != R::ForwardPlusOutputs::All)
+		if (outputs == R::ForwardPlusOutputs::CompactColor && pass == RenderGeometryPass::Opaque)
+		{
+			desc = R::ForwardPlusRenderer::CompactPipelineDesc(desc);
+		}
+		else if (outputs != R::ForwardPlusOutputs::All)
 		{
 			desc = R::ForwardPlusRenderer::LeanPipelineDesc(desc,
 				pass == RenderGeometryPass::Opaque ? R::ForwardPlusOpaqueTargetCount(outputs) : R::ForwardPlusTransparentTargetCount(outputs));

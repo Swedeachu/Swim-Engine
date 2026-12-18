@@ -71,6 +71,7 @@ namespace Engine
 		// Load the backend's upscalers and frame generators (Rhi::Device::GetUpscaler) where they
 		// are installed beside the executable; they stay off until RenderSettings ask for them.
 		bool Upscalers = true;
+		std::uint32_t UpscalerFeatures = ~0u; // Rhi::UpscalerFeature bits to load with them.
 	};
 
 	// Presentation timings of the last frame.

@@ -23,11 +23,16 @@ namespace Swim::RhiStreamline
 		Vulkan
 	};
 
-	std::shared_ptr<Runtime> Load(Rhi::DiagnosticLog& log, Api api);
+	// features: Rhi::UpscalerFeature bits (Reflex and PCL always load).
+	std::shared_ptr<Runtime> Load(Rhi::DiagnosticLog& log, Api api, std::uint32_t features = ~0u);
 
 	// Vulkan: Streamline's vkGetInstanceProcAddr (a PFN_vkGetInstanceProcAddr), for every Vulkan
 	// call of the system that loaded it. Null for a D3D12 runtime.
 	void* GetVulkanInstanceProcAddr(const Runtime& runtime);
+
+	// slShutdown now (once; features are off afterwards). Vulkan calls it before destroying its
+	// device: frame generation frees its device objects there.
+	void ShutDown(Runtime& runtime);
 
 	// What a device with Streamline adds to the upscaler: the swapchain's part.
 	class Device : public Rhi::Upscaler

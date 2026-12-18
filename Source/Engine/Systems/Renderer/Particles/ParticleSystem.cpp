@@ -463,8 +463,10 @@ namespace Swim::Render
 		pending = true; // From here on only passes are declared; CommitFrame/AbortFrame settles the frame.
 
 		constexpr std::uint32_t group = ParticleThreadGroupSize;
-		resources.SimulatePass = graph.AddPass(
-			name + " simulate", Rhi::QueueType::Compute,
+		// One pass for the four steps: each step reads what the previous wrote, so storage
+		// barriers alone separate them (separate passes cost a full barrier set and a pass each).
+		const auto update = graph.AddPass(
+			name + " update", Rhi::QueueType::Compute,
 			[&](RenderGraphBuilder& b)
 			{
 				b.Read(frameBuffer, S::ShaderRead);
@@ -472,53 +474,36 @@ namespace Swim::Render
 				b.ReadWrite(pool, S::ShaderRead | S::ShaderWrite);
 				b.ReadWrite(free, S::ShaderRead | S::ShaderWrite);
 				b.ReadWrite(counterBuffer, S::ShaderRead | S::ShaderWrite);
-			},
-			[program = desc.Simulate, label = name + " simulate", set, maxCapacity, count](RenderCommandContext& c)
-			{
-				Dispatch(c, program, label, set, ParticleProgramBindings::Simulate, Groups(maxCapacity, group), count, 1);
-			});
-		resources.EmitPass = graph.AddPass(
-			name + " emit", Rhi::QueueType::Compute,
-			[&](RenderGraphBuilder& b)
-			{
-				b.Read(emitterBuffer, S::ShaderRead);
-				b.ReadWrite(pool, S::ShaderRead | S::ShaderWrite);
-				b.ReadWrite(free, S::ShaderRead | S::ShaderWrite);
-				b.ReadWrite(counterBuffer, S::ShaderRead | S::ShaderWrite);
-			},
-			[program = desc.Emit, label = name + " emit", set, maxSpawn, count](RenderCommandContext& c)
-			{
-				// At least one group per emitter: its first thread resets the live count.
-				Dispatch(c, program, label, set, ParticleProgramBindings::Emit, std::max(1u, Groups(maxSpawn, group)), count, 1);
-			});
-		resources.CompactPass = graph.AddPass(
-			name + " compact", Rhi::QueueType::Compute,
-			[&](RenderGraphBuilder& b)
-			{
-				b.Read(emitterBuffer, S::ShaderRead);
-				b.Read(pool, S::ShaderRead);
 				b.ReadWrite(draws, S::ShaderRead | S::ShaderWrite);
-				b.ReadWrite(counterBuffer, S::ShaderRead | S::ShaderWrite);
-			},
-			[program = desc.Compact, label = name + " compact", set, maxCapacity, count](RenderCommandContext& c)
-			{
-				Dispatch(c, program, label, set, ParticleProgramBindings::Compact, Groups(maxCapacity, group), count, 1);
-			});
-		resources.FinalizePass = graph.AddPass(
-			name + " finalize", Rhi::QueueType::Compute,
-			[&](RenderGraphBuilder& b)
-			{
-				b.Read(frameBuffer, S::ShaderRead);
-				b.Read(emitterBuffer, S::ShaderRead);
-				b.Read(pool, S::ShaderRead);
-				b.ReadWrite(draws, S::ShaderRead | S::ShaderWrite);
-				b.Read(counterBuffer, S::ShaderRead);
 				b.ReadWrite(args, S::ShaderRead | S::ShaderWrite);
 			},
-			[program = desc.Finalize, label = name + " finalize", set, count](RenderCommandContext& c)
+			[desc = desc, name, set, maxCapacity, maxSpawn, count, pool, free, counterBuffer, draws, args](RenderCommandContext& c)
 			{
-				Dispatch(c, program, label, set, ParticleProgramBindings::Finalize, count, 1, 1);
+				constexpr auto rw = S::ShaderRead | S::ShaderWrite;
+				const std::array<Rhi::CommandList::BufferBarrier, 5> barriers{ {
+					{ c.GetRange(pool).Buffer, rw, rw },
+					{ c.GetRange(free).Buffer, rw, rw },
+					{ c.GetRange(counterBuffer).Buffer, rw, rw },
+					{ c.GetRange(draws).Buffer, rw, rw },
+					{ c.GetRange(args).Buffer, rw, rw },
+				} };
+				const auto storageBarrier = [&]
+				{
+					c.Commands().Transitions(barriers, {});
+				};
+				Dispatch(c, desc.Simulate, name + " simulate", set, ParticleProgramBindings::Simulate, Groups(maxCapacity, group), count, 1);
+				storageBarrier();
+				// At least one group per emitter: its first thread resets the live count.
+				Dispatch(c, desc.Emit, name + " emit", set, ParticleProgramBindings::Emit, std::max(1u, Groups(maxSpawn, group)), count, 1);
+				storageBarrier();
+				Dispatch(c, desc.Compact, name + " compact", set, ParticleProgramBindings::Compact, Groups(maxCapacity, group), count, 1);
+				storageBarrier();
+				Dispatch(c, desc.Finalize, name + " finalize", set, ParticleProgramBindings::Finalize, count, 1, 1);
 			});
+		resources.SimulatePass = update;
+		resources.EmitPass = update;
+		resources.CompactPass = update;
+		resources.FinalizePass = update;
 		return resources;
 	}
 

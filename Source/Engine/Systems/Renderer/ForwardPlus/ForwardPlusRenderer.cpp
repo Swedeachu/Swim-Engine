@@ -23,6 +23,7 @@ namespace Swim::Render
 		constexpr std::array<Rhi::Format, 4> TransparentFormats{ ForwardPlusRenderer::ColorFormat, ForwardPlusRenderer::IndirectFormat,
 			ForwardPlusRenderer::ReflectanceFormat, ForwardPlusRenderer::SpecularFormat };
 		constexpr std::array<Rhi::BlendAttachmentState, 7> OpaqueBlends{};
+		constexpr std::array<Rhi::Format, 1> CompactFormats{ ForwardPlusRenderer::CompactColorFormat };
 		constexpr std::array<Rhi::Format, 8> DeferredFormats{ ForwardPlusRenderer::ColorFormat, ForwardPlusRenderer::ObjectIdFormat,
 			ForwardPlusRenderer::VelocityFormat, ForwardPlusRenderer::NormalFormat, ForwardPlusRenderer::IndirectFormat,
 			ForwardPlusRenderer::ReflectanceFormat, ForwardPlusRenderer::SpecularFormat, ForwardPlusRenderer::MaterialFormat };
@@ -250,8 +251,18 @@ namespace Swim::Render
 			context.Outputs = outputs;
 			context.Bindless = bindless;
 			context.Scene = scene;
+			// One frame table per program layout for every feature drawing in the pass.
+			std::vector<std::pair<Rhi::PipelineLayout*, Rhi::DescriptorTable*>> made;
 			context.FrameTable = [&](Rhi::PipelineLayout& layout) -> Rhi::DescriptorTable&
 			{
+				for (const auto& [cached, table] : made)
+				{
+					if (cached == &layout)
+					{
+						return *table;
+					}
+				}
+
 				const auto tables = CreateDrawTables(c, first, layout, sampler, label + " external");
 
 				if (tables.empty())
@@ -259,6 +270,7 @@ namespace Swim::Render
 					throw std::runtime_error(label + ": external draws need at least one page slot");
 				}
 
+				made.emplace_back(&layout, tables.front());
 				return *tables.front();
 			};
 
@@ -345,6 +357,13 @@ namespace Swim::Render
 		return pipeline;
 	}
 
+	Rhi::GraphicsPipelineDesc ForwardPlusRenderer::CompactPipelineDesc(Rhi::GraphicsPipelineDesc pipeline)
+	{
+		pipeline = LeanPipelineDesc(pipeline, 1);
+		pipeline.ColorFormats = CompactFormats;
+		return pipeline;
+	}
+
 	Rhi::GraphicsPipelineDesc ForwardPlusRenderer::DeferredPipelineDesc(Rhi::ShaderProgram& program, Rhi::PipelineLayout& layout)
 	{
 		Rhi::GraphicsPipelineDesc pipeline = PrepassedPipelineDesc(program, layout);
@@ -369,7 +388,7 @@ namespace Swim::Render
 		visibility.SetMaterialBin(materialSet, static_cast<std::uint32_t>(ForwardPlus::MaterialBin(parameters)));
 	}
 
-	ForwardPlusRenderer::ForwardPlusRenderer(Rhi::Device& device, ForwardPlusRendererDesc descInput) : desc(std::move(descInput))
+	ForwardPlusRenderer::ForwardPlusRenderer(Rhi::Device& device, ForwardPlusRendererDesc descInput) : desc(std::move(descInput)), device(&device)
 	{
 		if (!desc.Opaque.Pipeline || !desc.Opaque.Layout || !desc.Transparent.Pipeline || !desc.Transparent.Layout || !desc.SortPipeline ||
 			!desc.SortLayout)
@@ -536,8 +555,7 @@ namespace Swim::Render
 			resources.ViewRecord.Flags |= ForwardViewFlagAlphaToCoverage;
 		}
 
-		resources.View =
-			graph.CreateUpload(std::as_bytes(std::span(&resources.ViewRecord, 1)), name + " view", Rhi::BufferUsage::Storage, 16);
+		resources.View = Retained(graph, name + " view", std::as_bytes(std::span(&resources.ViewRecord, 1)));
 
 		BindEnvironment(r);
 		BindShadows(r);
@@ -715,8 +733,8 @@ namespace Swim::Render
 		const std::uint32_t width = frame.Clusters->GridRecord.Limits[0];
 		const std::uint32_t height = frame.Clusters->GridRecord.Limits[1];
 		const auto samples = targets.Samples;
-		ValidateTarget(
-			graph, targets.Color, ColorFormat, Rhi::TextureUsage::ColorAttachment, width, height, name + " color target", samples);
+		ValidateTarget(graph, targets.Color, targets.Outputs == ForwardPlusOutputs::CompactColor ? CompactColorFormat : ColorFormat,
+			Rhi::TextureUsage::ColorAttachment, width, height, name + " color target", samples);
 		ValidateTarget(graph, targets.ObjectId, ObjectIdFormat, Rhi::TextureUsage::ColorAttachment, width, height,
 			name + " object-id target", samples);
 		ValidateTarget(graph, targets.Depth, CanonicalDepthFormat, Rhi::TextureUsage::DepthStencilAttachment, width, height,
@@ -812,7 +830,7 @@ namespace Swim::Render
 		{
 			resources.EnvironmentFallback = true;
 			const std::array<std::byte, EnvironmentIrradianceBindings::OutputBytes> zeros{};
-			inputs.Irradiance = graph.CreateUpload(zeros, name + " null irradiance", Rhi::BufferUsage::Storage, 16);
+			inputs.Irradiance = Retained(graph, name + " null irradiance", zeros);
 			inputs.Prefiltered = ImportNullTexture(graph, NullEnvironment);
 
 			if (frame.BrdfLut)
@@ -824,6 +842,19 @@ namespace Swim::Render
 				inputs.BrdfLut = ImportNullTexture(graph, NullBrdfLut);
 			}
 		}
+	}
+
+	GraphBuffer ForwardPlusRenderer::Retained(RenderGraph& graph, const std::string& name, std::span<const std::byte> bytes) const
+	{
+		std::scoped_lock lock(retainedMutex);
+		auto& store = retained[name];
+
+		if (!store)
+		{
+			store = std::make_unique<GpuRetainedBuffer>(*device, name);
+		}
+
+		return store->Import(graph, bytes);
 	}
 
 	// Shadows or stand-ins (never sampled: the view flag is clear).
@@ -845,11 +876,9 @@ namespace Swim::Render
 		{
 			resources.ShadowFallback = true;
 			const std::array<std::byte, sizeof(GpuShadowRecord)> record{};
-			inputs.ShadowRecords =
-				graph.CreateUpload(record, name + " null shadow records", Rhi::BufferUsage::Storage, 16, sizeof(GpuShadowRecord));
+			inputs.ShadowRecords = Retained(graph, name + " null shadow records", record);
 			const std::array<std::byte, sizeof(GpuShadowView)> view{};
-			inputs.ShadowViews =
-				graph.CreateUpload(view, name + " null shadow views", Rhi::BufferUsage::Storage, 16, sizeof(GpuShadowView));
+			inputs.ShadowViews = Retained(graph, name + " null shadow views", view);
 			inputs.ShadowAtlas = ImportNullTexture(graph, NullShadowAtlas);
 		}
 	}

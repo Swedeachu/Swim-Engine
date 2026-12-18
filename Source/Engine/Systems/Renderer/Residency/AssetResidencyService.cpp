@@ -214,6 +214,7 @@ namespace Swim::Render
 
 	void AssetResidencyService::ReleaseRequest(Request& request, Rhi::TimelinePoint lastUse)
 	{
+		++releaseCount;
 		switch (request.State)
 		{
 		case State::Reading:
@@ -716,6 +717,7 @@ namespace Swim::Render
 			if (auto handle = desc.Bindless->TryRegisterTexture(*view))
 			{
 				request.Bindless = *handle;
+				++registeredCount;
 			}
 			else if (!warnedBindlessFull)
 			{

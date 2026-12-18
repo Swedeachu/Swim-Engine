@@ -7,17 +7,58 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+namespace Swim::Render
+{
+	class RtScene;
+}
+
 namespace Engine
 {
 
 	struct RenderSettings;
 	struct RuntimeComputeProgram;
+
+	// Feature-space descriptor tables kept across frames: a draw binding the same resources
+	// (by creation id, offset and range) to the same layout space reuses its table instead of
+	// writing a new one every frame. Texture views it needs are made once and kept with it.
+	struct RenderFeatureTableCache
+	{
+		struct Key
+		{
+			std::uint32_t Binding = 0;
+			std::uint32_t ArrayIndex = 0;
+			std::uint64_t Id = 0;
+			std::uint64_t Offset = 0;
+			std::uint64_t Range = 0;
+
+			bool operator==(const Key&) const = default;
+		};
+
+		struct Entry
+		{
+			const void* Layout = nullptr;
+			std::uint32_t Space = 0;
+			std::uint64_t Generation = 0;
+			std::uint64_t Hash = 0;
+			std::vector<Key> Keys;
+			std::vector<std::unique_ptr<Swim::Rhi::TextureView>> Views;
+			std::unique_ptr<Swim::Rhi::DescriptorTable> Table;
+			std::uint64_t Used = 0;
+		};
+
+		static constexpr std::size_t Capacity = 512;
+
+		std::mutex Mutex;
+		std::vector<Entry> Entries;
+		std::uint64_t Clock = 0;
+	};
 	struct RuntimeGraphicsProgram;
 
 	// Where a render feature runs in the frame. Every stage sees the scene color the
@@ -286,6 +327,7 @@ namespace Engine
 				GetGeometryPipeline;
 			// Rewrites a compute pass's push constants before it is recorded (tweak variables).
 			std::function<void(std::string_view, const RuntimeComputeProgram&, std::span<std::byte>)> OverrideConstants;
+			RenderFeatureTableCache* Tables = nullptr; // Optional; outlives the device's frames.
 		};
 
 		RenderFeatureContext(Swim::Render::RenderGraph& graph, RenderFeatureStage stage, const RenderFeatureView& view,
@@ -453,6 +495,8 @@ namespace Engine
 		RenderFeatureGeometryPipeline pipeline;
 		std::vector<Binding> bindings;
 		std::vector<std::byte> constants;
+		std::vector<std::pair<std::uint32_t, Swim::Rhi::DescriptorTable*>> tables; // The feature spaces' tables of the last bind.
+		bool resolved = false;
 
 	};
 
@@ -516,6 +560,16 @@ namespace Engine
 		const RenderFeatureView& view;
 		const RenderFeatureContext::Services& services;
 		std::vector<std::pair<Swim::Rhi::PipelineLayout*, Swim::Rhi::DescriptorTable*>> frameTables;
+
+		// Feature-space tables already made in this context: a draw whose writes match one reuses it.
+		struct CachedTable
+		{
+			Swim::Rhi::PipelineLayout* Layout = nullptr;
+			std::uint32_t Space = 0;
+			std::vector<Swim::Rhi::DescriptorWrite> Writes;
+			Swim::Rhi::DescriptorTable* Table = nullptr;
+		};
+		std::vector<CachedTable> featureTables;
 
 	};
 
@@ -617,6 +671,18 @@ namespace Engine
 			(void)context;
 			(void)faceSize;
 			return std::nullopt;
+		}
+
+		// Ray tracing geometry (RenderSettings::Lighting = PathTraced): called once per frame before
+		// the top-level build. The feature keeps its geometry with scene.Ensure (fill passes write
+		// the pool ranges), lists this frame's instances with scene.AddInstance, and may set the
+		// voxel texture array and palette. Pixels of geometry it does not provide keep their
+		// raster colour. The context (after the opaque passes: the scene colour and depth) stays
+		// valid while this frame's fill passes record, so a fill may use context.Compute.
+		virtual void PrepareRayTracing(Swim::Render::RtScene& scene, RenderFeatureContext& context)
+		{
+			(void)scene;
+			(void)context;
 		}
 
 		// Read at extraction: a frame runs the features enabled then (a feature that fails is

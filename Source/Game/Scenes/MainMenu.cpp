@@ -158,6 +158,8 @@ namespace Game
 		constexpr Demo Demos[] = {
 			{ "PLAYGROUND", "Sandbox", "Rendering, lighting, physics and UI playground", "load Sandbox", 0x5fb4ff },
 			{ "EFFECTS", "Ocean & Explosions", "Waves, floating objects and click-to-spawn effects", "load WaterPlayground Ocean & Explosions", 0x3fd4c8 },
+			{ "RENDERING", "Path Tracing Lab", "Real-time path tracing: bounced light, soft shadows, reflections and many lights",
+				"load PathTracingLab Path Tracing Lab", 0xc28bff },
 			{ "PUZZLE", "Portal Lab", "A first-person chamber with linked rifts", "load PortalLab Portal Lab", 0xff9a3c },
 			{ "PUZZLE", "Endless Chambers", "Physics chambers without end: flings, gels, vents, streams, sentries and leaps over water",
 				"load PortalEndless Endless Chambers", 0xffc24a },

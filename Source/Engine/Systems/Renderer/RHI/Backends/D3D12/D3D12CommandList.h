@@ -87,6 +87,9 @@ namespace Swim::RhiD3D12
 		// bind, draw or dispatch.
 		void ForgetNativeState();
 
+		// D3D12RayTracing: records the builds, then the barrier that makes them readable.
+		void BuildAccelerationStructures(std::span<const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> builds);
+
 	  private:
 		struct TextureTransition
 		{

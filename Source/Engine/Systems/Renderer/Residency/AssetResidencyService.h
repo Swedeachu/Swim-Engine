@@ -109,7 +109,16 @@ namespace Swim::Render
 
 		AssetResidencyStats GetStats() const;
 
+		// Counts releases: a bindless index read before one may since have been retired.
+		std::uint64_t GetReleaseCount() const { return releaseCount; }
+
+		// Changes whenever a texture's bindless index may have: it got one, or it was released.
+		std::uint64_t GetBindlessGeneration() const { return releaseCount + registeredCount; }
+
 	  private:
+
+		std::uint64_t releaseCount = 0;
+		std::uint64_t registeredCount = 0;
 
 		using Request = Internal::AssetResidencyRequest;
 		using Kind = Internal::ResidencyAssetKind;

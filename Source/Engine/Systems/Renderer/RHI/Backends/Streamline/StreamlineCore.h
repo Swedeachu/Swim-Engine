@@ -15,6 +15,7 @@
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
+#include <sl_dlss_d.h>
 #include <sl_dlss_g.h>
 #include <sl_helpers.h>
 #include <sl_pcl.h>
@@ -123,11 +124,14 @@ namespace Swim::RhiStreamline
 
 	  public:
 
-		~Runtime()
+		~Runtime() { ShutDown(); }
+
+		void ShutDown()
 		{
 			if (Shutdown)
 			{
 				Shutdown();
+				Shutdown = nullptr;
 			}
 		}
 
@@ -147,6 +151,7 @@ namespace Swim::RhiStreamline
 		}
 
 		HMODULE module = nullptr;
+		std::uint32_t OnDemand = 0; // Rhi::UpscalerFeature bits not loaded now (UpscalerCapabilities::OnDemand).
 		PFun_slInit* Init = nullptr;
 		PFun_slShutdown* Shutdown = nullptr;
 		PFun_slIsFeatureSupported* IsFeatureSupported = nullptr;
@@ -198,13 +203,18 @@ namespace Swim::RhiStreamline
 				return result == sl::Result::eOk;
 			};
 
-			const bool dlss = check(sl::kFeatureDLSS, "DLSS");
-			const bool frameGeneration = check(sl::kFeatureDLSS_G, "frame generation");
+			const auto checkLoaded = [&](sl::Feature feature, std::uint32_t bit, const char* name)
+			{ return (r.OnDemand & bit) == 0u && check(feature, name); };
+			const bool dlss = checkLoaded(sl::kFeatureDLSS, Rhi::UpscalerSuperResolution, "DLSS");
+			const bool rayReconstruction = checkLoaded(sl::kFeatureDLSS_RR, Rhi::UpscalerRayReconstruction, "ray reconstruction");
+			const bool frameGeneration = checkLoaded(sl::kFeatureDLSS_G, Rhi::UpscalerFrameGeneration, "frame generation");
 			const bool reflex = check(sl::kFeatureReflex, "Reflex");
 			capabilities.Name = "NVIDIA DLSS";
 			capabilities.Status = missing;
 			capabilities.SuperResolution = dlss && r.GetFeature(sl::kFeatureDLSS, dlssOptimal, "slDLSSGetOptimalSettings") &&
 										   r.GetFeature(sl::kFeatureDLSS, dlssSetOptions, "slDLSSSetOptions");
+			capabilities.RayReconstruction = capabilities.SuperResolution && rayReconstruction &&
+											 r.GetFeature(sl::kFeatureDLSS_RR, denoiseSetOptions, "slDLSSDSetOptions");
 			capabilities.LowLatency = reflex && r.GetFeature(sl::kFeatureReflex, reflexSetOptions, "slReflexSetOptions") &&
 									  r.GetFeature(sl::kFeatureReflex, reflexSleep, "slReflexSleep") &&
 									  r.GetFeature(sl::kFeaturePCL, pclMarker, "slPCLSetMarker");
@@ -236,7 +246,11 @@ namespace Swim::RhiStreamline
 				r.SetFeatureLoaded(sl::kFeatureDLSS_G, false);
 			}
 
-			std::string summary = "DLSS " + std::string(capabilities.SuperResolution ? "yes" : "no") + ", frame generation " +
+			// The rest load with a new device; offered where the latency runtime runs (the vendor's GPU).
+			capabilities.OnDemand = capabilities.LowLatency ? r.OnDemand : 0u;
+
+			std::string summary = "DLSS " + std::string(capabilities.SuperResolution ? "yes" : "no") + ", ray reconstruction " +
+								  (capabilities.RayReconstruction ? "yes" : "no") + ", frame generation " +
 								  (capabilities.FrameGeneration ? std::to_string(capabilities.MaxGeneratedFrames) + "x" : std::string("no")) +
 								  (capabilities.DynamicFrameGeneration ? " (dynamic)" : "") + ", Reflex " +
 								  (capabilities.LowLatency ? "yes" : "no") + " on " + adapterName;
@@ -517,6 +531,12 @@ namespace Swim::RhiStreamline
 				throw std::logic_error("Streamline: Evaluate needs DLSS, the frame's constants and every input");
 			}
 
+			if (d.Guides && capabilities.RayReconstruction)
+			{
+				EvaluateDenoised(commands, d);
+				return;
+			}
+
 			const auto mode = ToDlssMode(d.Quality);
 
 			if (mode != dlssMode || d.OutputSize.Width != dlssOutput.Width || d.OutputSize.Height != dlssOutput.Height || d.Hdr != dlssHdr)
@@ -572,6 +592,66 @@ namespace Swim::RhiStreamline
 			}
 		}
 
+		// Ray reconstruction: the noisy frame, its guides and the camera to the denoised output.
+		void EvaluateDenoised(Rhi::CommandList& commands, const Rhi::UpscaleDispatch& d)
+		{
+			const auto& g = *d.Guides;
+
+			if (!g.DiffuseAlbedo || !g.SpecularAlbedo || !g.NormalRoughness)
+			{
+				throw std::logic_error("Streamline: ray reconstruction needs every guide");
+			}
+
+			const auto mode = ToDlssMode(d.Quality);
+			sl::DLSSDOptions options{};
+			options.mode = mode;
+			options.outputWidth = d.OutputSize.Width;
+			options.outputHeight = d.OutputSize.Height;
+			options.colorBuffersHDR = d.Hdr ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+			options.normalRoughnessMode = sl::DLSSDNormalRoughnessMode::ePacked;
+			options.worldToCameraView = ToMatrix(g.WorldToView);
+			options.cameraViewToWorld = ToMatrix(g.ViewToWorld);
+			// The latest transformer model in every mode (the default may pick an older one).
+			options.dlaaPreset = options.qualityPreset = options.balancedPreset = options.performancePreset =
+				options.ultraPerformancePreset = options.ultraQualityPreset = sl::DLSSDPreset::ePresetF;
+			// Set every frame: the camera matrices are part of the options.
+			denoiseSetOptions(Viewport, options);
+			denoiseMode = mode;
+
+			auto color = ToResource(*d.Color, Rhi::ResourceState::ShaderRead);
+			auto depth = ToResource(*d.Depth, Rhi::ResourceState::ShaderRead);
+			auto motion = ToResource(*d.Motion, Rhi::ResourceState::ShaderRead);
+			auto output = ToResource(*d.Output, Rhi::ResourceState::ShaderWrite);
+			auto diffuse = ToResource(*g.DiffuseAlbedo, Rhi::ResourceState::ShaderRead);
+			auto specular = ToResource(*g.SpecularAlbedo, Rhi::ResourceState::ShaderRead);
+			auto normals = ToResource(*g.NormalRoughness, Rhi::ResourceState::ShaderRead);
+			auto hitDistance = g.SpecularHitDistance ? ToResource(*g.SpecularHitDistance, Rhi::ResourceState::ShaderRead) : normals;
+			const auto renderExtent = ToExtent(d.RenderSize);
+			const auto outputExtent = ToExtent(d.OutputSize);
+			constexpr auto valid = sl::ResourceLifecycle::eValidUntilEvaluate;
+			sl::ResourceTag tags[8] = {
+				sl::ResourceTag(&color, sl::kBufferTypeScalingInputColor, valid, &renderExtent),
+				sl::ResourceTag(&depth, sl::kBufferTypeDepth, valid, &renderExtent),
+				sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, valid, &renderExtent),
+				sl::ResourceTag(&output, sl::kBufferTypeScalingOutputColor, valid, &outputExtent),
+				sl::ResourceTag(&diffuse, sl::kBufferTypeAlbedo, valid, &renderExtent),
+				sl::ResourceTag(&specular, sl::kBufferTypeSpecularAlbedo, valid, &renderExtent),
+				sl::ResourceTag(&normals, sl::kBufferTypeNormalRoughness, valid, &renderExtent),
+				sl::ResourceTag(&hitDistance, sl::kBufferTypeSpecularHitDistance, valid, &renderExtent),
+			};
+			auto* native = NativeList(commands);
+			runtime->SetTagForFrame(*token, Viewport, tags, g.SpecularHitDistance ? 8u : 7u, native);
+			const sl::BaseStructure* inputs[] = { &Viewport };
+			const auto result = runtime->EvaluateFeature(sl::kFeatureDLSS_RR, *token, inputs, 1, native);
+			RestoreList(commands);
+
+			if (result != sl::Result::eOk && !reportedDenoise)
+			{
+				reportedDenoise = true;
+				Logging::Write(Logging::Level::Warning, "[Streamline] Ray reconstruction failed: " + Describe(result));
+			}
+		}
+
 		void TagFrameGeneration(Rhi::CommandList& commands, const Rhi::FrameGenerationInputs& in) override
 		{
 			std::scoped_lock lock(mutex);
@@ -620,6 +700,12 @@ namespace Swim::RhiStreamline
 			{
 				runtime->FreeResources(sl::kFeatureDLSS, Viewport);
 				dlssMode = sl::DLSSMode::eOff;
+			}
+
+			if (denoiseMode != sl::DLSSMode::eOff)
+			{
+				runtime->FreeResources(sl::kFeatureDLSS_RR, Viewport);
+				denoiseMode = sl::DLSSMode::eOff;
 			}
 
 			if (frameGenerationLoaded)
@@ -721,6 +807,7 @@ namespace Swim::RhiStreamline
 
 		PFun_slDLSSGetOptimalSettings* dlssOptimal = nullptr;
 		PFun_slDLSSSetOptions* dlssSetOptions = nullptr;
+		PFun_slDLSSDSetOptions* denoiseSetOptions = nullptr;
 		PFun_slDLSSGSetOptions* frameGenerationSetOptions = nullptr;
 		PFun_slDLSSGGetState* frameGenerationGetState = nullptr;
 		PFun_slReflexSetOptions* reflexSetOptions = nullptr;
@@ -733,6 +820,8 @@ namespace Swim::RhiStreamline
 		std::deque<sl::FrameToken*> presents;
 		bool constantsSet = false;
 		bool reportedEvaluate = false;
+		bool reportedDenoise = false;
+		sl::DLSSMode denoiseMode = sl::DLSSMode::eOff;
 
 		sl::DLSSMode dlssMode = sl::DLSSMode::eOff;
 		Rhi::Extent2D dlssOutput{};

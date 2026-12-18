@@ -52,6 +52,21 @@ namespace Swim::Render
 		++rowWrites;
 	}
 
+	std::uint32_t GpuMaterialTable::ReadRowUint(std::uint32_t row, std::string_view parameter) const
+	{
+		std::scoped_lock lock(mutex);
+		const auto* found = materialTemplate->FindParameter(parameter);
+
+		if (!found || found->Type != MaterialParameterType::Uint || found->Offset + sizeof(std::uint32_t) > recordSize || row >= capacity)
+		{
+			return 0;
+		}
+
+		std::uint32_t value;
+		std::memcpy(&value, mirror.data() + std::size_t(row) * recordSize + found->Offset, sizeof(value));
+		return value;
+	}
+
 	std::uint32_t GpuMaterialTable::CountRowsWithFlags(std::string_view parameter, std::uint32_t mask) const
 	{
 		std::scoped_lock lock(mutex);

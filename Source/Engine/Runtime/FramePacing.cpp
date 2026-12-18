@@ -4,6 +4,7 @@
 #include "Engine/Systems/Renderer/Runtime/RenderDevice.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 
 namespace Engine
@@ -60,6 +61,14 @@ namespace Engine
 						  << ", present " << Name(stats.PresentMode) << " (call " << stats.PresentCallMilliseconds << " ms"
 						  << (stats.AsyncPresent ? " on the present thread" : "") << ", main thread waited " << stats.PresentWaitMilliseconds
 						  << " ms)" << (stats.CrossAdapter ? ", cross-adapter" : "") << (stats.SplitPresent ? ", split submission" : "") << '\n';
+			});
+		commands.Register({ "video_frame_times", "Records the next <frames> frame times (start to start, no profiler) and prints mean, p50, p95, p99 and max",
+							  Category, "<frames>" },
+			[this](const std::vector<std::string>& args)
+			{
+				recording = args.empty() ? 2000 : static_cast<std::size_t>(std::max(1, std::atoi(args[0].c_str())));
+				recorded.clear();
+				recorded.reserve(recording);
 			});
 	}
 
@@ -144,11 +153,38 @@ namespace Engine
 			capDeadline = Clock::now();
 		}
 
+		if (lowLatency->GetBool())
+		{
+			WaitForGpuBound();
+		}
+
 		const auto start = Clock::now();
 
 		if (haveLast)
 		{
 			stats.FrameMilliseconds = Milliseconds(start - lastStart);
+			frameMilliseconds = frameMilliseconds == 0.0 ? stats.FrameMilliseconds : frameMilliseconds * 0.9 + stats.FrameMilliseconds * 0.1;
+
+			if (recording > 0)
+			{
+				recorded.push_back(stats.FrameMilliseconds);
+
+				if (recorded.size() >= recording)
+				{
+					recording = 0;
+					double sum = 0.0;
+
+					for (const double ms : recorded)
+					{
+						sum += ms;
+					}
+
+					std::sort(recorded.begin(), recorded.end());
+					const auto at = [&](double q) { return recorded[std::min(recorded.size() - 1, static_cast<std::size_t>(q * recorded.size()))]; };
+					std::cout << "[FrameTimes] frames " << recorded.size() << ", mean " << sum / recorded.size() << " ms, p50 " << at(0.5) << ", p95 "
+							  << at(0.95) << ", p99 " << at(0.99) << ", max " << recorded.back() << '\n';
+				}
+			}
 		}
 
 		lastStart = start;
@@ -166,6 +202,53 @@ namespace Engine
 				stats.LatencyMilliseconds = stats.LatencyMilliseconds == 0.0 ? sample : stats.LatencyMilliseconds * 0.9 + sample * 0.1;
 				pending.pop_front();
 			}
+		}
+	}
+
+	// GPU-bound (its frames take about the whole frame period): the frame on the GPU started
+	// when the previous one freed its slot and ends a GPU frame later; this frame's input is
+	// sampled so that its submission lands just before then, instead of a whole frame early.
+	void FramePacing::WaitForGpuBound()
+	{
+		if (!haveSlot || gpuMilliseconds <= 0.0 || frameMilliseconds <= 0.0 || gpuMilliseconds < 0.85 * frameMilliseconds)
+		{
+			return;
+		}
+
+		const auto done = slotFreed + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(gpuMilliseconds));
+		const auto wake = done - std::chrono::duration_cast<Clock::duration>(
+									 std::chrono::duration<double, std::milli>(submitMilliseconds + marginMilliseconds));
+		const auto now = Clock::now();
+		const double sleep = std::min(Milliseconds(wake - now), gpuMilliseconds);
+
+		if (sleep > 0.05)
+		{
+			Swim::Platform::SleepPrecise(static_cast<std::uint64_t>(sleep * 1.0e6));
+			stats.GpuWaitMilliseconds += Milliseconds(Clock::now() - now);
+		}
+	}
+
+	void FramePacing::NoteSubmitted()
+	{
+		const double sample = Milliseconds(Clock::now() - inputTime);
+		submitMilliseconds = submitMilliseconds == 0.0 ? sample : submitMilliseconds * 0.9 + sample * 0.1;
+	}
+
+	void FramePacing::NoteFrameSlot(double waitedMilliseconds)
+	{
+		slotFreed = Clock::now();
+		haveSlot = true;
+		// A short wait at the slot means the frame reached the GPU just before it was free; none
+		// means it came late (the GPU idled), a long one that input was sampled too early.
+		const double maximum = std::max(1.0, gpuMilliseconds * 0.5);
+		marginMilliseconds = std::clamp(marginMilliseconds + (waitedMilliseconds < 0.05 ? 0.25 : (0.5 - waitedMilliseconds) * 0.1), 0.3, maximum);
+	}
+
+	void FramePacing::NoteGpuTime(double milliseconds)
+	{
+		if (milliseconds > 0.0)
+		{
+			gpuMilliseconds = gpuMilliseconds == 0.0 ? milliseconds : gpuMilliseconds * 0.9 + milliseconds * 0.1;
 		}
 	}
 

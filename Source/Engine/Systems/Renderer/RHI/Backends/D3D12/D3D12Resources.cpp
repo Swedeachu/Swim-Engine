@@ -152,7 +152,9 @@ namespace Swim::RhiD3D12
 			resourceDesc.Flags |= D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE;
 		}
 
-		TrackedState = heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ
+		// Acceleration structure storage keeps its own state for its whole life.
+		TrackedState = Has(desc.Usage, Rhi::BufferUsage::AccelerationStructureStorage) ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE
+			: heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ
 			: heap == D3D12_HEAP_TYPE_READBACK		  ? D3D12_RESOURCE_STATE_COPY_DEST
 													  : D3D12_RESOURCE_STATE_COMMON;
 		resource = CreateResource(
@@ -177,7 +179,89 @@ namespace Swim::RhiD3D12
 			resource->Unmap(0, nullptr);
 		}
 
+		// Staging descriptors are only copied from, never read by the GPU: free at once.
+		for (const auto& view : views)
+		{
+			state->CpuViews->Free(view.Index, 1);
+		}
+
 		state->Deferred->Release(std::move(resource), std::move(placement), std::move(memory));
+	}
+
+	void D3D12Buffer::WriteView(
+		std::uint32_t kind, std::uint64_t offset, std::uint64_t range, std::uint32_t stride, D3D12_CPU_DESCRIPTOR_HANDLE destination) const
+	{
+		constexpr std::size_t MaxCachedViews = 16;
+		auto* device = state->Device.Get();
+		std::scoped_lock lock(viewMutex);
+		auto found = std::find_if(views.begin(), views.end(),
+			[&](const CachedView& v)
+			{
+				return v.Kind == kind && v.Offset == offset && v.Range == range && v.Stride == stride;
+			});
+
+		if (found == views.end())
+		{
+			CachedView made{ offset, range, stride, kind, D3D12DescriptorHeap::Invalid };
+
+			if (views.size() >= MaxCachedViews)
+			{
+				made.Index = views.front().Index;
+				views.erase(views.begin());
+			}
+			else
+			{
+				made.Index = state->CpuViews->TryAllocate(1);
+			}
+
+			// No staging room: the view is made straight into the table, uncached.
+			const bool cached = made.Index != D3D12DescriptorHeap::Invalid;
+			const auto source = cached ? state->CpuViews->Cpu(made.Index) : destination;
+
+			if (kind == ConstantBufferView)
+			{
+				const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ GetAddress() + offset, static_cast<UINT>(range) };
+				device->CreateConstantBufferView(&cbv, source);
+			}
+			else if (kind == UnorderedAccessView)
+			{
+				D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+				uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+				uav.Format = stride ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
+				uav.Buffer.FirstElement = offset / (stride ? stride : 4u);
+				uav.Buffer.NumElements = static_cast<UINT>(range / (stride ? stride : 4u));
+				uav.Buffer.StructureByteStride = stride;
+				uav.Buffer.Flags = stride ? D3D12_BUFFER_UAV_FLAG_NONE : D3D12_BUFFER_UAV_FLAG_RAW;
+				device->CreateUnorderedAccessView(resource.Get(), nullptr, &uav, source);
+			}
+			else
+			{
+				D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+				srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+				srv.Format = stride ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
+				srv.Buffer.FirstElement = offset / (stride ? stride : 4u);
+				srv.Buffer.NumElements = static_cast<UINT>(range / (stride ? stride : 4u));
+				srv.Buffer.StructureByteStride = stride;
+				srv.Buffer.Flags = stride ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW;
+				device->CreateShaderResourceView(resource.Get(), &srv, source);
+			}
+
+			if (!cached)
+			{
+				return;
+			}
+
+			views.push_back(made);
+			found = std::prev(views.end());
+		}
+		else if (std::next(found) != views.end())
+		{
+			std::rotate(found, std::next(found), views.end());
+			found = std::prev(views.end());
+		}
+
+		device->CopyDescriptorsSimple(1, destination, state->CpuViews->Cpu(found->Index), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	}
 
 	void D3D12Buffer::Write(std::uint64_t offset, std::span<const std::byte> data)

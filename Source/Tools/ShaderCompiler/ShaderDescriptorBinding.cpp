@@ -39,6 +39,10 @@ namespace Swim::ShaderCompiler
 		{
 			type = Rhi::DescriptorType::UniformBuffer;
 		}
+		else if (typeKind == "resource" && parameter.ResourceShape == "accelerationStructure" && !descriptorArray)
+		{
+			type = Rhi::DescriptorType::AccelerationStructure;
+		}
 		else if (typeKind == "resource" && parameter.ResourceAccess == "readWrite" && parameter.ResourceShape == "texture2D" &&
 			stages == Rhi::ShaderStageMask::Compute && !parameter.ResourceMultisample)
 		{

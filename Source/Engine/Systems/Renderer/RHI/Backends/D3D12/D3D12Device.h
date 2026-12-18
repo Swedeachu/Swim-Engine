@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Objects.h"
+#include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12RayTracing.h"
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Streamline.h"
 
 #include <array>
@@ -31,6 +32,8 @@ namespace Swim::RhiD3D12
 		std::uintptr_t GetNativeHandle() const override { return reinterpret_cast<std::uintptr_t>(state->Device.Get()); }
 
 		std::shared_ptr<Rhi::DeviceDiagnostics> GetDeviceDiagnostics() const override { return state->Diagnostics; }
+
+		std::uint64_t GetPipelineLayoutGeneration() const override { return state->PipelineLayoutGeneration.load(std::memory_order_relaxed); }
 
 		Rhi::MemoryBudgetSnapshot GetMemoryBudgetSnapshot() const override;
 		Rhi::PipelineCacheLoadStatus LoadPipelineCache(std::span<const std::byte> data) override;
@@ -64,12 +67,15 @@ namespace Swim::RhiD3D12
 
 		D3D12Queue& GetDirectQueue() { return *queues[0]; }
 
+		Rhi::RayTracingDevice* GetRayTracing() override { return rayTracing.get(); }
+
 	  private:
 		void HookDebugMessages();
 
 		std::shared_ptr<D3D12SystemState> system;
 		std::shared_ptr<D3D12DeviceState> state;
 		std::unique_ptr<RhiStreamline::Device> streamline;
+		std::unique_ptr<D3D12RayTracing> rayTracing;
 		Rhi::AdapterInfo info;
 		std::array<std::unique_ptr<D3D12Queue>, 3> queues;
 		ComPtr<ID3D12InfoQueue1> infoQueue;

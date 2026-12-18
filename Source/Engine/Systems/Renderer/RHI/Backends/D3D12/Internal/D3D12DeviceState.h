@@ -186,6 +186,9 @@ namespace Swim::RhiD3D12
 
 		std::uint32_t GetCapacity() const { return capacity; }
 
+		// Allocate, or Invalid when no range of count is free.
+		std::uint32_t TryAllocate(std::uint32_t count);
+
 	  private:
 		ComPtr<ID3D12DescriptorHeap> heap;
 		std::uint32_t increment = 0;
@@ -242,6 +245,7 @@ namespace Swim::RhiD3D12
 		std::shared_ptr<Rhi::DiagnosticLog> Log;
 		std::shared_ptr<Rhi::DeviceDiagnostics> Diagnostics = std::make_shared<Rhi::DeviceDiagnostics>(true);
 		bool Debug = false;
+		bool Labels = false; // Debug labels recorded (validation, a capture tool, or SWIM_GPU_MARKERS=1).
 		bool Uma = false;
 		bool HighPriorityGraphicsQueue = false;
 		// Live committed resources per DXGI memory segment group (0 local, 1 non-local).
@@ -256,6 +260,8 @@ namespace Swim::RhiD3D12
 		std::unique_ptr<D3D12DescriptorHeap> Samplers; // Shader-visible samplers.
 		D3D12SamplerBlocks SamplerBlocks;			   // Ranges of Samplers shared by equal sampler sets.
 		std::atomic<std::uint64_t> NextSamplerSerial{ 1 };
+		// Counts destroyed pipeline layouts (Device::GetPipelineLayoutGeneration).
+		std::atomic<std::uint64_t> PipelineLayoutGeneration{ 0 };
 
 		// The pipeline disk cache: PSOs by a hash of everything they are built from. The library
 		// reads from Blob, which lives as long as the library.

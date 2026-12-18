@@ -172,6 +172,11 @@ namespace Swim::RhiVulkan
 
 	bool VulkanDescriptorTable::IsComplete() const
 	{
+		if (complete)
+		{
+			return true;
+		}
+
 		// Partially bound elements only need a descriptor before shaders access them.
 		const auto& bindings = FindDescriptorSchema(*layoutState, space)->Bindings;
 
@@ -183,6 +188,7 @@ namespace Swim::RhiVulkan
 			}
 		}
 
+		complete = true;
 		return true;
 	}
 

@@ -57,6 +57,7 @@ namespace Swim::Render::Internal
 		std::uint32_t BaseArrayLayer = 0;
 		std::uint32_t ArrayLayerCount = 0;
 		Rhi::TextureAspect Aspect{};
+		std::uint64_t Id = 0; // The texture's creation id: an address reused by a new texture is a new key.
 
 		bool operator==(const GraphViewKey&) const = default;
 	};
@@ -65,7 +66,7 @@ namespace Swim::Render::Internal
 	{
 		std::size_t operator()(const GraphViewKey& key) const
 		{
-			std::uint64_t h = reinterpret_cast<std::uintptr_t>(key.Texture);
+			std::uint64_t h = reinterpret_cast<std::uintptr_t>(key.Texture) ^ key.Id * 0x9E3779B97F4A7C15ull;
 			const std::uint32_t parts[] = { std::uint32_t(key.Dimension), std::uint32_t(key.PixelFormat), key.BaseMipLevel,
 				key.MipLevelCount, key.BaseArrayLayer, key.ArrayLayerCount, std::uint32_t(key.Aspect) };
 

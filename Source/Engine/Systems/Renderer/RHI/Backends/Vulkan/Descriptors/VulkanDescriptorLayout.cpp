@@ -45,6 +45,8 @@ namespace Swim::RhiVulkan
 		case Rhi::DescriptorType::StorageBuffer:
 		case Rhi::DescriptorType::ReadOnlyStorageBuffer:
 			return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		case Rhi::DescriptorType::AccelerationStructure:
+			return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 		default:
 			throw std::invalid_argument("Descriptor type is not supported by the graphics resource baseline");
 		}

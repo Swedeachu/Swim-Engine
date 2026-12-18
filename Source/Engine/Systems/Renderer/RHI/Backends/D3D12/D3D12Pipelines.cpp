@@ -301,6 +301,11 @@ namespace Swim::RhiD3D12
 	{
 	}
 
+	D3D12PipelineLayout::~D3D12PipelineLayout()
+	{
+		state->PipelineLayoutGeneration.fetch_add(1, std::memory_order_relaxed);
+	}
+
 	const D3D12PipelineLayout::Space* D3D12PipelineLayout::FindSpace(std::uint32_t index) const
 	{
 		const auto found = std::find_if(spaces.begin(), spaces.end(),

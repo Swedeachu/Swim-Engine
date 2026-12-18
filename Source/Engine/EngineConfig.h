@@ -116,6 +116,9 @@ namespace Engine
 		bool DeferPresent{ false };
 		// --present-split=auto|on|off: see RenderDeviceDesc::SplitPresent (0 auto, 1 on, 2 off).
 		std::uint8_t SplitPresent{ 0 };
+		// Upscaler features (Rhi::UpscalerFeature bits) the renderer starts with. Each costs seconds
+		// of startup; one the render settings ask for later is loaded then (the device is rebuilt).
+		std::uint32_t UpscalerFeatures{ 0 };
 		// GPU validation layers (debug builds enable them by default).
 		bool Validation{ DefaultValidation };
 		bool SyncValidation = false; // With Validation: synchronization checks too (slow; for tests).

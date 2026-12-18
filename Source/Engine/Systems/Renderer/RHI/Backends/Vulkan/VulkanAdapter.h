@@ -118,6 +118,25 @@ namespace Swim::RhiVulkan
 				selectedDevice.enable_extension_if_present(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
 			}
 
+			// Inline ray queries: acceleration structures (with their deferred host operations) and
+			// the ray query extension, when all three are there.
+			const bool rayQueryEnabled = info.Capabilities.RayQuery && HasExtension(extensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+				HasExtension(extensions, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+				HasExtension(extensions, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+			VkPhysicalDeviceAccelerationStructureFeaturesKHR structureFeatures{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
+			};
+			structureFeatures.accelerationStructure = VK_TRUE;
+			VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+			rayQueryFeatures.rayQuery = VK_TRUE;
+
+			if (rayQueryEnabled)
+			{
+				selectedDevice.enable_extension_if_present(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+				selectedDevice.enable_extension_if_present(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+				selectedDevice.enable_extension_if_present(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+			}
+
 			vkb::DeviceBuilder builder{ selectedDevice };
 			builder.custom_queue_setup(queueDescriptions);
 
@@ -129,6 +148,12 @@ namespace Swim::RhiVulkan
 			if (statisticsEnabled)
 			{
 				builder.add_pNext(&statisticsFeatures);
+			}
+
+			if (rayQueryEnabled)
+			{
+				builder.add_pNext(&structureFeatures);
+				builder.add_pNext(&rayQueryFeatures);
 			}
 
 			std::optional<vkb::Result<vkb::Device>> built;
@@ -158,6 +183,7 @@ namespace Swim::RhiVulkan
 			deviceState->Instance = instance;
 			deviceState->DeviceFaultEnabled = faultEnabled;
 			deviceState->PipelineStatisticsEnabled = statisticsEnabled;
+			deviceState->RayQueryEnabled = rayQueryEnabled;
 			deviceState->Diagnostics = std::make_shared<Rhi::DeviceDiagnostics>(faultEnabled);
 			deviceState->Device = std::move(deviceResult).value();
 			deviceState->QueueFamilies = queueFamilies;

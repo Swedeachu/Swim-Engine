@@ -240,8 +240,12 @@ namespace Engine
 		frameRequestedMeshes = meshes->GetRequestedMeshCount();
 		frameRequestedTextures = meshes->GetRequestedTextureCount();
 
-		if (libraryExtractions++ % 32 == 0)
+		const std::array<std::uint32_t, 2> requests{ frameRequestedMeshes, frameRequestedTextures };
+		const bool settled = requests == countedRequests && residentMeshes >= frameRequestedMeshes && residentTextures >= frameRequestedTextures;
+
+		if (libraryExtractions++ % (settled ? 1024 : 32) == 0)
 		{
+			countedRequests = requests;
 			residentMeshes = meshes->GetResidentMeshCount();
 			residentTextures = meshes->GetResidentTextureCount();
 		}

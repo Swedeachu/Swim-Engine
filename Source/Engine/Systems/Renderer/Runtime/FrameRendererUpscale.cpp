@@ -234,8 +234,40 @@ namespace Engine
 																									: S::FrameGenerationMode::Fixed;
 			frameGeneration.GeneratedFrames = settings.FrameGeneration.Frames;
 			frameGeneration.TargetFps = settings.FrameGeneration.TargetFps;
+			// At or above the refresh rate the screen cannot show generated frames, and their cost
+			// only lowers the real frame rate: frame generation rests until the game renders below
+			// 90% of it. Switches at most once a second.
+			const auto now = std::chrono::steady_clock::now();
+
+			if (renderedFrameLast != std::chrono::steady_clock::time_point{})
+			{
+				const double seconds = std::chrono::duration<double>(now - renderedFrameLast).count();
+				renderedFrameSeconds = renderedFrameSeconds == 0.0 || seconds > 0.25 ? seconds : renderedFrameSeconds * 0.9 + seconds * 0.1;
+			}
+
+			renderedFrameLast = now;
+			const double refresh = input.DisplayRefreshRate;
+			const double rendered = renderedFrameSeconds > 0.0 ? 1.0 / renderedFrameSeconds : 0.0;
+			const bool settled = now - frameGenerationSwitched > std::chrono::seconds(1);
+
+			if (!generate || refresh <= 0.0)
+			{
+				frameGenerationResting = false;
+			}
+			else if (settled && !frameGenerationResting && rendered >= refresh)
+			{
+				frameGenerationResting = true;
+				frameGenerationSwitched = now;
+			}
+			else if (settled && frameGenerationResting && rendered < refresh * 0.9)
+			{
+				frameGenerationResting = false;
+				frameGenerationSwitched = now;
+			}
+
 			// A main viewport has no full-window guides, and a frame without the 3D scene has no motion.
-			frameGeneration.Paused = settings.FrameGeneration.Paused || viewport || !draw3D || input.SceneSize.has_value();
+			frameGeneration.Paused = settings.FrameGeneration.Paused || viewport || !draw3D || input.SceneSize.has_value() || frameGenerationResting;
+			plan.FrameGenerationResting = generate && frameGenerationResting ? static_cast<float>(refresh) : 0.0f;
 
 			if (upscaler.SetFrameGeneration(frameGeneration))
 			{
@@ -251,7 +283,20 @@ namespace Engine
 			return plan;
 		}
 
+		// A path traced frame is denoised by ray reconstruction, which runs as the upscaler: Auto keeps it on.
+		const bool denoise = settings.Lighting == R::LightingTier::PathTraced && settings.PathTracing.RayReconstruction &&
+			capabilities.RayReconstruction;
 		plan.Quality = ToQuality(settings.Upscaling, height);
+
+		// One sample per pixel leaves the denoiser little to rebuild from: Auto renders one step
+		// closer to full size (Quality at 1440p) for a sharp, steady picture.
+		if (denoise && settings.Upscaling == UpscalingMode::Auto)
+		{
+			plan.Quality = plan.Quality == S::UpscalerQuality::UltraPerformance ? S::UpscalerQuality::Performance
+				: plan.Quality == S::UpscalerQuality::Performance				 ? S::UpscalerQuality::Balanced
+																				 : S::UpscalerQuality::Quality;
+		}
+
 		const auto size = upscaler.GetRenderSize(plan.Quality, { width, height });
 
 		if (!size)
@@ -260,7 +305,7 @@ namespace Engine
 			return plan;
 		}
 
-		if (settings.Upscaling == UpscalingMode::Auto &&
+		if (settings.Upscaling == UpscalingMode::Auto && !denoise &&
 			!AutoUpscale(stats, double(width) * double(height) / (double(size->Optimal.Width) * double(size->Optimal.Height)), width, height))
 		{
 			upscaleWasActive = false;
@@ -319,7 +364,7 @@ namespace Engine
 	}
 
 	R::GraphTexture FrameRenderer::Impl::RecordUpscale(
-		R::RenderGraph& graph, const UpscalePlan& plan, R::GraphTexture color, const R::ForwardPlusTargets& targets)
+		R::RenderGraph& graph, const UpscalePlan& plan, R::GraphTexture color, const R::ForwardPlusTargets& targets, const RenderCamera& camera)
 	{
 		const auto output = CreateTarget(graph, plan.OutputWidth, plan.OutputHeight, "", R::ForwardPlusRenderer::ColorFormat,
 			S::TextureUsage::Storage | S::TextureUsage::Sampled | S::TextureUsage::ColorAttachment | S::TextureUsage::TransferSource |
@@ -331,18 +376,50 @@ namespace Engine
 		const S::Extent2D renderSize{ plan.RenderWidth, plan.RenderHeight };
 		const S::Extent2D outputSize{ plan.OutputWidth, plan.OutputHeight };
 		const auto quality = plan.Quality;
+		// A path traced frame for ray reconstruction (RecordPathTracing left its guides).
+		std::optional<PathTracingState::Guides> guides;
+		S::DenoiseGuides matrices;
+
+		if (pathTracing.FrameGuides && pathTracing.FrameGuides->Graph == color.Graph)
+		{
+			guides = pathTracing.FrameGuides;
+			const glm::mat4 view = FromRowMajor(camera.View);
+			matrices.WorldToView = ToRowVector(view);
+			matrices.ViewToWorld = ToRowVector(glm::inverse(view));
+		}
+
+		pathTracing.FrameGuides.reset();
 		graph.AddPass(
-			"Upscale", S::QueueType::Graphics,
+			guides ? "Upscale and denoise" : "Upscale", S::QueueType::Graphics,
 			[&](R::RenderGraphBuilder& b)
 			{
 				b.Read(color, ResourceState::ShaderRead);
 				b.Read(depth, ResourceState::ShaderRead);
 				b.Read(velocity, ResourceState::ShaderRead);
+
+				if (guides)
+				{
+					b.Read(guides->DiffuseAlbedo, ResourceState::ShaderRead);
+					b.Read(guides->SpecularAlbedo, ResourceState::ShaderRead);
+					b.Read(guides->NormalRoughness, ResourceState::ShaderRead);
+					b.Read(guides->SpecularHitDistance, ResourceState::ShaderRead);
+				}
+
 				b.Write(output, ResourceState::ShaderWrite);
 			},
-			[=](R::RenderCommandContext& c)
+			[=](R::RenderCommandContext& c) mutable
 			{
 				S::UpscaleDispatch dispatch;
+
+				if (guides)
+				{
+					matrices.DiffuseAlbedo = &c.Get(guides->DiffuseAlbedo);
+					matrices.SpecularAlbedo = &c.Get(guides->SpecularAlbedo);
+					matrices.NormalRoughness = &c.Get(guides->NormalRoughness);
+					matrices.SpecularHitDistance = &c.Get(guides->SpecularHitDistance);
+					dispatch.Guides = &matrices;
+				}
+
 				dispatch.Color = &c.Get(color);
 				dispatch.Depth = &c.Get(depth);
 				dispatch.Motion = &c.Get(velocity);
@@ -436,7 +513,7 @@ namespace Engine
 				list.BeginRendering({ colors, &depthAttachment, { width, height } });
 				list.BindGraphicsPipeline(*pipeline);
 				list.BindDescriptorTable(0, retained);
-				list.PushConstants(S::ShaderStageMask::Fragment, 0, std::as_bytes(std::span(&constants, 1)));
+				list.PushConstants(S::ShaderStageMask::Vertex | S::ShaderStageMask::Fragment, 0, std::as_bytes(std::span(&constants, 1)));
 				list.SetViewport({ 0, 0, float(width), float(height) });
 				list.SetScissor({ 0, 0, width, height });
 				list.Draw(3);

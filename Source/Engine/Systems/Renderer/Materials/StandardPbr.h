@@ -78,6 +78,8 @@ namespace Swim::Render::StandardPbr
 	// chosen by the uv derivatives (PixelArtSampleSmooth).
 	inline constexpr std::uint32_t FlagPixelArtSmooth = 1u << 4;
 	inline constexpr std::uint32_t FlagEmissiveShade = 1u << 5;
+	// Shown as its emission alone (and fog): no lights, shadows or environment.
+	inline constexpr std::uint32_t FlagUnlit = 1u << 6;
 	// glTF alphaMode BLEND: the pixel is blended over what is behind it with its
 	// alpha (Clustered Forward+ draws these in the sorted transparent pass, item 67).
 	inline constexpr std::uint32_t FlagAlphaBlend = 1u << 2;

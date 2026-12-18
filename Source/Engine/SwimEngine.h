@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <thread>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -167,6 +168,11 @@ namespace Engine
 		CameraSystem* GetCameraSystem() { return cameraSystem.get(); }
 
 		FrameRenderer* GetRenderer() { return frameRenderer.get(); }
+		// Upscaler features the render settings use that the device was not made with
+		// (Rhi::UpscalerFeature bits) are loaded by rebuilding the device, which recreates the
+		// scenes; while this is false the rebuild waits (an application turns it off while a
+		// scene holds state it cannot rebuild).
+		void SetRenderDeviceRebuildAllowed(bool allowed) { rebuildAllowed = allowed; }
 
 		SceneRenderBridge* GetRenderBridge() { return renderBridge.get(); }
 
@@ -250,6 +256,9 @@ namespace Engine
 		// runs the changes deferred meanwhile.
 		void StartPipelinedRender(double realDelta);
 		void JoinPipelinedRender();
+		// Pipelined: paints this frame's UI documents while its render runs (the main thread
+		// waits there anyway); the next frame draws these paints, one frame behind.
+		void PaintUiAhead();
 		// Tick's steps.
 		void RunDeferredCommands();
 		void PumpPlatformEvents();
@@ -309,9 +318,22 @@ namespace Engine
 		std::uint32_t failedFrames = 0;
 		// EngineConfig::PipelinedRendering.
 		std::unique_ptr<PreparedFrame> renderingFrame;
+		// Pipelined: each document's last painted copy, reused while its paint revision holds.
+		struct UiPaintCopy
+		{
+			const void* Document = nullptr;
+			std::uint64_t Revision = 0;
+			std::shared_ptr<const void> Quads;
+		};
+		std::vector<UiPaintCopy> uiPaintCopies;
+		std::vector<UiPaintCopy> uiPaintAhead; // PaintUiAhead's paints, for the next PrepareRender.
 		Swim::Jobs::JobHandle renderJob;
 		std::vector<std::function<void()>> deferredRender;
 		bool renderInFlight = false;
+		std::uint32_t upscalerFeatures = 0; // Rhi::UpscalerFeature bits the device was made with (EngineConfig::UpscalerFeatures).
+		bool deviceRebuild = false; // The pending recovery is a rebuild for upscaler features, not a loss.
+		bool rebuildAllowed = true;
+		std::thread driverProfile; // ApplyGpuDriverProfile, joined by InitRenderer.
 		bool pipelineSimulated = false; // A simulated frame waits to be extracted and rendered.
 		std::string lastFrameError;
 		bool deviceLossPending = false;

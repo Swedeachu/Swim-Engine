@@ -190,6 +190,8 @@ namespace Swim::Render
 
 	TextureArray::TextureArray(Rhi::Device& device, TextureArrayDesc descValue) : desc(std::move(descValue))
 	{
+		minLod = std::make_unique<GpuRetainedBuffer>(device, desc.DebugName + " min lod");
+
 		if (!IsBc7(desc.Format) && !IsRgba8(desc.Format))
 		{
 			throw std::invalid_argument(desc.DebugName + ": a texture array is RGBA8 or BC7");
@@ -1184,7 +1186,7 @@ namespace Swim::Render
 			values[layer] = layers[layer].MinLod;
 		}
 
-		return graph.CreateUpload(std::as_bytes(std::span(values)), desc.DebugName + " min lod", Rhi::BufferUsage::Storage, 16);
+		return minLod->Import(graph, std::as_bytes(std::span(values)));
 	}
 
 } // namespace Swim::Render

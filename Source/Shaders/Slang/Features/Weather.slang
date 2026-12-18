@@ -65,6 +65,7 @@ struct VertexOutput
 	float2 Uv : WEATHER_UV;
 	float Alpha : WEATHER_ALPHA;
 	nointerpolation uint Kind : WEATHER_KIND; // 0 drop, 1 flake, 2 splash.
+	nointerpolation float Seed : WEATHER_SEED; // A flake's shape, 0 to 1.
 };
 
 static const float2 QuadCorners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
@@ -77,11 +78,12 @@ VertexOutput Hidden()
 	output.Uv = float2(0.0, 0.0);
 	output.Alpha = 0.0;
 	output.Kind = 0u;
+	output.Seed = 0.0;
 	return output;
 }
 
 // A quad centred on `center` spanning `axis` (half length) and `side` (half width).
-VertexOutput Emit(float3 center, float3 axis, float3 side, float2 corner, float alpha, uint kind)
+VertexOutput Emit(float3 center, float3 axis, float3 side, float2 corner, float alpha, uint kind, float seed = 0.0)
 {
 	VertexOutput output;
 	const float3 world = center + axis * corner.y + side * corner.x;
@@ -90,6 +92,7 @@ VertexOutput Emit(float3 center, float3 axis, float3 side, float2 corner, float 
 	output.Uv = corner;
 	output.Alpha = alpha;
 	output.Kind = kind;
+	output.Seed = seed;
 	return output;
 }
 
@@ -181,12 +184,18 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 
 	if (snow)
 	{
+		// Facing the camera, turning slowly as it tumbles. Flakes right at the eye fade out:
+		// that close they would fill the view as large out-of-focus blots.
 		const float3 right = normalize(cross(float3(0.0, 1.0, 0.0), toCamera));
 		const float3 up = cross(toCamera, right);
-		const float size = Constants.Shape.z * (0.6 + 0.8 * r2.w);
+		const float turn = r.w * 6.2832 + time * (0.4 + 0.9 * r2.z) * (r2.y < 0.5 ? -1.0 : 1.0);
+		const float3 spunRight = right * cos(turn) + up * sin(turn);
+		const float3 spunUp = up * cos(turn) - right * sin(turn);
+		const float size = Constants.Shape.z * (0.5 + r2.w * r2.w * 1.3);
 		const float width = max(size, distance * pixelAngle * 1.2);
-		const float alpha = edge * min(1.0, Constants.Motion.w * 2.2) * (size * size) / (width * width);
-		return Emit(position, up * width, right * width, corner, alpha, 1u);
+		const float closeFade = saturate((distance - 0.7) * 1.5);
+		const float alpha = edge * closeFade * min(1.0, Constants.Motion.w * 2.6) * (size * size) / (width * width);
+		return Emit(position, spunUp * width, spunRight * width, corner, alpha, 1u, r2.z);
 	}
 
 	const float3 velocity = float3(wind.x, -speed, wind.y);
@@ -196,6 +205,51 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 	const float width = max(Constants.Shape.y, distance * pixelAngle * 1.2);
 	const float alpha = edge * Constants.Motion.w * Constants.Shape.y / width;
 	return Emit(position, axis * (streak * 0.5), across * (width * 0.5), corner, alpha, 0u);
+}
+
+// A snow crystal in its quad (uv -1 to 1): six arms around a small plate, with side branches
+// on the larger ones, or a clump of a few for the rest; signed distance in uv units (negative
+// inside).
+float FlakeDistance(float2 uv, float seed)
+{
+	const float sector = 3.14159265 / 3.0;
+	const float r = length(uv);
+	const float angle = atan2(uv.y, uv.x) + 6.2831853;
+	const float folded = abs(fmod(angle, sector) - sector * 0.5);
+	const float d = sector * 0.5 - folded; // Angle to the nearest arm.
+	const float2 p = r * float2(cos(d), sin(d)); // x along that arm, y across it.
+
+	if (seed < 0.25)
+	{
+		// A clump: a few crystals stuck together, rounded and irregular.
+		const float2 a = uv - float2(0.25, 0.1);
+		const float2 b = uv - float2(-0.2, 0.25);
+		const float2 c = uv - float2(-0.05, -0.3);
+		return min(min(length(a) - 0.45, length(b) - 0.38), length(c) - 0.34);
+	}
+
+	const float length0 = 0.85 + 0.12 * frac(seed * 7.0);
+	const float armWidth = lerp(0.07, 0.13, frac(seed * 13.0));
+	float distance = max(abs(p.y) - armWidth * (1.0 - 0.5 * p.x / length0), p.x - length0);
+	// The plate in the middle: a hexagon.
+	const float plate = lerp(0.18, 0.42, frac(seed * 3.0));
+	distance = min(distance, r * cos(d) - plate);
+
+	if (seed > 0.5)
+	{
+		// Side branches at 60 degrees, two pairs along each arm.
+		for (int i = 0; i < 2; ++i)
+		{
+			const float start = lerp(0.35, 0.6, float(i)) * length0;
+			const float branch = (0.4 - 0.15 * float(i)) * length0;
+			const float2 q = float2(p.x - start, abs(p.y));
+			const float along = dot(q, float2(0.5, 0.8660254));
+			const float across = abs(dot(q, float2(-0.8660254, 0.5)));
+			distance = min(distance, max(across - armWidth * 0.7, max(-along, along - branch)));
+		}
+	}
+
+	return distance;
 }
 
 [shader("fragment")]
@@ -210,7 +264,12 @@ ForwardTransparentTargets fragmentMain(VertexOutput input)
 	}
 	else if (input.Kind == 1u)
 	{
-		coverage = pow(saturate(1.0 - dot(input.Uv, input.Uv)), 1.5);
+		// Edges a pixel wide at any size. A flake only a few pixels across is a soft dot (its
+		// shape would only shimmer).
+		const float pixel = max(fwidth(input.Uv.x), fwidth(input.Uv.y));
+		const float crystal = saturate(0.5 - FlakeDistance(input.Uv, input.Seed) / max(pixel, 1.0e-4)) * 1.5;
+		const float disc = pow(saturate(1.0 - dot(input.Uv, input.Uv)), 1.5);
+		coverage = lerp(crystal, disc, saturate((pixel - 0.15) / 0.25));
 	}
 	else
 	{

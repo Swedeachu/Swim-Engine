@@ -138,6 +138,23 @@ namespace Engine
 		clampFinite(g.Composite, 0.0f, 1.0f, 0.0f);
 		g.ColorLevels = g.ColorLevels == 1u ? 0u : std::min(g.ColorLevels, 256u);
 
+		{
+			auto& pt = PathTracing;
+			pt.MaxBounces = std::min(pt.MaxBounces, 8u);
+			pt.SamplesPerPixel = std::clamp(pt.SamplesPerPixel, 1u, 16u);
+			pt.LightCandidates = std::clamp(pt.LightCandidates, 1u, 64u);
+			pt.MaxLightHistory = std::clamp(pt.MaxLightHistory, 1u, 64u);
+			pt.MaxHistory = std::clamp(pt.MaxHistory, 1u, 4096u);
+			pt.MaxHistoryMoving = std::clamp(pt.MaxHistoryMoving, 1u, pt.MaxHistory);
+			clampFinite(pt.IndirectClamp, 0.0f, 1.0e6f, 24.0f);
+			clampFinite(pt.SunAngularRadius, 0.0f, 0.2f, 0.00465f);
+			clampFinite(pt.RayDistance, 1.0f, 1.0e6f, 4096.0f);
+			clampFinite(pt.SkyIntensity, 0.0f, 100.0f, 1.0f);
+			pt.BlasBuildsPerFrame = std::clamp(pt.BlasBuildsPerFrame, 1u, 4096u);
+			pt.GeometryPoolBytes = std::clamp<std::uint64_t>(pt.GeometryPoolBytes, 16ull << 20, 4ull << 30);
+			pt.MaxInstances = std::clamp(pt.MaxInstances, 1u, 1u << 24);
+		}
+
 		MsaaSamples = MsaaSamples >= 16 ? 16u : MsaaSamples >= 8 ? 8u : MsaaSamples >= 4 ? 4u : MsaaSamples >= 2 ? 2u : 1u;
 		clampFinite(Sky.GroundFalloff, 1.0f, 256.0f, 2.0f);
 

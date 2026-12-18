@@ -134,6 +134,13 @@ namespace Engine
 			skyDesc.Samples = samples;
 			skyDesc.DebugName = "Sky background (MSAA)";
 			passes.Sky = Require(device.CreateGraphicsPipeline(skyDesc), "multisampled sky background");
+			static constexpr std::array<S::Format, 1> CompactSkyFormats{ R::ForwardPlusRenderer::CompactColorFormat };
+			skyDesc.ColorFormats = CompactSkyFormats;
+			passes.SkyCompact = Require(device.CreateGraphicsPipeline(skyDesc), "compact multisampled sky background");
+			passes.OpaqueCompact = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::CompactPipelineDesc(opaqueDesc)),
+				"compact multisampled Forward+ opaque");
+			passes.PrepassedCompact = Require(device.CreateGraphicsPipeline(R::ForwardPlusRenderer::CompactPipelineDesc(prepassedDesc)),
+				"compact multisampled Forward+ prepassed opaque");
 			// The opaque passes only: the back depth and the transparent layers draw at one
 			// sample after the resolve, and deferred local lights are off when multisampled.
 			R::ForwardPlusRendererDesc forwardDesc;
@@ -153,6 +160,9 @@ namespace Engine
 			forwardDesc.SortLayout = sortProgram.Layout.get();
 			forwardDesc.DrawPath = drawPath;
 			passes.Forward = std::make_unique<R::ForwardPlusRenderer>(device, forwardDesc);
+			forwardDesc.OpaqueLean[1] = { passes.OpaqueCompact.get(), forwardOpaque.Layout.get() };
+			forwardDesc.OpaquePrepassedLean[1] = { passes.PrepassedCompact.get(), forwardPrepassed.Layout.get() };
+			passes.ForwardCompact = std::make_unique<R::ForwardPlusRenderer>(device, forwardDesc);
 			msaaPasses.emplace(key, std::move(passes));
 			return samples;
 		}
@@ -169,7 +179,7 @@ namespace Engine
 		const R::ForwardPlusTargets& target, std::uint32_t width, std::uint32_t height)
 	{
 		// Only the targets the frame keeps (ForwardPlusTargets::Outputs, a prefix of these).
-		const auto set = static_cast<std::uint32_t>(source.Outputs);
+		const auto set = static_cast<std::uint32_t>(source.Outputs == R::ForwardPlusOutputs::CompactColor ? R::ForwardPlusOutputs::Color : source.Outputs);
 		const std::uint32_t count = R::ForwardPlusOpaqueTargetCount(source.Outputs);
 		std::array<R::GraphTexture, 7> inputs{ source.Color, source.Color, source.Color, source.Color, source.Color, source.Color,
 			source.Color };

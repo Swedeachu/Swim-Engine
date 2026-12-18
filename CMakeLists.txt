@@ -700,6 +700,13 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(ForwardMsaaResolve SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang)
 	swim_add_runtime_shader(ForwardMsaaResolveNormal SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang DEFINES MSAA_RESOLVE_TARGETS=4)
 	swim_add_runtime_shader(MsaaDepthFarthest SOURCE Source/Shaders/Slang/GpuScene/MsaaDepthFarthest.slang)
+	# Path tracing (RenderSettings::Lighting = PathTraced, inline ray queries): mesh import into the
+	# ray tracing geometry pool, the path tracer and its temporal accumulation.
+	swim_add_runtime_shader(RtMeshImport SOURCE Source/Shaders/Slang/PathTracing/RtMeshImport.slang)
+	swim_add_runtime_shader(PathTrace SOURCE Source/Shaders/Slang/PathTracing/PathTrace.slang)
+	swim_add_runtime_shader(PathTraceAccumulate SOURCE Source/Shaders/Slang/PathTracing/PathTraceAccumulate.slang)
+	swim_add_runtime_shader(PathTraceDetail SOURCE Source/Shaders/Slang/PathTracing/PathTraceDetail.slang)
+	swim_add_runtime_shader(PathTraceDetailApply SOURCE Source/Shaders/Slang/PathTracing/PathTraceDetailApply.slang)
 	swim_add_runtime_shader(ForwardMsaaResolveColor SOURCE Source/Shaders/Slang/ForwardPlus/ForwardMsaaResolve.slang DEFINES MSAA_RESOLVE_TARGETS=1)
 	# Upscaling (RenderSettings::Upscaling): the render-size guides at the frame's size, and the
 	# frame generator's UI layer.
@@ -823,6 +830,14 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 		PROFILE spirv_1_5
 		INCLUDE_DIRECTORIES Source/Shaders/Slang
 		DEFINES POST_OUTPUT_HDR=1
+	)
+	swim_add_slang_program(SwimPostCompositeRaster
+		RUNTIME_NAME PostCompositeRaster
+		REQUIRED
+		SOURCE Source/Shaders/Slang/PostProcess/PostComposite.slang
+		PROFILE spirv_1_5
+		INCLUDE_DIRECTORIES Source/Shaders/Slang
+		DEFINES POST_COMPOSITE_RASTER=1
 	)
 	# Temporal anti-aliasing (item 75).
 	swim_add_slang_program(SwimTemporalResolve
@@ -1155,6 +1170,8 @@ file(GLOB_RECURSE SWIM_RENDER_GRAPH_SOURCES
 	${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/Skinning/*.h
 	${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/Reflections/*.cpp
 	${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/Reflections/*.h
+	${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/PathTracing/*.cpp
+	${PROJECT_SOURCE_DIR}/Source/Engine/Systems/Renderer/PathTracing/*.h
 )
 
 # EnTT -> GPU Scene extraction (Scene/RenderExtraction, excluding its Runtime/
@@ -1762,15 +1779,25 @@ function(swim_configure_engine_executable target)
 	# executable, where the backends load it from; development and packaged runs alike.
 	if(SWIM_STREAMLINE_AVAILABLE)
 		set(sl_files "")
+		set(sl_core_files "")
+		set(sl_moved "")
 		foreach(file IN LISTS SWIM_STREAMLINE_RUNTIME_FILES)
 			if(EXISTS "${SWIM_STREAMLINE_BIN}/${file}")
 				list(APPEND sl_files "${SWIM_STREAMLINE_BIN}/${file}")
+				if(file IN_LIST SWIM_STREAMLINE_CORE_FILES)
+					list(APPEND sl_core_files "${SWIM_STREAMLINE_BIN}/${file}")
+				else()
+					list(APPEND sl_moved "$<TARGET_FILE_DIR:${target}>/Streamline/${file}")
+				endif()
 			endif()
 		endforeach()
 		add_custom_command(TARGET ${target} POST_BUILD
-			COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/Streamline"
-			COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sl_files} "${SWIM_STREAMLINE_ROOT}/license.txt"
+			COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/Streamline/Upscaling"
+			COMMAND "${CMAKE_COMMAND}" -E rm -f ${sl_moved}
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sl_core_files} "${SWIM_STREAMLINE_ROOT}/license.txt"
 				"$<TARGET_FILE_DIR:${target}>/Streamline"
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sl_files} "${SWIM_STREAMLINE_ROOT}/license.txt"
+				"$<TARGET_FILE_DIR:${target}>/Streamline/Upscaling"
 			VERBATIM
 		)
 	endif()

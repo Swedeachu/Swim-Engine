@@ -2,10 +2,13 @@
 
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12CommandList.h"
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Pipelines.h"
+#include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12RayTracing.h"
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/D3D12Swapchain.h"
 
 #include "Engine/Logging/Log.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
@@ -22,6 +25,19 @@ namespace Swim::RhiD3D12
 			RecordDebugMessage(*system->Log, system->Echo, severity, id, description ? description : "");
 		}
 
+		// Debug labels cost a conversion and two driver calls per pass: recorded only when
+		// something reads them.
+		bool WantsLabels(bool validation)
+		{
+			if (const char* markers = std::getenv("SWIM_GPU_MARKERS"); markers && *markers)
+			{
+				return std::strcmp(markers, "0") != 0;
+			}
+
+			return validation || GetModuleHandleW(L"renderdoc.dll") || GetModuleHandleW(L"WinPixGpuCapturer.dll") ||
+				GetModuleHandleW(L"Nvda.Graphics.Interception.dll");
+		}
+
 	} // namespace
 
 	std::unique_ptr<Rhi::Device> CreateD3D12Device(std::shared_ptr<D3D12SystemState> system, ComPtr<IDXGIAdapter4> adapter,
@@ -35,6 +51,7 @@ namespace Swim::RhiD3D12
 		state->EchoMessages = system->Echo;
 		state->HighPriorityGraphicsQueue = system->HighPriorityGraphicsQueue;
 		state->Debug = system->Validation;
+		state->Labels = WantsLabels(system->Validation);
 		state->Uma = info.Integrated;
 		Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&state->Device)), "D3D12CreateDevice");
 		std::unique_ptr<RhiStreamline::Device> streamline;
@@ -76,7 +93,7 @@ namespace Swim::RhiD3D12
 		state->DepthStencils =
 			std::make_unique<D3D12DescriptorHeap>(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2048, false, "Swim depth views");
 		state->CpuViews =
-			std::make_unique<D3D12DescriptorHeap>(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 65536, false, "Swim staging views");
+			std::make_unique<D3D12DescriptorHeap>(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 262144, false, "Swim staging views");
 		state->CpuSamplers =
 			std::make_unique<D3D12DescriptorHeap>(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, false, "Swim staging samplers");
 		const std::uint32_t views = features.BindingTier >= D3D12_RESOURCE_BINDING_TIER_3 ? 1000000u : 65536u;
@@ -95,6 +112,12 @@ namespace Swim::RhiD3D12
 		queues[0] = std::make_unique<D3D12Queue>(state, Rhi::QueueType::Graphics);
 		queues[1] = std::make_unique<D3D12Queue>(state, Rhi::QueueType::Compute);
 		queues[2] = std::make_unique<D3D12Queue>(state, Rhi::QueueType::Transfer);
+
+		if (info.Capabilities.RayQuery)
+		{
+			rayTracing = std::make_unique<D3D12RayTracing>(state);
+		}
+
 		HookDebugMessages();
 	}
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "Engine/Systems/Renderer/GpuScene/GpuRetainedBuffer.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraph.h"
 
 #include <array>
@@ -254,6 +255,7 @@ namespace Swim::Render
 		std::uint32_t mipLevels = 1;
 		std::unique_ptr<Rhi::Texture> texture;
 		std::shared_ptr<Rhi::TextureView> view;
+		std::unique_ptr<GpuRetainedBuffer> minLod;
 		bool initialized = false;
 		std::vector<Layer> layers;
 		std::deque<std::uint32_t> uploads;

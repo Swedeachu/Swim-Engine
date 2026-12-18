@@ -445,8 +445,11 @@ namespace Engine
 		sky.RayForward[3] = std::max(s.SunSharpness, 1.0f);
 		sky.Ground[3] = s.GroundFalloff;
 		const auto skySamples = graph.GetDesc(skyTargets.Color).Samples;
-		auto* pipeline = skySamples == S::SampleCount::X1 ? I.skyPipeline.get()
-														   : I.msaaPasses.at(static_cast<std::uint32_t>(skySamples)).Sky.get();
+		const auto skyFormat = graph.GetDesc(skyTargets.Color).PixelFormat;
+		const auto* skyPasses = skySamples == S::SampleCount::X1 ? nullptr : &I.msaaPasses.at(static_cast<std::uint32_t>(skySamples));
+		auto* pipeline = !skyPasses ? I.skyPipeline.get()
+			: skyFormat == R::ForwardPlusRenderer::CompactColorFormat ? skyPasses->SkyCompact.get()
+																		: skyPasses->Sky.get();
 		// A cube map sky (FrameRenderer::SetSkyCubemap) replaces the procedural one.
 		std::optional<R::GraphTexture> cube;
 		auto* cubeLayout = I.skyCubeProgram.Layout.get();
@@ -454,7 +457,7 @@ namespace Engine
 
 		if (drawSky && !I.skyCubeFaces.empty())
 		{
-			if (auto* cubePipeline = I.SkyCubePipeline(skySamples))
+			if (auto* cubePipeline = I.SkyCubePipeline(skySamples, skyFormat))
 			{
 				cube = I.ImportSkyCube(graph);
 				pipeline = cubePipeline;

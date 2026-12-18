@@ -97,6 +97,11 @@ namespace Swim::RhiD3D12
 	{
 		state->RenderTargets->Free(renderTarget);
 		state->DepthStencils->Free(depthStencil, 2);
+
+		if (const auto index = shaderResource.load(); index != D3D12DescriptorHeap::Invalid)
+		{
+			state->CpuViews->Free(index, 1);
+		}
 	}
 
 	Rhi::TextureSubresourceRange D3D12TextureView::GetRange() const
@@ -132,6 +137,34 @@ namespace Swim::RhiD3D12
 	}
 
 	void D3D12TextureView::WriteShaderResource(D3D12_CPU_DESCRIPTOR_HANDLE destination) const
+	{
+		auto index = shaderResource.load(std::memory_order_acquire);
+
+		if (index == D3D12DescriptorHeap::Invalid)
+		{
+			std::scoped_lock lock(shaderResourceMutex);
+			index = shaderResource.load(std::memory_order_relaxed);
+
+			if (index == D3D12DescriptorHeap::Invalid)
+			{
+				index = state->CpuViews->TryAllocate(1);
+
+				// No staging room: made straight into the table, uncached.
+				if (index == D3D12DescriptorHeap::Invalid)
+				{
+					CreateShaderResource(destination);
+					return;
+				}
+
+				CreateShaderResource(state->CpuViews->Cpu(index));
+				shaderResource.store(index, std::memory_order_release);
+			}
+		}
+
+		state->Device->CopyDescriptorsSimple(1, destination, state->CpuViews->Cpu(index), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	}
+
+	void D3D12TextureView::CreateShaderResource(D3D12_CPU_DESCRIPTOR_HANDLE destination) const
 	{
 		const auto& textureDesc = texture.GetDesc();
 		const auto range = GetRange();

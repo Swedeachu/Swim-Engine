@@ -137,6 +137,17 @@ namespace Swim::Rhi
 		// one (Device::GetUpscaler). It hooks device and swapchain creation, so it is chosen
 		// with the system.
 		bool Upscalers = false;
+		// Which of them to load with it (UpscalerFeature bits). Each costs seconds at startup, so a
+		// system loads the ones its settings use; the latency runtime always loads.
+		std::uint32_t UpscalerFeatures = ~0u;
+	};
+
+	// GraphicsSystemDesc::UpscalerFeatures.
+	enum UpscalerFeature : std::uint32_t
+	{
+		UpscalerSuperResolution = 1u << 0,
+		UpscalerRayReconstruction = 1u << 1,
+		UpscalerFrameGeneration = 1u << 2,
 	};
 
 } // namespace Swim::Rhi

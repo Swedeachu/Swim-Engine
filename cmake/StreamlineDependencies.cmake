@@ -20,6 +20,11 @@ set(SWIM_STREAMLINE_RUNTIME_FILES
 	sl.interposer.dll sl.common.dll sl.dlss.dll sl.dlss_d.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll
 	nvngx_dlss.dll nvngx_dlssd.dll nvngx_dlssg.dll NvLowLatencyVk.dll
 	nvngx_dlss.license.txt reflex.license.txt CACHE INTERNAL "Streamline files shipped beside executables")
+# The latency plugins alone, in Streamline/ itself; the full set goes in Streamline/Upscaling/,
+# which the engine only opens when a feature in it is wanted (each library costs startup time).
+set(SWIM_STREAMLINE_CORE_FILES
+	sl.interposer.dll sl.common.dll sl.reflex.dll sl.pcl.dll NvLowLatencyVk.dll reflex.license.txt
+	CACHE INTERNAL "Streamline files in the latency-only folder")
 
 set(SWIM_STREAMLINE_AVAILABLE OFF)
 set(SWIM_STREAMLINE_BIN "")

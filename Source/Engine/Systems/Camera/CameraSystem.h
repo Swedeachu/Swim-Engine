@@ -4,6 +4,7 @@
 #include "Engine/Systems/Camera/Camera.h"
 
 #include <cstdint>
+#include <functional>
 
 namespace Engine
 {
@@ -51,6 +52,20 @@ namespace Engine
 		// Returns and clears the pending cut.
 		bool ConsumeCameraCut();
 
+		// Runs right before the renderer reads the camera for a frame, after that frame's input
+		// was dispatched. With pipelined rendering a frame is read at the start of the next
+		// tick, so a controller can apply the newest look input here instead of a tick late
+		// (aiming feels a frame more direct). Empty: none. One at a time; the owner clears it.
+		void SetLateUpdate(std::function<void(Camera&)> update) { lateUpdate = std::move(update); }
+
+		void RunLateUpdate()
+		{
+			if (lateUpdate)
+			{
+				lateUpdate(camera);
+			}
+		}
+
 	  private:
 
 		Camera camera;
@@ -58,6 +73,7 @@ namespace Engine
 		std::uint32_t surfaceHeight = 720;
 		ViewportRect mainViewport;
 		bool cut = true; // The first frame is a cut.
+		std::function<void(Camera&)> lateUpdate;
 
 	};
 

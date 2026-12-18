@@ -91,17 +91,18 @@ namespace Swim::RhiVulkan
 
 		// Streamline wraps the whole function lookup, from before the instance exists: it is
 		// started once for the process and stays loaded (the device builder keeps the entry
-		// points it was first given).
+		// points it was first given). Static, not leaked: slShutdown has to run at exit, before
+		// its plugin libraries unload, or their teardown calls into unloaded code.
 		if (desc.Upscalers)
 		{
 			static std::once_flag once;
-			static std::shared_ptr<RhiStreamline::Runtime>* kept = nullptr;
-			std::call_once(once, [&] { kept = new std::shared_ptr<RhiStreamline::Runtime>(RhiStreamline::Load(*log, RhiStreamline::Api::Vulkan)); });
+			static std::shared_ptr<RhiStreamline::Runtime> kept;
+			std::call_once(once, [&] { kept = RhiStreamline::Load(*log, RhiStreamline::Api::Vulkan); });
 
-			if (*kept)
+			if (kept)
 			{
-				instance->Streamline = *kept;
-				getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(RhiStreamline::GetVulkanInstanceProcAddr(**kept));
+				instance->Streamline = kept;
+				getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(RhiStreamline::GetVulkanInstanceProcAddr(*kept));
 			}
 		}
 

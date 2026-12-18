@@ -177,7 +177,7 @@ namespace Swim::RhiD3D12
 		// Before any swapchain exists (it hooks their creation).
 		if (desc.Upscalers)
 		{
-			system->Streamline = RhiStreamline::Load(*system->Log, RhiStreamline::Api::D3D12);
+			system->Streamline = RhiStreamline::Load(*system->Log, RhiStreamline::Api::D3D12, desc.UpscalerFeatures);
 		}
 
 		if (FAILED(CreateDXGIFactory2(system->Validation ? DXGI_CREATE_FACTORY_DEBUG : 0u, IID_PPV_ARGS(&system->Factory))))

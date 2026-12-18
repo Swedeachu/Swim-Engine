@@ -104,6 +104,10 @@ namespace Swim::RhiVulkan
 		// push constants and vertex buffers are bound again before the next draw or dispatch.
 		void ForgetNativeState();
 
+		// VulkanRayTracing: records the builds between the barriers that order them.
+		void BuildAccelerationStructures(std::span<const VkAccelerationStructureBuildGeometryInfoKHR> builds,
+			std::span<const VkAccelerationStructureBuildRangeInfoKHR* const> ranges);
+
 		VkCommandBuffer GetCommandBuffer() const
 		{
 			return commandBuffer;

@@ -141,7 +141,9 @@ namespace Swim::Render
 
 		if (outputDesc.Dimension != Rhi::TextureDimension::Texture2D || outputDesc.PixelFormat != outputFormat ||
 			outputDesc.Extent.Width != sourceDesc.Extent.Width || outputDesc.Extent.Height != sourceDesc.Extent.Height ||
-			outputDesc.ArrayLayers != 1 || !HasUsage(outputDesc, Rhi::TextureUsage::Storage))
+			outputDesc.ArrayLayers != 1 ||
+			(!HasUsage(outputDesc, Rhi::TextureUsage::Storage) &&
+				(hdr || !desc.CompositeRaster || !HasUsage(outputDesc, Rhi::TextureUsage::ColorAttachment))))
 		{
 			throw std::invalid_argument(
 				name + " output must be a source-sized Storage texture: RGBA8Unorm for sRGB output, RGBA16Float for HDR10/scRGB");
@@ -343,6 +345,53 @@ namespace Swim::Render
 		const auto output = frame.Output;
 		const auto params = resources.Params;
 		const PostCompositeConstants compositeConstants{ width, height, bloomWidth, bloomHeight };
+
+		if (!HasUsage(outputDesc, Rhi::TextureUsage::Storage))
+		{
+			resources.CompositePass = graph.AddPass(
+				name + " composite", Rhi::QueueType::Graphics,
+				[&](RenderGraphBuilder& b)
+				{
+					b.Read(source, S::ShaderRead);
+					b.Read(bloom, S::ShaderRead);
+					b.Read(state, S::ShaderRead);
+					b.Read(params, S::ShaderRead);
+					b.Write(output, S::ColorAttachment);
+				},
+				[pipeline = desc.CompositeRaster, layout = desc.CompositeRasterLayout, label = name + " composite", source, bloom, state, params,
+					output, compositeConstants](RenderCommandContext& c)
+				{
+					using B = PostCompositeBindings;
+					const std::array<Rhi::DescriptorWrite, 4> writes{ TextureWrite(c, B::Source, source, Rhi::Format::RGBA16Float),
+						TextureWrite(c, B::Bloom, bloom, Rhi::Format::RGBA16Float), BufferWrite(c, B::State, state),
+						BufferWrite(c, B::Params, params) };
+					auto table = c.CreateDescriptorTable({ layout, 0, 0, label });
+
+					if (!table)
+					{
+						throw std::runtime_error(label + " descriptor table could not be created");
+					}
+
+					table->WriteIfChanged(writes);
+					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
+					Rhi::RenderingAttachmentDesc attachment{};
+					attachment.View = &c.CreateView(output);
+					attachment.Load = Rhi::LoadOp::Discard;
+					auto& list = c.Commands();
+					list.BeginRendering({ { &attachment, 1 }, nullptr, { compositeConstants.Width, compositeConstants.Height } });
+					list.BindGraphicsPipeline(*pipeline);
+					list.BindDescriptorTable(0, retained);
+					list.SetViewport({ 0.0f, 0.0f, float(compositeConstants.Width), float(compositeConstants.Height) });
+					list.SetScissor({ 0, 0, compositeConstants.Width, compositeConstants.Height });
+					list.PushConstants(Rhi::ShaderStageMask::Vertex | Rhi::ShaderStageMask::Fragment, 0,
+						std::as_bytes(std::span(&compositeConstants, 1)));
+					list.Draw(3);
+					list.EndRendering();
+				});
+			historyValid = true;
+			return resources;
+		}
+
 		resources.CompositePass = graph.AddPass(
 			name + " composite", Rhi::QueueType::Compute,
 			[&](RenderGraphBuilder& b)

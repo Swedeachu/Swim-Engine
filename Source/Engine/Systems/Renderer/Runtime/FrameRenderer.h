@@ -13,6 +13,7 @@
 #include "Engine/Systems/Renderer/RHI/RhiContracts.h"
 #include "Engine/Systems/Renderer/RHI/RhiUpscaling.h"
 
+#include <mutex>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -110,6 +111,7 @@ namespace Engine
 		// Set: the document's paint, taken before the frame went to the render job, which draws it
 		// instead of painting the document (pipelined, the next frame changes the document meanwhile).
 		std::optional<std::span<const Swim::UI::UiPaintQuad>> Painted;
+		std::uint64_t PaintRevision = 0; // Painted's UiDocument::GetPaintRevision (0: unknown).
 		float DpiScale = 1.0f;
 		float OffsetX = 0.0f; // Screen overlays: framebuffer pixels.
 		float OffsetY = 0.0f;
@@ -150,6 +152,9 @@ namespace Engine
 		// Renders the scene at exactly this size (video export) instead of the viewport's, shown
 		// fitted inside the viewport (black around it). Camera.Aspect should match it.
 		std::optional<std::array<std::uint32_t, 2>> SceneSize;
+		// The display's refresh rate in Hz (0: unknown): frame generation rests while the game
+		// already renders this fast, since the screen could not show the generated frames.
+		float DisplayRefreshRate = 0.0f;
 	};
 
 	struct FrameRendererDesc
@@ -273,6 +278,11 @@ namespace Engine
 
 		void BeginFrame();
 
+		// Starts the frame's latency tracking: the low-latency sleep (keeping the CPU just ahead
+		// of the GPU) and the simulation start marker. Call before the frame's input is read, so
+		// the sleep delays the input sampling instead of stale input.
+		void BeginLatencyFrame();
+
 		// Owner thread, before Render, with no frame rendering: sanitizes the settings and
 		// takes the copy the frame renders with, snapshots the enabled features (calling
 		// RenderFeature::Extract on each) and what the frame reads from the mesh and material
@@ -297,8 +307,16 @@ namespace Engine
 		// next Render skips what it did; calling it again before that does nothing.
 		void WaitForFrameSlot();
 
+		// Held while a render reads the glyph atlas (its upload): painting text on another
+		// thread while a render is in flight takes it too.
+		std::mutex& GetGlyphAtlasMutex();
+
 		// False when the frame was skipped (minimized, swapchain rebuilding, zero size).
 		bool Render(const RenderFrameInput& input);
+
+		// RenderSettings::Lighting = PathTraced can trace on this device (inline ray queries and the
+		// path tracing shaders); otherwise frames asking for it render Raster.
+		bool SupportsPathTracing() const;
 
 		// Owner thread, with no frame rendering, after a frame was rendered: records and compiles
 		// the frame the given settings would draw, without executing it, so a later switch to

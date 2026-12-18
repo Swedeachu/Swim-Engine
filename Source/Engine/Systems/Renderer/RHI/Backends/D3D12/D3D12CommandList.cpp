@@ -183,6 +183,12 @@ namespace Swim::RhiD3D12
 	void D3D12CommandList::BeginDebugLabel(std::string_view name, const std::array<float, 4>&)
 	{
 		FlushCopies();
+
+		if (!state->Labels)
+		{
+			return;
+		}
+
 		const auto wide = Widen(name);
 		list->BeginEvent(0, wide.c_str(), static_cast<UINT>((wide.size() + 1) * sizeof(wchar_t)));
 	}
@@ -190,11 +196,20 @@ namespace Swim::RhiD3D12
 	void D3D12CommandList::EndDebugLabel()
 	{
 		FlushCopies();
-		list->EndEvent();
+
+		if (state->Labels)
+		{
+			list->EndEvent();
+		}
 	}
 
 	void D3D12CommandList::InsertDebugLabel(std::string_view name, const std::array<float, 4>&)
 	{
+		if (!state->Labels)
+		{
+			return;
+		}
+
 		const auto wide = Widen(name);
 		list->SetMarker(0, wide.c_str(), static_cast<UINT>((wide.size() + 1) * sizeof(wchar_t)));
 	}

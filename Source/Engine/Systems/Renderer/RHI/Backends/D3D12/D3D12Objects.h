@@ -2,6 +2,7 @@
 
 #include "Engine/Systems/Renderer/RHI/Backends/D3D12/Internal/D3D12DeviceState.h"
 
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -30,6 +31,16 @@ namespace Swim::RhiD3D12
 
 		D3D12_GPU_VIRTUAL_ADDRESS GetAddress() const { return resource->GetGPUVirtualAddress(); }
 
+		// Kinds of WriteView.
+		static constexpr std::uint32_t ShaderResourceView = 0;
+		static constexpr std::uint32_t UnorderedAccessView = 1;
+		static constexpr std::uint32_t ConstantBufferView = 2;
+
+		// Writes a view of the buffer (a structured one when stride is not 0, else raw words) to
+		// destination. Each view is made once in the CPU staging heap and copied after that:
+		// copying a descriptor costs far less than the driver making one.
+		void WriteView(std::uint32_t kind, std::uint64_t offset, std::uint64_t range, std::uint32_t stride, D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
+
 		// Upload and readback heaps keep one fixed state; barriers skip them.
 		bool IsHostHeap() const { return desc.Memory != Rhi::MemoryPreference::DeviceLocal; }
 
@@ -43,6 +54,17 @@ namespace Swim::RhiD3D12
 		ComPtr<ID3D12Resource> resource;
 		D3D12MemoryRecord memory;
 		std::byte* mapped = nullptr;
+
+		struct CachedView
+		{
+			std::uint64_t Offset = 0;
+			std::uint64_t Range = 0;
+			std::uint32_t Stride = 0;
+			std::uint32_t Kind = 0;
+			std::uint32_t Index = 0;
+		};
+		mutable std::mutex viewMutex;
+		mutable std::vector<CachedView> views; // Most recently used last.
 	};
 
 	class D3D12Texture final : public Rhi::Texture
@@ -114,9 +136,14 @@ namespace Swim::RhiD3D12
 		Rhi::TextureSubresourceRange GetRange() const;
 
 	  private:
+		void CreateShaderResource(D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
+
 		std::shared_ptr<D3D12DeviceState> state;
 		D3D12Texture& texture;
 		Rhi::TextureViewDesc desc;
+		// The shader resource descriptor in the CPU staging heap, made on first write and copied after.
+		mutable std::atomic<std::uint32_t> shaderResource{ D3D12DescriptorHeap::Invalid };
+		mutable std::mutex shaderResourceMutex;
 		std::uint32_t renderTarget = D3D12DescriptorHeap::Invalid;
 		std::uint32_t depthStencil = D3D12DescriptorHeap::Invalid; // Two: writable, then read-only.
 	};

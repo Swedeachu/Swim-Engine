@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <optional>
 #include <cmath>
@@ -199,6 +200,11 @@ namespace Engine
 
 	SwimEngine::~SwimEngine()
 	{
+		if (driverProfile.joinable())
+		{
+			driverProfile.join();
+		}
+
 		if (started)
 		{
 			Exit();
@@ -394,6 +400,8 @@ namespace Engine
 
 	int SwimEngine::Init()
 	{
+		upscalerFeatures = config.UpscalerFeatures;
+
 		if (const int result = InitCoreServices(); result != 0)
 		{
 			return result;
@@ -432,12 +440,18 @@ namespace Engine
 
 			if (config.Present != PresentMode::Headless && mode != "off")
 			{
-				const auto profile = ApplyGpuDriverProfile(mode == "dry");
+				// The driver library takes a large part of a second to load: beside the rest of
+				// startup, joined before the device is made (it reads the profile then).
+				driverProfile = std::thread(
+					[dry = mode == "dry"]
+					{
+						const auto profile = ApplyGpuDriverProfile(dry);
 
-				if (Logging::GetDebugLevel() >= 2)
-				{
-					Logging::Write(Logging::Level::Debug, "[Engine] GPU driver profile: " + profile.Summary);
-				}
+						if (Logging::GetDebugLevel() >= 2)
+						{
+							Logging::Write(Logging::Level::Debug, "[Engine] GPU driver profile: " + profile.Summary);
+						}
+					});
 			}
 		}
 
@@ -735,6 +749,11 @@ namespace Engine
 
 	int SwimEngine::InitRenderer()
 	{
+		if (driverProfile.joinable())
+		{
+			driverProfile.join();
+		}
+
 		try
 		{
 			RenderDeviceDesc deviceDesc;
@@ -749,6 +768,7 @@ namespace Engine
 			deviceDesc.AsyncPresent = config.PresentThread;
 			deviceDesc.DeferPresent = config.DeferPresent;
 			deviceDesc.SplitPresent = static_cast<RenderDeviceDesc::Split>(config.SplitPresent);
+			deviceDesc.UpscalerFeatures = graphicsBackend == GraphicsBackend::D3D12 ? upscalerFeatures : ~0u;
 			deviceDesc.Validation = config.Validation;
 			deviceDesc.SyncValidation = config.SyncValidation;
 			renderDevice = std::make_unique<RenderDevice>(deviceDesc);
@@ -870,6 +890,13 @@ namespace Engine
 				  << " passes), probes " << s.ReflectionProbes << " active / " << s.ReflectionProbeFaces << " faces captured, shadow views "
 				  << s.ShadowViewsRendered << " rendered / " << s.ShadowViews << ", casters " << s.ShadowCasters
 				  << ", forward targets " << s.ForwardTargets << ", MSAA " << s.MsaaSamples << "\n";
+
+		if (s.PathTraced)
+		{
+			std::cout << "[Render] path traced" << (s.PathTracingDenoised ? " (denoised)" : "") << ": " << s.RtInstances << " instances, "
+					  << s.RtGeometries << " geometries, " << s.RtBuilds << " builds, BLAS " << (s.RtBlasBytes >> 20) << " MB, geometry pool "
+					  << (s.RtPoolBytes >> 20) << " MB\n";
+		}
 
 		for (std::uint32_t i = 0; i < s.TopPassCount; ++i)
 		{
@@ -1106,6 +1133,37 @@ namespace Engine
 
 		RunDeferredCommands();
 
+		// Upscaler features the settings now use but the device did not load: rebuilt with them.
+		if (rebuildAllowed && !deviceLossPending && renderDevice && renderServices.Settings && graphicsBackend == GraphicsBackend::D3D12)
+		{
+			const auto& settings = *renderServices.Settings;
+			std::uint32_t wanted = 0;
+
+			if (settings.Upscaling != UpscalingMode::Off)
+			{
+				wanted |= Swim::Rhi::UpscalerSuperResolution;
+			}
+
+			if (settings.Upscaling != UpscalingMode::Off && settings.Lighting == Swim::Render::LightingTier::PathTraced &&
+				settings.PathTracing.RayReconstruction)
+			{
+				wanted |= Swim::Rhi::UpscalerRayReconstruction;
+			}
+
+			if (settings.FrameGeneration.Mode != FrameGenerationSetting::Off)
+			{
+				wanted |= Swim::Rhi::UpscalerFrameGeneration;
+			}
+
+			if ((wanted & ~upscalerFeatures) != 0u)
+			{
+				upscalerFeatures |= wanted;
+				std::cout << "[Render] Loading upscaler features 0x" << std::hex << upscalerFeatures << std::dec << " (the device is rebuilt)\n";
+				deviceRebuild = true;
+				deviceLossPending = true;
+			}
+		}
+
 		if (deviceLossPending)
 		{
 			RecoverRenderDevice();
@@ -1131,6 +1189,12 @@ namespace Engine
 			// Frame cap and GPU wait before input, so input is sampled as late as possible.
 			FrameProfiler::Scope pacingScope(profiler, "Frame pacing");
 			framePacing->BeginFrame();
+		}
+
+		if (frameRenderer)
+		{
+			FrameProfiler::Scope latencyScope(profiler, "Low-latency sleep");
+			frameRenderer->BeginLatencyFrame();
 		}
 
 		PumpPlatformEvents();
@@ -1527,7 +1591,7 @@ namespace Engine
 	{
 		RenderFrameInput Input;
 		std::vector<UiDrawItem> Ui; // Pipelined: the UI items, copied (the next frame rebuilds them).
-		std::vector<std::vector<Swim::UI::UiPaintQuad>> UiPaint; // Pipelined: each item's paint (UiDrawItem::Painted).
+		std::vector<std::shared_ptr<const std::vector<Swim::UI::UiPaintQuad>>> UiPaint; // Pipelined: each item's paint (UiDrawItem::Painted).
 		std::optional<double> RenderMilliseconds; // Set when the render succeeded.
 	};
 
@@ -1541,6 +1605,7 @@ namespace Engine
 	std::unique_ptr<SwimEngine::PreparedFrame> SwimEngine::PrepareRender(double realDelta)
 	{
 		std::optional<FrameProfiler::Scope> zone;
+		cameraSystem->RunLateUpdate();
 		auto& camera = cameraSystem->GetCamera();
 		zone.emplace(profiler, "UI layout and paint");
 		std::span<const UiDrawItem> ui;
@@ -1551,7 +1616,7 @@ namespace Engine
 			UpdateTextInput(); // A field focused during the update takes text from now on.
 		}
 
-		zone.reset();
+		zone.emplace(profiler, "Render prepare (extraction)");
 
 		auto prepared = std::make_unique<PreparedFrame>();
 		RenderFrameInput& input = prepared->Input;
@@ -1568,6 +1633,7 @@ namespace Engine
 		render.Far = camera.GetFarPlane();
 		render.Cut = cameraSystem->ConsumeCameraCut();
 		input.Viewport = cameraSystem->GetMainViewport();
+		input.DisplayRefreshRate = windowSettings ? windowSettings->GetRefreshRate() : 0.0f;
 		input.DeltaTime = static_cast<float>(realDelta);
 		input.SimulationDeltaTime = static_cast<float>(clock.GetDelta(SimulationDomain::Particles, currentFrame));
 		input.ShadowCasters = renderBridge->GetShadowCasters();
@@ -1602,6 +1668,8 @@ namespace Engine
 			{
 				zone.emplace(profiler, "UI paint (pipelined copy)");
 				prepared->UiPaint.resize(prepared->Ui.size());
+				std::vector<UiPaintCopy> copies;
+				copies.reserve(prepared->Ui.size());
 
 				for (std::size_t i = 0; i < prepared->Ui.size(); ++i)
 				{
@@ -1609,11 +1677,37 @@ namespace Engine
 
 					if (item.Document && item.Opacity > 0.0f)
 					{
+						const auto ahead = std::find_if(uiPaintAhead.begin(), uiPaintAhead.end(),
+							[&](const UiPaintCopy& copy) { return copy.Document == item.Document; });
+
+						if (ahead != uiPaintAhead.end())
+						{
+							auto copy = std::static_pointer_cast<const std::vector<Swim::UI::UiPaintQuad>>(ahead->Quads);
+							copies.push_back(*ahead);
+							item.Painted = std::span<const Swim::UI::UiPaintQuad>(*copy);
+							item.PaintRevision = ahead->Revision;
+							prepared->UiPaint[i] = std::move(copy);
+							continue;
+						}
+
 						item.Document->EnsureLayout();
-						prepared->UiPaint[i] = item.Document->Paint(*input.GlyphAtlas);
-						item.Painted = std::span<const Swim::UI::UiPaintQuad>(prepared->UiPaint[i]);
+						const auto& quads = item.Document->Paint(*input.GlyphAtlas);
+						const auto revision = item.Document->GetPaintRevision();
+						// Paint revisions are unique across documents, so a match is this paint.
+						const auto kept = std::find_if(uiPaintCopies.begin(), uiPaintCopies.end(),
+							[&](const UiPaintCopy& copy) { return copy.Document == item.Document && copy.Revision == revision; });
+						auto copy = kept != uiPaintCopies.end()
+							? std::static_pointer_cast<const std::vector<Swim::UI::UiPaintQuad>>(kept->Quads)
+							: std::make_shared<const std::vector<Swim::UI::UiPaintQuad>>(quads);
+						copies.push_back({ item.Document, revision, copy });
+						item.Painted = std::span<const Swim::UI::UiPaintQuad>(*copy);
+						item.PaintRevision = revision;
+						prepared->UiPaint[i] = std::move(copy);
 					}
 				}
+
+				uiPaintCopies = std::move(copies);
+				uiPaintAhead.clear();
 
 				zone.reset();
 			}
@@ -1734,6 +1828,7 @@ namespace Engine
 			frameRenderer->WaitForFrameSlot();
 		}
 
+		FrameProfiler::Scope launch(profiler, "Render launch");
 		renderInFlight = true;
 		frameRenderer->SetRenderInFlight(true); // The libraries stage their changes until the join.
 
@@ -1753,6 +1848,44 @@ namespace Engine
 		PipelineCheck::SetSimulating(true);
 	}
 
+	void SwimEngine::PaintUiAhead()
+	{
+		// SWIM_UI_PAINT_AHEAD=0 paints each frame's UI before its render instead.
+		static const bool enabled = []
+		{
+			const char* value = std::getenv("SWIM_UI_PAINT_AHEAD");
+			return !value || std::strcmp(value, "0") != 0;
+		}();
+		uiPaintAhead.clear();
+
+		if (!enabled || !uiRuntime || !renderingFrame || renderingFrame->Ui.empty())
+		{
+			return;
+		}
+
+		FrameProfiler::Scope scope(profiler, "UI paint ahead (during the render)");
+		auto& atlas = uiRuntime->GetAtlas();
+		// The render reads the atlas while it uploads new glyphs; painting may add some.
+		std::scoped_lock lock(frameRenderer->GetGlyphAtlasMutex());
+
+		for (const auto& item : renderingFrame->Ui)
+		{
+			if (!item.Document || item.Opacity <= 0.0f)
+			{
+				continue;
+			}
+
+			item.Document->EnsureLayout();
+			const auto& quads = item.Document->Paint(atlas);
+			const auto revision = item.Document->GetPaintRevision();
+			const auto kept = std::find_if(uiPaintCopies.begin(), uiPaintCopies.end(),
+				[&](const UiPaintCopy& copy) { return copy.Document == item.Document && copy.Revision == revision; });
+			std::shared_ptr<const void> copy = kept != uiPaintCopies.end() ? kept->Quads
+																			: std::make_shared<const std::vector<Swim::UI::UiPaintQuad>>(quads);
+			uiPaintAhead.push_back({ item.Document, revision, std::move(copy) });
+		}
+	}
+
 	void SwimEngine::JoinPipelinedRender()
 	{
 		if (!renderInFlight)
@@ -1764,11 +1897,19 @@ namespace Engine
 
 		if (renderJob)
 		{
+			PaintUiAhead();
 			FrameProfiler::Scope scope(profiler, "Wait for the pipelined render");
 			jobSystem->Wait(renderJob);
 			renderJob = {};
 		}
 
+		if (framePacing)
+		{
+			framePacing->NoteSubmitted();
+		}
+
+		std::optional<FrameProfiler::Scope> finish;
+		finish.emplace(profiler, "Render finish (join)");
 		renderInFlight = false;
 		frameRenderer->SetRenderInFlight(false); // Applies the staged library changes, publishes the stats.
 		FinishRender(*renderingFrame);
@@ -1781,10 +1922,23 @@ namespace Engine
 			change();
 		}
 
+		finish.reset();
+
 		if (config.PipelinedWait == PipelinedGpuWait::AtJoin)
 		{
 			FrameProfiler::Scope scope(profiler, "Wait for the GPU (at the join)");
+			const auto before = std::chrono::steady_clock::now();
 			frameRenderer->WaitForFrameSlot(); // For the next frame.
+
+			if (framePacing)
+			{
+				if (const auto& stats = frameRenderer->GetStats(); stats.GpuTimingsAvailable)
+				{
+					framePacing->NoteGpuTime(stats.GpuMilliseconds);
+				}
+
+				framePacing->NoteFrameSlot(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count());
+			}
 		}
 	}
 
@@ -1901,17 +2055,33 @@ namespace Engine
 	void SwimEngine::RecoverRenderDevice()
 	{
 		deviceLossPending = false;
+		const bool rebuild = std::exchange(deviceRebuild, false);
 
-		if (++deviceRecoveries > MaxDeviceRecoveries)
+		if (!rebuild && ++deviceRecoveries > MaxDeviceRecoveries)
 		{
 			std::cerr << "[Render] The device was lost " << deviceRecoveries << " times; stopping\n";
 			running = false;
 			return;
 		}
 
-		std::cerr << "[Render] Recovering from device loss (" << deviceRecoveries << "/" << MaxDeviceRecoveries << ")\n";
+		if (rebuild)
+		{
+			std::cout << "[Render] Rebuilding the device\n";
+		}
+		else
+		{
+			std::cerr << "[Render] Recovering from device loss (" << deviceRecoveries << "/" << MaxDeviceRecoveries << ")\n";
+		}
+
 		const auto started = std::chrono::steady_clock::now();
 		std::string sceneName;
+		// The new renderer starts with the settings the game chose for the old one.
+		std::optional<RenderSettings> settings;
+
+		if (frameRenderer)
+		{
+			settings = frameRenderer->GetSettings();
+		}
 
 		// As at exit: finish queued jobs, retire the GPU work once (a lost device still throws),
 		// and detach the bridge before the scenes and their registries go.
@@ -1982,6 +2152,11 @@ namespace Engine
 			return;
 		}
 
+		if (settings)
+		{
+			frameRenderer->GetSettings() = *settings;
+		}
+
 		renderToggles = std::make_unique<RenderToggles>(frameRenderer.get());
 		renderServices.Toggles = renderToggles.get();
 		renderServices.Profiler = &profiler;
@@ -1995,8 +2170,8 @@ namespace Engine
 		cameraSystem->RequestCameraCut();
 		failedFrames = 0;
 		lastFrameError.clear();
-		std::cerr << "[Render] Recovered in "
-				  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() << " ms\n";
+		(rebuild ? std::cout : std::cerr) << (rebuild ? "[Render] Rebuilt in " : "[Render] Recovered in ")
+										  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() << " ms\n";
 	}
 
 	// Exit's renderer teardown, after the scenes: the bridge, the UI, the renderer, then the

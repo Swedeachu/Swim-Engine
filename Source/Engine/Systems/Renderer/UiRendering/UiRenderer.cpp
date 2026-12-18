@@ -147,6 +147,7 @@ namespace Swim::Render
 
 		lastQuads.clear();
 		stats = {};
+		++builtClock;
 
 		for (std::size_t i = 0; i < frames.size(); ++i)
 		{
@@ -203,9 +204,49 @@ namespace Swim::Render
 			}
 
 			build.Glint = &frame.Glint;
-			Ui::QuadBuildStats built;
-			const auto quads = Ui::BuildQuads(frame.Paint, build, &built);
-			auto runs = Ui::BuildDrawRuns(quads);
+
+			if (this->built.size() > 256)
+			{
+				std::erase_if(this->built, [&](const auto& entry) { return entry.second.Used + 256 < builtClock; });
+			}
+
+			auto& cached = this->built[frame.Paint.data()];
+			cached.Used = builtClock;
+			const std::array<float, 3> placement{ build.DpiScale, build.OffsetX, build.OffsetY };
+			const std::array<std::uint32_t, 3> atlas{ build.AtlasPageSize, build.AtlasSampler, build.AtlasPointSampler };
+			const std::array<std::uint32_t, 3> glint{ frame.Glint.Mode, frame.Glint.Texture, frame.Glint.Sampler };
+
+			const bool samePaint = frame.PaintRevision != 0
+				? cached.Revision == frame.PaintRevision
+				: cached.Revision == 0 && std::equal(cached.Paint.begin(), cached.Paint.end(), frame.Paint.begin(), frame.Paint.end());
+
+			if (!samePaint || cached.Placement != placement || cached.Atlas != atlas || cached.Glint != glint || cached.GlintColor != frame.Glint.Color ||
+				!std::equal(cached.AtlasTextures.begin(), cached.AtlasTextures.end(), build.AtlasTextures.begin(), build.AtlasTextures.end()))
+			{
+				cached.Revision = frame.PaintRevision;
+
+				if (frame.PaintRevision == 0)
+				{
+					cached.Paint.assign(frame.Paint.begin(), frame.Paint.end());
+				}
+				else
+				{
+					cached.Paint.clear();
+				}
+
+				cached.Placement = placement;
+				cached.Atlas = atlas;
+				cached.Glint = glint;
+				cached.GlintColor = frame.Glint.Color;
+				cached.AtlasTextures.assign(build.AtlasTextures.begin(), build.AtlasTextures.end());
+				cached.Stats = {};
+				cached.Quads = Ui::BuildQuads(frame.Paint, build, &cached.Stats);
+				cached.Runs = Ui::BuildDrawRuns(cached.Quads);
+			}
+
+			const auto& built = cached.Stats;
+			const auto& quads = cached.Quads;
+			auto runs = cached.Runs;
 			const auto base = static_cast<std::uint32_t>(lastQuads.size());
 
 			// Each frame's runs index its own quads, which follow the earlier frames' in the buffer.

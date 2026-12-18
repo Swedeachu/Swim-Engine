@@ -170,14 +170,15 @@ namespace Engine
 		return imported;
 	}
 
-	S::GraphicsPipeline* FrameRenderer::Impl::SkyCubePipeline(S::SampleCount samples)
+	S::GraphicsPipeline* FrameRenderer::Impl::SkyCubePipeline(S::SampleCount samples, S::Format color)
 	{
 		if (skyCubeFailed)
 		{
 			return nullptr;
 		}
 
-		auto& slot = samples == S::SampleCount::X1 ? skyCubePipeline : msaaSkyCube[static_cast<std::uint32_t>(samples)];
+		const bool compact = color == R::ForwardPlusRenderer::CompactColorFormat;
+		auto& slot = samples == S::SampleCount::X1 ? skyCubePipeline : msaaSkyCube[static_cast<std::uint32_t>(samples) | (compact ? 0x100u : 0u)];
 
 		if (slot)
 		{
@@ -197,10 +198,11 @@ namespace Engine
 			}
 
 			static const std::array<S::Format, 1> formats{ R::ForwardPlusRenderer::ColorFormat };
+			static const std::array<S::Format, 1> compactFormats{ R::ForwardPlusRenderer::CompactColorFormat };
 			S::GraphicsPipelineDesc skyDesc{};
 			skyDesc.Program = skyCubeProgram.Program.get();
 			skyDesc.Layout = skyCubeProgram.Layout.get();
-			skyDesc.ColorFormats = formats;
+			skyDesc.ColorFormats = compact ? std::span<const S::Format>(compactFormats) : std::span<const S::Format>(formats);
 			skyDesc.DepthStencilFormat = R::CanonicalDepthFormat;
 			// At the far plane (reverse-Z 0), tested against the depth without writing it: over a
 			// freshly cleared depth it covers everything, after the opaque pass only the background.

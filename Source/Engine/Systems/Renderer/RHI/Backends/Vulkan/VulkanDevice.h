@@ -18,6 +18,7 @@
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Sync/VulkanSemaphore.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/Sync/VulkanTimeline.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanQueue.h"
+#include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanRayTracing.h"
 #include "Engine/Systems/Renderer/RHI/Backends/Vulkan/VulkanSwapchain.h"
 #include "Engine/Systems/Renderer/RHI/RhiContracts.h"
 
@@ -68,7 +69,15 @@ namespace Swim::RhiVulkan
 			: state(std::move(state)), adapterInfo(std::move(adapterInfo)), graphicsQueue(std::move(graphicsQueue)),
 			  computeQueue(std::move(computeQueue)), transferQueue(std::move(transferQueue))
 		{
+			this->adapterInfo.Capabilities.RayQuery = this->state->RayQueryEnabled;
+
+			if (this->state->RayQueryEnabled)
+			{
+				rayTracing = std::make_unique<VulkanRayTracing>(this->state, [this](const Rhi::BufferDesc& desc) { return CreateBuffer(desc); });
+			}
 		}
+
+		Rhi::RayTracingDevice* GetRayTracing() override { return rayTracing.get(); }
 
 		std::uintptr_t GetNativeHandle() const override { return ToNativeHandle(state->Device.device); }
 
@@ -514,6 +523,7 @@ namespace Swim::RhiVulkan
 		std::unique_ptr<VulkanQueue> computeQueue;
 		std::unique_ptr<VulkanQueue> transferQueue;
 		std::unique_ptr<RhiStreamline::Device> streamline;
+		std::unique_ptr<VulkanRayTracing> rayTracing;
 
 	};
 
