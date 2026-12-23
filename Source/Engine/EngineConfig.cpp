@@ -200,6 +200,11 @@ namespace Engine
 				{
 					config.Present = PresentMode::Headless;
 				} },
+			{ "--headless-upscalers",
+				[](EngineConfig& config)
+				{
+					config.HeadlessUpscalers = true;
+				} },
 			{ "--no-render",
 				[](EngineConfig& config)
 				{
@@ -501,6 +506,26 @@ namespace Engine
 						config.FramesInFlight = static_cast<std::uint32_t>(frames);
 					}
 				} },
+			{ "--intro",
+				[](EngineConfig& config, std::string_view value, bool hasValue, std::vector<std::string>& errors)
+				{
+					if (!hasValue || value.empty())
+					{
+						errors.emplace_back("--intro requires on, off or a film file.");
+						return;
+					}
+
+					config.StartupFilmGiven = true;
+
+					if (value == "off")
+					{
+						config.StartupFilm.clear();
+					}
+					else if (value != "on")
+					{
+						config.StartupFilm = std::string(value);
+					}
+				} },
 			{ "--frames",
 				[](EngineConfig& config, std::string_view value, bool hasValue, std::vector<std::string>& errors)
 				{
@@ -734,6 +759,7 @@ namespace Engine
 			<< "  --fixed-rate=<hz>                   Fixed simulation rate (default 60)\n"
 			<< "  --time-scale=<scale>                Initial simulation time scale\n"
 			<< "  --headless                          Render offscreen without a window\n"
+			<< "  --headless-upscalers                Load DLSS and ray reconstruction without a window too\n"
 			<< "  --no-render                         Run without a GPU (simulation and UI logic only)\n"
 			<< "  --frames=<n>                        Exit after n frames\n"
 			<< "  --frames-in-flight=1|2              Frames recorded ahead of the GPU (default 2)\n"
@@ -745,6 +771,7 @@ namespace Engine
 			<< "  --fixed-delta=<seconds>             Deterministic frame delta\n"
 			<< "  --exec=<command>                    Run an engine command after startup (repeatable)\n"
 			<< "  --window-mode=windowed|borderless|exclusive  Initial window mode\n"
+			<< "  --intro=on|off|<file>               The film while the engine loads (default on, off in automated runs)\n"
 			<< "  --config=<file>|none                User config file under the user-data root (default config.cfg)\n"
 			<< "  --parent-hwnd=<handle>              Embed in a native parent window (Windows)\n";
 		return out.str();

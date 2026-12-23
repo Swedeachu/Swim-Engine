@@ -8,6 +8,9 @@
 #elif defined(__linux__)
 	#include <pthread.h>
 	#include <sched.h>
+	#include <sys/resource.h>
+	#include <sys/syscall.h>
+	#include <unistd.h>
 #endif
 
 namespace Swim::Platform
@@ -65,6 +68,17 @@ namespace Swim::Platform
 		return pthread_setaffinity_np(pthread_self(), sizeof(cpuSet), &cpuSet) == 0;
 	#else
 		(void)affinityMask;
+		return false;
+	#endif
+	}
+
+	bool SetCurrentThreadBackground()
+	{
+	#if defined(_WIN32)
+		return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) != 0;
+	#elif defined(__linux__)
+		return setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 5) == 0;
+	#else
 		return false;
 	#endif
 	}

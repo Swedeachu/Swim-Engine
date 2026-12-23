@@ -31,6 +31,8 @@ namespace Engine
 			Smoke = 2,	   // A rising column from Position up Height, widening to Radius.
 			Haze = 3,	   // Heat shimmer only: an ellipsoid of Radius (horizontal) and Height (vertical half extent).
 			Shockwave = 4, // Distortion only: a shell of Radius around Position; Age 0..1 fades it.
+			Blaze = 5,	   // Something big on fire: torn, rolling flames from Position up Height off a bed Radius wide.
+			Billow = 6,	   // The thick smoke of burning oil and rubber: a rolling plume from Position up Height, bending downwind.
 		};
 
 		struct Volume

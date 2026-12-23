@@ -114,6 +114,12 @@ namespace Game::Racing
 
 		float Random();
 
+		// Whether a car may be put (and be) at `along`: nothing in a gap's flight path, and no bus or
+		// truck anywhere near where a jump comes down.
+		bool Allowed(const TrafficCar& car, const Track& track, float along) const;
+
+		std::vector<char> landing; // Per LandingStep of the loop: a jump comes down here.
+		static constexpr float LandingStep = 5.0f;
 		std::vector<TrafficCar> cars;
 		std::vector<std::uint64_t> bodyKeys; // Per car: its body's key, for Find.
 		Engine::ShapeHandle shapes[static_cast<int>(BodyStyle::Count)]{};

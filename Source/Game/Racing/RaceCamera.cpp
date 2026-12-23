@@ -283,7 +283,26 @@ namespace Game::Racing
 				wantTarget = car + glm::vec3(0.0f, 0.7f, 0.0f);
 				wantFov = 55.0f;
 				wantLetterbox = 1.0f;
-				eye = glm::mix(eye, wantEye, 1.0f - std::exp(-realDt * 4.0f));
+
+				// Never through a wall or into the building behind it.
+				if (auto* world = scene.GetPhysicsWorld())
+				{
+					const glm::vec3 from = car + glm::vec3(0.0f, 1.2f, 0.0f);
+					const glm::vec3 to = wantEye - from;
+					const float length = glm::length(to);
+					Engine::RaycastHit hit;
+					Engine::CollisionLayer filter;
+					filter.Layer = RaceLayers::Car;
+					filter.Mask = RaceLayers::Wall;
+
+					if (length > 0.1f && world->Raycast(from, to / length, length, hit, filter))
+					{
+						wantEye = from + to / length * std::max(hit.Distance - 0.7f, 1.0f);
+					}
+				}
+
+				// Around the car, not across it: the straight way to the other side passes through a wall.
+				eye = glm::mix(eye, wantEye, 1.0f - std::exp(-realDt * 9.0f));
 				target = wantTarget;
 				break;
 			}
@@ -307,8 +326,8 @@ namespace Game::Racing
 				// the horizon just under half way. Flat out it homes in (tighter and lower, a wider
 				// lens), and boost tucks it in further.
 				const float hone = speedFeel * speedFeel;
-				const float distance = (view == 0 ? 4.6f : 3.6f) + me.Tuning.HalfExtents.z * 0.85f - hone * 0.7f - boosting * 0.6f;
-				const float height = (view == 0 ? 1.35f : 1.05f) + me.Tuning.HalfExtents.y * 0.55f - hone * 0.22f - boosting * 0.12f + look.y * 3.0f;
+				const float distance = (view == 0 ? 4.6f : 3.6f) + me.Tuning.HalfExtents.z * 0.85f - hone * 0.9f - boosting * 0.6f;
+				const float height = (view == 0 ? 1.35f : 1.05f) + me.Tuning.HalfExtents.y * 0.55f - hone * 0.34f - boosting * 0.12f + look.y * 3.0f;
 				wantEye = car - back * distance + glm::vec3(0.0f, height, 0.0f);
 				wantTarget = car + back * 7.0f + glm::vec3(0.0f, 0.75f, 0.0f);
 
@@ -461,7 +480,7 @@ namespace Game::Racing
 		{
 			// A fine, quick rattle of the view (fractions of a degree), mostly vertical; boost
 			// adds a lower thrum.
-			const float amount = speedFeel * speedFeel * 0.0032f + boostFeel * 0.0022f;
+			const float amount = speedFeel * speedFeel * 0.0045f + boostFeel * 0.0022f;
 			turn += glm::vec2(std::sin(t * 67.0f) * 0.35f + std::sin(t * 41.0f + 0.7f) * 0.3f,
 						std::sin(t * 73.0f + 1.3f) * 0.6f + std::sin(t * 47.0f) * 0.4f + boostFeel * std::sin(t * 23.0f) * 0.5f) *
 				amount;
@@ -539,20 +558,20 @@ namespace Game::Racing
 			// motion only adds a light share, so the road and the player's car stay readable.
 			blur.Mode = Swim::Render::MotionBlurMode::Objects;
 			blur.Exposure = 0.5f;
-			blur.CameraShare = shot == Shot::Chase ? 0.08f + 0.12f * speedFeel + 0.1f * boostFeel : 0.6f;
+			blur.CameraShare = shot == Shot::Chase ? 0.08f + 0.26f * speedFeel + 0.12f * boostFeel : 0.6f;
 			blur.Strength = shot == Shot::Chase ? 0.9f : 0.8f;
 			blur.MaxBlur = 40.0f;
 			blur.Samples = 8;
 			// The shader keeps the middle third of the screen sharp (the road ahead and the car), so
 			// the corners can streak hard at speed.
 			const float edgeSpeed = std::clamp((speedFeel - 0.12f) / 0.88f, 0.0f, 1.0f);
-			effects.ZoomBlur = shot == Shot::Chase ? std::pow(edgeSpeed, 1.4f) * 0.14f + boostFeel * 0.08f + boostPunch * 0.05f : 0.0f;
+			effects.ZoomBlur = shot == Shot::Chase ? std::pow(edgeSpeed, 1.4f) * 0.085f + boostFeel * 0.07f + boostPunch * 0.05f : 0.0f;
 			effects.ZoomCenter = { 0.5f, 0.56f };
 			effects.ChromaticAberration = 0.0004f + speedFeel * 0.0008f + boostFeel * 0.0012f; // Light: strong fringing softened the scenery.
 			effects.Letterbox = letterbox;
 			effects.Flash = flash;
 			effects.Vignette = (RaceLookStyle() == 0 ? 0.3f : 0.42f) + 0.12f * boostFeel + 0.2f * slow;
-			render->Settings->Grade.Saturation = 1.06f - 0.45f * slow;
+			render->Settings->Grade.Saturation = 1.0f - 0.45f * slow;
 			render->Settings->Grade.GrainSeed = static_cast<std::uint32_t>(clock * 30.0f); // Moving grain, like film, not dirt on the lens.
 			// The picture (racing_look). 0, the default: a PS2/PS3 console image at full resolution,
 			// crisp, with the glow and grade doing the work. 1: the PS2 on a TV, about 380 soft lines

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/UI/UiDocument.h"
+#include "Game/Racing/BoostMeter.h"
 #include "Game/Racing/RaceDirector.h"
 
 #include <entt/entt.hpp>
@@ -40,6 +41,14 @@ namespace Game::Racing
 
 		bool ResultsShown() const { return resultsShown; }
 
+		// Something found or smashed: a line in the middle, and the count for the results.
+		void Found(const std::string& text, const std::string& sub, bool first);
+
+		// A Grand Prix's points in place of the race's results.
+		void ShowCup();
+
+		bool CupShown() const { return cupShown; }
+
 	  private:
 
 		using Node = Swim::UI::UiNodeId;
@@ -57,12 +66,16 @@ namespace Game::Racing
 
 		void ShowResults(const RaceDirector& race);
 
+		// The rows, again whenever a rival comes home (or its estimate moves).
+		void FillResults(const RaceDirector& race);
+
 		std::shared_ptr<Swim::UI::UiDocument> document;
 		std::shared_ptr<const Swim::Text::FontCollection> fonts;
 		std::shared_ptr<const Swim::Text::FontCollection> bold;
 		std::shared_ptr<const Swim::Text::FontCollection> display;
 		entt::entity canvas = entt::null;
 		Node root{};
+		glm::vec2 inset{ 0.0f }; // The picture's own black bars, fractions of the window per side.
 		Node topLeft{};
 		Node placeLabel{};
 		Node placeOf{};
@@ -76,23 +89,19 @@ namespace Game::Racing
 		Node topCenter{};
 		Node modeTitle{};
 		Node boostPanel{};
-		Node boostFlame{};
 		Node boostMult{};
+		BoostMeter boostMeter;
 		std::vector<Node> grunge; // Panels that get the grunge texture once it is resident.
 		std::uint32_t grungeIndex = 0;
-		std::uint32_t flameIndex = 0;
 		std::uint32_t markerIndex = 0;
 		std::uint32_t signIndex = 0;
 		std::vector<Node> signs;
 		void ApplySign(Node node); // Callout signs waiting for the sign texture.
 		std::uint32_t grungeSampler = 0;
-		float flameClock = 0.0f;
 		Node damageBar{};
 		Node damageFill{};
 		Node speedLabel{};
 		Node unitLabel{};
-		Node boostBar{};
-		Node boostFill{};
 		Node gauge{};
 		Node callouts{};
 		Node countdownLabel{};
@@ -122,8 +131,14 @@ namespace Game::Racing
 		std::vector<Shout> shouts;
 		float countdownAge = 10.0f;
 		float controlsFor = 0.0f;
-		float boostPulse = 0.0f;
 		bool resultsShown = false;
+		bool cupShown = false;
+		int foundNow = 0; // New this race.
+		Node resultsBody{};	 // Everything in the box.
+		Node resultsTable{}; // Holds the rows' node, which is made again when they change.
+		Node resultsRows{};
+		std::string resultsKey; // What the table shows.
+		float resultsRefresh = 0.0f;
 		float resultsWait = 0.0f;
 	};
 

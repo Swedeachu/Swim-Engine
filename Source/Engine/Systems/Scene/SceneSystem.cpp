@@ -129,6 +129,7 @@ namespace Engine
 			}
 		}
 
+		++enterCount;
 		activeScene->InternalSceneInit();
 
 		if (const int result = activeScene->Init(); result != 0)

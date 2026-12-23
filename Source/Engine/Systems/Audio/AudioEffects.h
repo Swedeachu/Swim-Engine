@@ -76,8 +76,8 @@ namespace Engine
 	// An effect chain over interleaved float audio, applied in order. Set describes the chain
 	// (any thread except the one processing; a parameter change glides there over a few
 	// milliseconds, so calling it once a frame or once per 64 samples both sound smooth).
-	// Process runs on the audio thread: it never allocates, and when Set holds the chain at
-	// that moment the block passes through unchanged. Effects keep their state (reverb tails,
+	// Process runs on the audio thread: it never allocates, and an effect
+	// switched on or off fades over some 20 ms, so neither clicks. Effects keep their state (reverb tails,
 	// delay lines) while the chain keeps the same effect at the same position. Live voices,
 	// buses and offline export use the same code, so an export sounds like the preview.
 	class AudioEffectChain

@@ -237,8 +237,8 @@ namespace
 					SWIM_REQUIRE(table);
 					const auto range = c.GetRange(input);
 					std::array<Rhi::DescriptorWrite, 2> writes{};
-					writes[0] = { 0, 0, range.Buffer, nullptr, nullptr, range.Offset, range.Size };
-					writes[1] = { 1, 0, &c.Get(output), nullptr, nullptr, 0, 0 };
+					writes[0] = { 0, 0, range.Buffer, nullptr, nullptr, nullptr, range.Offset, range.Size };
+					writes[1] = { 1, 0, &c.Get(output), nullptr, nullptr, nullptr, 0, 0 };
 					table->Write(writes);
 					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
 					const std::array<std::uint32_t, 4> settings{ std::uint32_t(cases.size()), 0, 0, 0 };

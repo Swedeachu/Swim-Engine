@@ -165,6 +165,7 @@ CONFIGURE=(
 	--enable-parser=h264,hevc,av1
 	--enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,aac_adtstoasc
 )
+[ "$WINDOWS" = 1 ] || CONFIGURE+=(--enable-decoder=h264,aac --enable-demuxer=mov) # linux-only: the startup film.
 
 cd "$WORK/ffmpeg"
 make distclean > /dev/null 2>&1 || true

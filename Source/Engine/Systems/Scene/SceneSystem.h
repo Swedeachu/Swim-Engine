@@ -141,6 +141,9 @@ namespace Engine
 
 		std::uint64_t GetReloadCount() const { return reloadCount; }
 
+		// Another number each time a scene is entered, the same one again included.
+		std::uint64_t GetEnterCount() const { return enterCount; }
+
 		bool DispatchCommand(std::string_view command) const { return services.DispatchCommand && services.DispatchCommand(command); }
 
 	  private:
@@ -169,6 +172,7 @@ namespace Engine
 		SceneId activeSceneId{};
 		std::uint64_t nextSceneId = 1;
 		std::uint64_t reloadCount = 0;
+		std::uint64_t enterCount = 0;
 		double loadingBudget = 0.0;
 
 		std::string pendingScene;

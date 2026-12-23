@@ -19,6 +19,8 @@ static const uint TypeFireball = 1u;
 static const uint TypeSmoke = 2u;
 static const uint TypeHaze = 3u;
 static const uint TypeShockwave = 4u;
+static const uint TypeBlaze = 5u;
+static const uint TypeBillow = 6u;
 
 struct VolumeRecord
 {
@@ -207,6 +209,54 @@ Sample Evaluate(VolumeRecord v, float3 world, float time, uint octaves, float3 s
 		s.Extinction = density * 1.8;
 		return s;
 	}
+	if (type == TypeBlaze)
+	{
+		float3 p = world - v.PositionRadius.xyz;
+		const float h = p.y / height;
+		if (h < -0.08 || h > 1.0)
+		{
+			return s;
+		}
+		// Rolls shove the whole sheet about, more the higher; the flames tear off along them.
+		const float rise = time * v.Params.y;
+		const float3 q = float3(p.x, p.y * 0.6 - rise, p.z) / (radius * 0.62) + seed;
+		const float2 roll = float2(ValueNoise(q * 0.7), ValueNoise(q * 0.7 + 31.7)) - 0.5;
+		const float up = saturate(h);
+		p.xz += roll * radius * 1.5 * up;
+		const float n = Fbm(q * 1.25 + float3(roll.x, 0.0, roll.y) * 0.9, octaves + 1u);
+		const float r = length(p.xz) / radius;
+		// What is needed to burn here: little at the bed, much at the tips and the rim.
+		const float bar = lerp(0.24, 0.66, pow(up, 1.35)) + 0.30 * r * r * r;
+		const float body = saturate((n - bar) * 5.5) * saturate(h * 14.0 + 1.1);
+		const float temperature = saturate((n - bar) * 1.9 + 0.20) * (1.0 - up * 0.30);
+		s.Emission = FireColor(v, temperature) * body * v.Params.x * 1.5;
+		s.Extinction = body * v.Params.x * 0.75;
+		return s;
+	}
+	if (type == TypeBillow)
+	{
+		float3 p = world - v.PositionRadius.xyz;
+		const float h = p.y / height;
+		if (h < 0.0 || h > 1.0)
+		{
+			return s;
+		}
+		p.xz -= float2(0.26, 0.12) * height * h * h; // The wind.
+		const float widen = lerp(0.35, 1.0, pow(h, 0.7));
+		const float3 q = float3(p.x, p.y * 0.8 - time * v.Params.y, p.z) / (radius * 0.75) + seed;
+		const float2 roll = float2(ValueNoise(q * 0.6), ValueNoise(q * 0.6 + 47.1)) - 0.5;
+		p.xz += roll * radius * 1.3 * (0.25 + h);
+		const float n = Fbm(q * 1.7, octaves + 1u);
+		const float r = length(p.xz) / (radius * widen);
+		const float body = saturate((1.9 * n - 0.12 - r * r) * 3.2 - 0.25);
+		const float density = body * smoothstep(0.0, 0.08, h) * smoothstep(1.0, 0.35, h) * v.Params.x;
+		// The bulges catch the light, the folds stay black, and the foot glows with the fire in it.
+		const float lit = saturate(0.05 + (n - 0.42) * 3.6) * (0.6 + 0.4 * h);
+		const float3 glow = v.Color.rgb * v.Extra.w * pow(saturate(1.0 - h * 3.2), 2.0) * saturate(n * 1.6 - 0.3);
+		s.Emission = (v.Extra.z * (ambient + sunColor * lit * max(sun.y, 0.15)) + glow) * density;
+		s.Extinction = density * 1.8;
+		return s;
+	}
 	return s;
 }
 
@@ -228,7 +278,7 @@ float2 SphereSpan(float3 origin, float3 ray, float3 centre, float radius)
 float3 BoundCentre(VolumeRecord v)
 {
 	const uint type = uint(v.Shape.x);
-	return type == TypeFlame || type == TypeSmoke ? v.PositionRadius.xyz + float3(0.0, v.Shape.y * 0.5, 0.0) : v.PositionRadius.xyz;
+	return type == TypeFlame || type == TypeSmoke || type >= TypeBlaze ? v.PositionRadius.xyz + float3(0.0, v.Shape.y * 0.5, 0.0) : v.PositionRadius.xyz;
 }
 
 float2 ScreenUv(PyroParams params, float3 world)
@@ -307,7 +357,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 			}
 			distortionNear = min(distortionNear, span.x);
 		}
-		if (type > TypeSmoke)
+		if (type == TypeHaze || type == TypeShockwave)
 		{
 			continue;
 		}

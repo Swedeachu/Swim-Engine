@@ -12,7 +12,7 @@
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Vfx/VfxDirector.h"
 #include "Engine/Systems/Scene/Scene.h"
-#include "Engine/Systems/Scene/SceneLook.h"
+#include "Game/GameGraphics.h"
 #include "Engine/Systems/UI/UiDocument.h"
 
 #include <array>
@@ -37,6 +37,7 @@ namespace Game::ManCat
 		std::string ShotFolder;
 		float ShotEvery = 0.0f;
 		int ShotCount = 0;
+		bool HideHud = false; // mancat_hud off: only the picture (the loading screen photo).
 	};
 
 	Session& GetSession();
@@ -522,7 +523,7 @@ namespace Game::ManCat
 		// The level.
 		std::shared_ptr<const CityData> city;
 		NightCity night;
-		Engine::SceneLook look;
+		Graphics::Look look{ Graphics::Game::ManCat };
 		ThemedPause pause;
 		bool startWas = false;
 		Engine::SceneAudio sounds;

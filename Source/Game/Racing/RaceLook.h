@@ -9,6 +9,7 @@
 
 namespace Engine
 {
+	class OceanSurface;
 	class Scene;
 	class Weather;
 } // namespace Engine
@@ -39,7 +40,23 @@ namespace Game::Racing
 
 	  private:
 
+		// Sky, light, haze and grade for the theme and the picture chosen (Graphics::Picture).
+		void ApplyPicture(Engine::Scene& scene);
+
+		void AddWeather(Engine::Scene& scene, const TrackScenery& scenery);
+
+		// The open sea of a course that has one: the engine's ocean, in the place of the flat sheet.
+		// The path tracer does not see it, so there the sheet stays.
+		void AddSea(Engine::Scene& scene, const TrackScenery& scenery);
+		void ShowSea(Engine::Scene& scene, bool waves);
+
+		TrackTheme shownTheme{};
+		bool clear = false; // Dressed for the Modern picture.
 		std::shared_ptr<Engine::Weather> weather;
+		std::shared_ptr<Engine::OceanSurface> sea;
+		entt::entity seaSheet = entt::null;
+		bool hasSea = false;
+		bool seaShown = false;
 		entt::entity sun = entt::null;
 		bool active = false;
 		float rain = 0.0f;

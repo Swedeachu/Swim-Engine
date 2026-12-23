@@ -69,6 +69,7 @@ namespace Game::ManCat
 		info("Gamepad", "A jump   X strike   Y counter   B stun   RB grapple");
 		pages.push_back(std::move(controls));
 
+		pages.push_back(MakeGraphicsPage(Graphics::Game::ManCat));
 		pages.push_back(MakeAudioPage(scene));
 
 		PausePage gameplay;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
 
 namespace Game::Racing
 {
@@ -41,30 +42,7 @@ namespace Game::Racing
 
 	} // namespace
 
-	void CarDamage::Begin(BodyStyle style, const std::string& key)
-	{
-		base = BuildCarBody(style, false).ToMeshData(1.2f);
-		name = "Racing/CarDent/" + key;
-		lo = glm::vec3(1e30f);
-		hi = glm::vec3(-1e30f);
-
-		for (const auto& v : base.Vertices)
-		{
-			lo = glm::min(lo, P(v));
-			hi = glm::max(hi, P(v));
-		}
-
-		Reset();
-	}
-
-	void CarDamage::Reset()
-	{
-		mesh = base;
-		damaged = false;
-		dirty = false;
-	}
-
-	void CarDamage::BreakGlass(const glm::vec3& towards, float spread, const glm::vec3& point, std::uint32_t seed, std::vector<GlassBit>& bits)
+	void DentedBody::BreakGlass(const glm::vec3& towards, float spread, const glm::vec3& point, std::uint32_t seed, std::vector<GlassBit>& bits)
 	{
 		struct Pane
 		{
@@ -73,8 +51,8 @@ namespace Game::Racing
 		};
 
 		std::vector<Pane> panes;
-		const glm::vec3 centre = (lo + hi) * 0.5f;
-		Engine::MeshDeform::RemoveTriangles(mesh,
+		const glm::vec3 centre = (Lo + Hi) * 0.5f;
+		Engine::MeshDeform::RemoveTriangles(Mesh,
 			[&](const Swim::Render::StandardVertex& a, const Swim::Render::StandardVertex& b, const Swim::Render::StandardVertex& c)
 			{
 				if (!InCell(a, SwGlass) || !InCell(b, SwGlass) || !InCell(c, SwGlass) || (IsRim(a) && IsRim(b) && IsRim(c)))
@@ -134,12 +112,12 @@ namespace Game::Racing
 				if (shard.Ring == shatter.Rings - 1)
 				{
 					// Crazed glass left round the frame.
-					Engine::MeshDeform::AppendShard(mesh, shard, pane.Normal, rimUv, 0.0f);
+					Engine::MeshDeform::AppendShard(Mesh, shard, pane.Normal, rimUv, 0.0f);
 					continue;
 				}
 
 				// The hole: dark cabin behind.
-				Engine::MeshDeform::AppendShard(mesh, shard, pane.Normal, holeUv, -0.004f);
+				Engine::MeshDeform::AppendShard(Mesh, shard, pane.Normal, holeUv, -0.004f);
 
 				if (bits.size() < 96)
 				{
@@ -154,14 +132,13 @@ namespace Game::Racing
 
 		if (!panes.empty())
 		{
-			dirty = true;
-			damaged = true;
+			Changed = true;
 		}
 	}
 
-	void CarDamage::Hit(const glm::vec3& point, const glm::vec3& push, bool breakGlass, std::uint32_t seed, std::vector<GlassBit>& bits)
+	void DentedBody::Hit(const glm::vec3& point, const glm::vec3& push, bool breakGlass, std::uint32_t seed, std::vector<GlassBit>& bits)
 	{
-		if (base.Vertices.empty())
+		if (Mesh.Vertices.empty())
 		{
 			return;
 		}
@@ -175,10 +152,9 @@ namespace Game::Racing
 		dent.Seed = seed;
 		dent.Keep = 0.08f;
 
-		if (depth > 0.005f && Engine::MeshDeform::Dent(mesh, dent) > 0)
+		if (depth > 0.005f && Engine::MeshDeform::Dent(Mesh, dent) > 0)
 		{
-			dirty = true;
-			damaged = true;
+			Changed = true;
 		}
 
 		if (breakGlass && depth > 1e-5f)
@@ -187,17 +163,17 @@ namespace Game::Racing
 		}
 	}
 
-	void CarDamage::Wreck(const glm::vec3& direction, float strength, std::uint32_t seed, std::vector<GlassBit>& bits)
+	void DentedBody::Wreck(const glm::vec3& direction, float strength, std::uint32_t seed, std::vector<GlassBit>& bits)
 	{
-		if (base.Vertices.empty())
+		if (Mesh.Vertices.empty())
 		{
 			return;
 		}
 
 		const float s = std::clamp(strength, 0.2f, 1.0f);
 		glm::vec3 shove = glm::length(direction) > 1e-4f ? glm::normalize(direction) : glm::vec3(0.0f, 0.0f, 1.0f);
-		const glm::vec3 half = (hi - lo) * 0.5f;
-		const glm::vec3 centre = (lo + hi) * 0.5f;
+		const glm::vec3 half = (Hi - Lo) * 0.5f;
+		const glm::vec3 centre = (Lo + Hi) * 0.5f;
 		// The struck face: where a ray from the centre against the shove leaves the box.
 		const glm::vec3 a = glm::abs(shove) / glm::max(half, glm::vec3(0.05f));
 		const float t = 1.0f / std::max({ a.x, a.y, a.z, 1e-4f });
@@ -210,47 +186,157 @@ namespace Game::Racing
 		dent.Crumple = 0.6f;
 		dent.Seed = seed;
 		dent.Keep = 0.1f;
-		Engine::MeshDeform::Dent(mesh, dent);
+		Engine::MeshDeform::Dent(Mesh, dent);
 
 		// Lesser creases round the body and a sagging roof.
 		for (int i = 0; i < 4; ++i)
 		{
-			const glm::vec3 at = lo + (hi - lo) * glm::vec3(Unit(state), 0.35f + 0.6f * Unit(state), Unit(state));
+			const glm::vec3 at = Lo + (Hi - Lo) * glm::vec3(Unit(state), 0.35f + 0.6f * Unit(state), Unit(state));
 			const glm::vec3 in = glm::normalize(centre - at + glm::vec3(0.0f, 0.001f, 0.0f));
 			dent.Point = at;
 			dent.Push = in * (0.06f + 0.1f * s * Unit(state));
 			dent.Radius = 0.5f + 0.4f * Unit(state);
 			dent.Seed = seed + 101u * static_cast<std::uint32_t>(i + 1);
-			Engine::MeshDeform::Dent(mesh, dent);
+			Engine::MeshDeform::Dent(Mesh, dent);
 		}
 
-		dent.Point = glm::vec3(centre.x, hi.y, centre.z);
+		dent.Point = glm::vec3(centre.x, Hi.y, centre.z);
 		dent.Push = glm::vec3(0.0f, -(0.05f + 0.12f * s), 0.0f);
 		dent.Radius = 1.1f;
 		dent.Seed = seed + 999u;
-		Engine::MeshDeform::Dent(mesh, dent);
+		Engine::MeshDeform::Dent(Mesh, dent);
 
 		BreakGlass(-shove, 2.5f, struck, seed, bits); // Every pane.
-		dirty = true;
-		damaged = true;
+		Changed = true;
 	}
 
-	MeshHandle CarDamage::Publish(Engine::RenderServices& render)
+	std::shared_ptr<const DentedBody> WholeBody(BodyStyle style)
 	{
-		if (!damaged)
+		struct Made
 		{
-			return {};
+			std::once_flag Once;
+			std::shared_ptr<const DentedBody> Body;
+		};
+
+		static std::array<Made, static_cast<std::size_t>(BodyStyle::Count)> bodies;
+		Made& made = bodies[static_cast<std::size_t>(style)];
+		std::call_once(made.Once,
+			[&]
+			{
+				auto fresh = std::make_shared<DentedBody>();
+				fresh->Mesh = BuildCarBody(style, false).ToMeshData(1.2f);
+				fresh->Lo = glm::vec3(1e30f);
+				fresh->Hi = glm::vec3(-1e30f);
+
+				for (const auto& v : fresh->Mesh.Vertices)
+				{
+					fresh->Lo = glm::min(fresh->Lo, P(v));
+					fresh->Hi = glm::max(fresh->Hi, P(v));
+				}
+
+				made.Body = std::move(fresh);
+			});
+		return made.Body;
+	}
+
+	void CarDamage::Begin(BodyStyle style, const std::string& key)
+	{
+		name = "Racing/CarDent/" + key;
+		whole = WholeBody(style);
+		lo = whole->Lo;
+		hi = whole->Hi;
+		Reset();
+	}
+
+	void CarDamage::Reset()
+	{
+		current = {};
+		knocks.clear();
+		shown = {};
+		knocked = false;
+		++life;
+	}
+
+	void CarDamage::Hit(const glm::vec3& point, const glm::vec3& push, bool breakGlass, std::uint32_t seed)
+	{
+		knocks.push_back({ point, push, 0.0f, seed, breakGlass });
+		knocked = true;
+	}
+
+	void CarDamage::Wreck(const glm::vec3& direction, float strength, std::uint32_t seed)
+	{
+		knocks.push_back({ glm::vec3(0.0f), direction, std::max(strength, 0.01f), seed, true });
+		knocked = true;
+	}
+
+	bool CarDamage::Update(Engine::RenderServices* render, std::vector<GlassBit>& bits)
+	{
+		bool fresh = false;
+
+		if (work && work->IsReady())
+		{
+			Dented done = work->Take();
+
+			if (done.Life == life)
+			{
+				current = std::move(done.Body);
+				bits = std::move(done.Bits);
+
+				if (current.Changed && render && render->Meshes)
+				{
+					shown = render->Meshes->Register(name, std::move(done.Asset));
+					current.Changed = false;
+					fresh = true;
+				}
+			}
 		}
 
-		if (dirty && render.Meshes)
+		// One at a time; what comes in meanwhile is worked in together afterwards.
+		if (whole && !knocks.empty() && !(work && work->IsActive()))
 		{
-			Engine::MeshDeform::RecomputeFlatNormals(mesh);
-			Engine::ProceduralMeshes::GenerateTangents(mesh);
-			handle = render.Meshes->Register(name, mesh);
-			dirty = false;
+			if (!work)
+			{
+				work = std::make_unique<Swim::Jobs::BackgroundTask<Dented>>();
+			}
+
+			work->Start("Car damage",
+				[whole = whole, body = std::move(current), todo = std::move(knocks), life = life](const std::atomic<bool>& cancelled) mutable
+				{
+					Dented out;
+					out.Life = life;
+					out.Body = body.Mesh.Vertices.empty() ? *whole : std::move(body);
+
+					for (const Knock& knock : todo)
+					{
+						if (cancelled)
+						{
+							return out;
+						}
+
+						if (knock.Strength > 0.0f)
+						{
+							out.Body.Wreck(knock.Push, knock.Strength, knock.Seed, out.Bits);
+						}
+						else
+						{
+							out.Body.Hit(knock.Point, knock.Push, knock.Glass, knock.Seed, out.Bits);
+						}
+					}
+
+					if (out.Body.Changed)
+					{
+						Engine::MeshDeform::RecomputeCreaseNormals(out.Body.Mesh, 30.0f);
+						Engine::ProceduralMeshes::GenerateTangents(out.Body.Mesh);
+						out.Asset = Engine::ProceduralMeshes::ToMeshAsset(out.Body.Mesh);
+					}
+
+					return out;
+				});
+			current = {};
+			knocks.clear();
 		}
 
-		return handle;
+		return fresh;
 	}
 
 } // namespace Game::Racing

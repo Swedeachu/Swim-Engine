@@ -18,7 +18,7 @@
 
 struct DetailConstants
 {
-	float4 InverseViewProjection[4]; // Rows; unjittered.
+	float4 InverseViewProjection[4]; // Rows; unjittered. Relative to the camera.
 	float4 CameraPosition;
 	uint Width;
 	uint Height;
@@ -160,10 +160,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
 	const float2 ndc = float2((float(pixel.x) + 0.5) / float(c.Width) * 2.0 - 1.0, 1.0 - (float(pixel.y) + 0.5) / float(c.Height) * 2.0);
 	const float3 camera = c.CameraPosition.xyz;
-	const float3 direction = normalize(Unproject(ndc, 1.0) - camera);
-	const float spread = length(normalize(Unproject(ndc + float2(0.0, 2.0 / float(c.Height)), 1.0) - camera) - direction);
-	const float nearDistance = length(Unproject(ndc, nearest) - camera);
-	const float farDistance = farthest > 0.0 ? length(Unproject(ndc, farthest) - camera) : 1.0e6;
+	const float3 direction = normalize(Unproject(ndc, 1.0));
+	const float spread = length(normalize(Unproject(ndc + float2(0.0, 2.0 / float(c.Height)), 1.0)) - direction);
+	const float nearDistance = length(Unproject(ndc, nearest));
+	const float farDistance = farthest > 0.0 ? length(Unproject(ndc, farthest)) : 1.0e6;
 
 	RayDesc ray;
 	ray.Origin = camera;

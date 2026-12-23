@@ -231,7 +231,7 @@ namespace
 
 	void RunDemos(Engine::GraphicsBackend backend)
 	{
-		MeasureDemo(backend, "RacingLoading", "RacingRace", "racing");
+		MeasureDemo(backend, "RacingRace", "RacingRace", "racing");
 		MeasureDemo(backend, "PortalLab", "PortalLab", "portal-lab");
 		MeasureDemo(backend, "ManCat", "ManCat", "mancat");
 		MeasureDemo(backend, "Sandbox", "Sandbox", "sandbox");

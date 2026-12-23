@@ -38,7 +38,7 @@ namespace Swim::Render
 		ClusterHeatmap = 1,
 	};
 
-	// ForwardPlusRecords.slang's ForwardView (std430, 416 bytes): one per view.
+	// ForwardPlusRecords.slang's ForwardView (std430, 432 bytes): one per view.
 	struct ForwardViewRecord
 	{
 		float ViewProjection[16] = {}; // Row-major rows (clip = M * world), unjittered.
@@ -73,9 +73,10 @@ namespace Swim::Render
 		// background draws it): zenith + intensity, horizon + rotation (radians about +Y),
 		// ground + ground falloff, sun colour + sharpness, sun direction (unit) + unused.
 		float SurfaceFogSky[20] = {};
+		float Rain[4] = {}; // RenderSettings::Rain: wetness, rate, seconds, puddles.
 	};
 
-	static_assert(sizeof(ForwardViewRecord) == 416);
+	static_assert(sizeof(ForwardViewRecord) == 432);
 
 	// ForwardTransparentSort.slang's scratch entry (16 bytes).
 	struct ForwardSortEntry

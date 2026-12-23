@@ -72,6 +72,11 @@ namespace Swim::Render
 
 		std::copy(view.GlintSource.begin(), view.GlintSource.end(), record.GlintSource);
 
+		for (std::size_t i = 0; i < view.Rain.size(); ++i)
+		{
+			record.Rain[i] = std::isfinite(view.Rain[i]) ? view.Rain[i] : 0.0f;
+		}
+
 		// Non-finite fog values turn the fog off (opacity 0) rather than poisoning every pixel.
 		const bool fogFinite = finite(view.SurfaceFog) && (!view.SurfaceFogSky || finite(*view.SurfaceFogSky));
 

@@ -53,6 +53,9 @@ namespace Engine
 	void SwimEngine::RegisterSessionCommands()
 	{
 		auto& commands = *commandRegistry;
+		// Read from the config file by BeginStartupFilm, before there are commands.
+		commands.AddBool("engine_startup_film", true, "Play the film while the engine loads (from the next start)", "Engine",
+			Swim::Commands::VariableFlags::Saved);
 		commands
 			.AddInt("render_upload_budget_mb", 16, 1, 1024, "Megabytes streaming buffers upload per frame", "Video/Rendering",
 				Swim::Commands::VariableFlags::Saved)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/Assets/MeshAsset.h"
+#include "Engine/Jobs/BackgroundTask.h"
 #include "Engine/Systems/Renderer/Runtime/ProceduralMeshes.h"
 #include "Game/Racing/CarModel.h"
 #include "Game/Racing/RacingContent.h"
@@ -7,6 +9,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -24,6 +27,26 @@ namespace Game::Racing
 		float Size = 0.05f;
 	};
 
+	// A body mesh being dented. Used on one thread at a time.
+	struct DentedBody
+	{
+		Engine::ProceduralMeshes::MeshData Mesh;
+		glm::vec3 Lo{ 0.0f };
+		glm::vec3 Hi{ 0.0f };
+		bool Changed = false;
+
+		void Hit(const glm::vec3& point, const glm::vec3& push, bool breakGlass, std::uint32_t seed, std::vector<GlassBit>& bits);
+		void Wreck(const glm::vec3& direction, float strength, std::uint32_t seed, std::vector<GlassBit>& bits);
+		void BreakGlass(const glm::vec3& towards, float spread, const glm::vec3& point, std::uint32_t seed, std::vector<GlassBit>& bits);
+	};
+
+	// The undamaged body of a style, one copy for all its cars. The first call models it (up to a few
+	// hundred ms): VehicleContent makes them all on its helpers.
+	std::shared_ptr<const DentedBody> WholeBody(BodyStyle style);
+
+	// Denting and shattering a body takes 5 to 20 ms: long enough to drop frames at the very
+	// moment of a crash. Knocks are only noted here; a helper thread works them into the mesh, and
+	// Update hands over the new body and its flying glass a frame or two later.
 	class CarDamage
 	{
 
@@ -33,36 +56,58 @@ namespace Game::Racing
 		void Begin(BodyStyle style, const std::string& key);
 
 		// A knock in body space: `point` on the body, `push` the dent (direction and metres).
-		// Glass on that side breaks when `breakGlass`. Broken glass goes into `bits` (body space).
-		void Hit(const glm::vec3& point, const glm::vec3& push, bool breakGlass, std::uint32_t seed, std::vector<GlassBit>& bits);
+		// Glass on that side breaks when `breakGlass`.
+		void Hit(const glm::vec3& point, const glm::vec3& push, bool breakGlass, std::uint32_t seed);
 
 		// A wreck: a big crumple where it hit (`direction` is the way the car was shoved, body
 		// space), lesser ones round the body, every window gone.
-		void Wreck(const glm::vec3& direction, float strength, std::uint32_t seed, std::vector<GlassBit>& bits);
+		void Wreck(const glm::vec3& direction, float strength, std::uint32_t seed);
 
 		// Back to the undamaged body.
 		void Reset();
 
-		bool Damaged() const { return damaged; }
+		// Once a frame. True when a newly dented body is there to draw; the glass it lost goes into
+		// `bits` (body space).
+		bool Update(Engine::RenderServices* render, std::vector<GlassBit>& bits);
 
-		// Republishes the mesh if it changed; the handle to draw (empty while undamaged).
-		MeshHandle Publish(Engine::RenderServices& render);
+		// The dented body to draw; empty while the car is whole, or its first dents are being worked in.
+		const MeshHandle& Body() const { return shown; }
+
+		// Knocked since the last Reset, whether or not it shows yet.
+		bool Knocked() const { return knocked; }
 
 		const glm::vec3& Min() const { return lo; }
 		const glm::vec3& Max() const { return hi; }
 
 	  private:
 
-		void BreakGlass(const glm::vec3& towards, float spread, const glm::vec3& point, std::uint32_t seed, std::vector<GlassBit>& bits);
+		struct Knock
+		{
+			glm::vec3 Point{ 0.0f };
+			glm::vec3 Push{ 0.0f };
+			float Strength = 0.0f; // Above zero: a wreck, shoved along Push.
+			std::uint32_t Seed = 0;
+			bool Glass = false;
+		};
 
-		Engine::ProceduralMeshes::MeshData base;
-		Engine::ProceduralMeshes::MeshData mesh;
+		struct Dented
+		{
+			DentedBody Body;
+			Swim::Assets::MeshAsset Asset;
+			std::vector<GlassBit> Bits;
+			std::uint32_t Life = 0;
+		};
+
+		std::shared_ptr<const DentedBody> whole;
+		DentedBody current; // Empty: still whole. With the helper while it works.
+		std::vector<Knock> knocks;
+		std::unique_ptr<Swim::Jobs::BackgroundTask<Dented>> work;
 		std::string name;
-		MeshHandle handle{};
+		MeshHandle shown{};
 		glm::vec3 lo{ 0.0f };
 		glm::vec3 hi{ 0.0f };
-		bool damaged = false;
-		bool dirty = false;
+		std::uint32_t life = 0; // Counts Resets: work begun before one is thrown away.
+		bool knocked = false;
 	};
 
 } // namespace Game::Racing

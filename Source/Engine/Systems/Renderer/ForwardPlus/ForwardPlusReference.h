@@ -48,6 +48,8 @@ namespace Swim::Render
 		// The procedural sky the fog fades into instead of its colour (ForwardViewRecord::
 		// SurfaceFogSky's layout), when set: sets ForwardViewFlagSurfaceFogSky.
 		std::optional<std::array<float, 20>> SurfaceFogSky;
+		// RenderSettings::Rain: wetness, rate, seconds, puddles.
+		std::array<float, 4> Rain{};
 	};
 
 	// Throws std::invalid_argument for a non-finite matrix/position/jitter, a zero forward

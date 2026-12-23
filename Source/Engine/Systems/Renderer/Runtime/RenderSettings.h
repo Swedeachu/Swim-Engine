@@ -94,6 +94,13 @@ namespace Engine
 	// the sandbox control panel edits it live. Invalid values are clamped by Sanitize.
 	struct RenderSettings
 	{
+		// Everything that describes a place back to its default: sky, clouds, ambient light, fog, rain,
+		// exposure and tone, colour grade and screen effects. How it is rendered (shadows, resolution,
+		// anti-aliasing, which effects run) stays. A scene that shows one place after another calls this
+		// before dressing for the next, so that nothing of the last one is left: a field added here
+		// later is covered for all of them.
+		void ResetEnvironment();
+
 		// Lighting.
 		std::array<float, 3> Ambient{ 0.015f, 0.017f, 0.02f };
 		// Full bright (accessibility, night vision): the lowest diffuse light any opaque
@@ -117,6 +124,16 @@ namespace Engine
 		// Procedural (enhanced) or Texture (the classic scrolling layers of the texture given to
 		// FrameRenderer::SetGlintTexture), or Off.
 		GlintSettings Glint;
+		// Rain on the surfaces whose material asks for it (MaterialDesc::Rain), in the raster and
+		// path traced views alike. All zero (the default) is dry and costs nothing. The drops in
+		// the air are the Weather feature's; a game usually feeds it Weather::GetWetness.
+		struct SurfaceRainSettings
+		{
+			float Wetness = 0.0f; // 0 dry .. 1 soaked.
+			float Rate = 0.0f;	  // 0..1: how many drops ring the puddles and run down the walls.
+			float Puddles = 0.5f; // 0..1: how much of level ground holds standing water.
+		};
+		SurfaceRainSettings Rain;
 		bool Environment = true;   // Image-based lighting from the procedural sky.
 		bool SkyBackground = true; // Draw the sky behind the scene (else ClearColor).
 		// Linear radiance scale of a FrameRenderer::SetSkyCubemap sky (its sRGB colours at 1).
@@ -127,6 +144,14 @@ namespace Engine
 		// reflection fallback keep Sky.GroundColor. (A scene on a large floor can light and
 		// reflect with a floor-coloured ground while the visible void stays sky blue.)
 		std::optional<std::array<float, 3>> SkyBackgroundGround;
+		// Drifting clouds painted into the sky background (not into lighting or reflections).
+		struct SkyCloudSettings
+		{
+			float Cover = 0.0f; // 0 none .. 1 overcast.
+			float Drift = 0.0f; // Advance it with the time: seconds of wind.
+			float Seed = 0.0f;  // Another sky.
+		};
+		SkyCloudSettings SkyClouds;
 		float EnvironmentIntensity = 1.0f;
 		float EnvironmentRotation = 0.0f; // Radians about +Y.
 		OverlaySettings Overlay{};
@@ -266,6 +291,7 @@ namespace Engine
 			std::array<float, 3> FadeColor{ 0.0f, 0.0f, 0.0f };
 			float Vignette = 0.0f;		   // 0..1 darkening toward the corners.
 			float Letterbox = 0.0f;		   // 0..1 of the black bars that frame LetterboxAspect.
+			float PictureAspect = 0.0f;	   // The picture's own shape: black bars round it, letterbox included (0: the window's).
 			float LetterboxAspect = 2.39f; // Width / height inside the bars (pillarbox when wider than the frame).
 			// A deep glow: more, wider bloom in post-processing (not this pass).
 			float Glow = 0.0f;			// 0..1.
@@ -282,7 +308,7 @@ namespace Engine
 			bool Active() const
 			{
 				return MotionBlur > 0.0f || ZoomBlur > 0.0f || ChromaticAberration > 0.0f || Exposure != 0.0f || Flash > 0.0f ||
-					Fade > 0.0f || Vignette > 0.0f || Letterbox > 0.0f || Flare > 0.0f;
+					Fade > 0.0f || Vignette > 0.0f || Letterbox > 0.0f || PictureAspect > 0.0f || Flare > 0.0f;
 			}
 		};
 
@@ -332,6 +358,17 @@ namespace Engine
 			// sideways and softens a little, like composite video.
 			float Downscale = 1.0f;
 			float Composite = 0.0f;
+			// The tube itself. Crisp 0..1: how hard-edged Downscale's pixels are (0 soft, 1 square with
+			// smooth edges; Scanlines then follow its lines as a beam that widens where it is bright).
+			// PhosphorMask 0..1: the stripes of red, green and blue. Curve 0..1: the glass bulges.
+			// DotCrawl 0..1: composite video's creeping dots and rainbows along colour edges.
+			float Crisp = 0.0f;
+			float PhosphorMask = 0.0f;
+			float Curve = 0.0f;
+			float DotCrawl = 0.0f;
+			// ScanPitch: screen pixels to a scanline, over a picture that keeps all its detail
+			// (Downscale 1); 0 = the picture's own lines.
+			float ScanPitch = 0.0f;
 
 			bool IsNeutral() const;
 		};

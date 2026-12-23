@@ -115,6 +115,8 @@ namespace Game::Racing
 
 		std::vector<Vertex>& Vertices() { return vertices; }
 
+		const std::vector<Vertex>& Vertices() const { return vertices; }
+
 		Engine::ProceduralMeshes::MeshData ToMeshData() const
 		{
 			Engine::ProceduralMeshes::MeshData mesh;

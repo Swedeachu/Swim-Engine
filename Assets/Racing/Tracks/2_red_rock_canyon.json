@@ -1,0 +1,112 @@
+{
+	"name": "Red Rock Canyon",
+	"region": "Badlands",
+	"scenery": "canyon",
+	"seed": 37,
+	"lanesPerSide": 2,
+	"laneWidth": 4.3,
+	"start": 14.4,
+	"look": {
+		"zenith": [0.05, 0.24, 0.8],
+		"horizon": [0.86, 0.66, 0.46],
+		"sun": [13, 10.4, 6.8],
+		"sunElevation": 46,
+		"sunAzimuth": 200,
+		"sunStrength": 1.0,
+		"fill": 0.9,
+		"haze": [0.86, 0.58, 0.36],
+		"hazeDensity": 0.00045,
+		"ground": [0.72, 0.38, 0.2],
+		"wall": [0.62, 0.4, 0.28],
+		"accent": [1, 0.85, 0.2],
+		"exposure": 0.25,
+		"saturation": 1.16,
+		"temperature": 9,
+		"clouds": 0.22
+	},
+	"corners": [
+		[-750, 150, 0, 160],
+		[-700, -300, 4, 170],
+		[-380, -480, 12, 140],
+		[-120, -300, 20, 115],
+		[120, -420, 28, 120],
+		[570, -630, 35, 160],
+		[760, -400, 38, 150],
+		[760, -60, 33, 130],
+		[480, 60, 24, 95],
+		[330, -120, 18, 85],
+		[60, -60, 12, 110],
+		[60, 220, 8, 110],
+		[420, 330, 14, 120],
+		[640, 520, 10, 105],
+		[380, 700, 4, 130],
+		[-180, 455, 0, 400],
+		[-470, 325, 0, 150]
+	],
+	"jumps": [
+		{"at": 4.235, "height": 4.0, "gap": 36, "piece": "train", "name": "GHOST TRAIN"},
+		{"at": 15.45}
+	],
+	"tunnelName": "DEAD MANS MINE",
+	"tunnels": [
+		{"from": 6.4, "to": 6.62}
+	],
+	"boards": [[480, -187], [378, 588], [988, -558], [944, 178], [-277, -500], [-48, -482], [-196, 437], [-632, -349], [562, -585], [425, 9], [317, 662]],
+	"targets": [{"at": [333, -115], "name": "RATTLER TURN"}, {"at": [569, 570], "name": "GOLD RUSH"}, {"at": [-111, -307], "name": "VULTURE BEND"}],
+	"shortcuts": [
+		{"style": "dirt", "from": 6.66, "to": 9.35, "via": [[697, -92], [590, -140], [440, -215]]},
+		{"style": "dirt", "from": 12.3, "to": 14.35, "via": [[480, 490], [370, 590]]}
+	],
+	"roads": [
+		{"from": 4.70, "to": 13.441, "via": [[800, -735], [1115, -439], [1067, -29], [840, 322]], "radius": 120},
+		{"from": 0.803, "via": [[-697, -324], [-686, -426], [-673, -539]], "radius": 120},
+		{"from": 9.674, "via": [[37, -55], [-63, -33], [-174, -8]], "radius": 120},
+		{"from": 16.689, "via": [[-759, 144], [-846, 90], [-943, 30]], "radius": 120},
+		{"from": 1.756, "to": 4.015, "via": [[-314, -504], [-157, -529], [-19, -455]], "radius": 120}
+	],
+	"routes": [
+		{"name": "Rimrock", "roads": [0]},
+		{"name": "Dust Bowl", "roads": [4]}
+	],
+	"zones": [
+		{"from": 0.1, "to": 1.0, "kind": "open", "side": "both"},
+		{"from": 1.2, "to": 2.9, "kind": "cliff", "side": "left"},
+		{"from": 2.3, "to": 2.9, "kind": "cliff", "side": "right"},
+		{"from": 3.2, "to": 3.9, "kind": "cliff", "side": "left"},
+		{"from": 5.2, "to": 6.8, "kind": "cliff", "side": "left"},
+		{"from": 7.2, "to": 8.6, "kind": "cliff", "side": "left"},
+		{"from": 10, "to": 11.6, "kind": "cliff", "side": "right"},
+		{"from": 12.5, "to": 14.0, "kind": "cliff", "side": "left"},
+		{"from": 14.1, "to": 15.9, "kind": "open", "side": "both"}
+	],
+	"water": [
+		{"points": [[230, -2200, -6], [246, -900, -8], [243, -478, -10], [236, -330, -12], [120, -220, -14], [-180, -90, -18], [-480, -40, -22], [-735, -60, -22], [-2200, 0, -26]], "width": 46, "bank": 9, "depth": 3}
+	],
+	"hills": [
+		{"at": [-480, 200], "radius": 120, "height": 46, "steep": 1},
+		{"at": [250, 480], "radius": 100, "height": 60, "steep": 1},
+		{"at": [560, 250], "radius": 95, "height": 52, "steep": 1},
+		{"at": [950, 150], "radius": 170, "height": 95, "steep": 1},
+		{"at": [-150, -650], "radius": 190, "height": 90, "steep": 1},
+		{"at": [-1000, -400], "radius": 190, "height": 110, "steep": 1},
+		{"at": [-900, 520], "radius": 180, "height": 80, "steep": 1},
+		{"at": [0, 900], "radius": 170, "height": 90, "steep": 1},
+		{"at": [700, 850], "radius": 190, "height": 120, "steep": 1},
+		{"at": [800, -760], "radius": 210, "height": 130, "steep": 1},
+		{"at": [580, -250], "radius": 80, "height": 44, "steep": 1},
+		{"at": [-160, 330], "radius": 90, "height": 54, "steep": 1}
+	],
+	"landmarks": [
+		{"kind": "train", "path": [[243, -1500, 0], [243, -900, 0], [243, -478, 0], [243, 0, 0], [247, 470, 0]], "speed": 26, "size": 2.0},
+		{"kind": "watertower", "at": [-560, 430], "size": 1.0},
+		{"kind": "gasstation", "at": [-90, 520], "yaw": 14},
+		{"kind": "balloon", "path": [[-300, 100, 120], [200, 0, 150], [300, 500, 130], [-200, 400, 120]], "speed": 3},
+		{"kind": "balloon", "path": [[-800, 300, 160], [-300, -700, 180], [600, -700, 170], [900, 400, 150]], "speed": 3, "size": 1.2},
+		{"kind": "arch", "at": [-640, -40], "yaw": 40, "size": 1.0},
+		{"kind": "turbine", "at": [980, -250]},
+		{"kind": "turbine", "at": [1010, -420]},
+		{"kind": "turbine", "at": [950, -80]}
+	],
+	"relief": {"rough": 4.5, "rise": 34, "from": 40, "to": 380, "horizon": 170, "sharp": 0.05},
+	"photo": 1602
+}

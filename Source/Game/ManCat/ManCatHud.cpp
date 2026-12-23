@@ -313,6 +313,13 @@ namespace Game::ManCat
 		}
 
 		UiDocument& doc = *hud;
+
+		if (UiStyle page = doc.GetStyle(nodes.Root); page.Visible == GetSession().HideHud)
+		{
+			page.Visible = !page.Visible;
+			doc.SetStyle(nodes.Root, page);
+		}
+
 		const Ui::FontSet& type = Ui::GetFonts(*render->Ui);
 		const Player& p = player;
 		const bool fighting = InFight();

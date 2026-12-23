@@ -15,12 +15,16 @@
 #include "Materials/StandardMaterialParameters.slang"
 #include "Materials/StandardPbr.slang"
 #include "PathTracing/RtRecords.slang"
+#include "Features/RainSurface.slang"
+#include "Features/WaterSurface.slang"
+#include "Features/LandSurface.slang"
+#include "Features/PaintSurface.slang"
 
 struct PathTraceView
 {
-	float4 InverseViewProjection[4]; // Rows; unjittered.
+	float4 InverseViewProjection[4]; // Rows; unjittered. To places as seen from the camera (it is the origin).
 	float4 CameraPosition;			 // xyz; w: environment rotation.
-	float4 Jitter;					 // xy: the raster's NDC jitter; zw: unused.
+	float4 Jitter;					 // xy: the raster's NDC jitter; zw: rain wetness, puddles.
 	float4 Ambient;					 // rgb: constant ambient (RenderSettings::Ambient); w: environment intensity.
 	uint Width;
 	uint Height;
@@ -36,8 +40,12 @@ struct PathTraceView
 	float SkyIntensity;
 	uint MaxLightHistory;
 	uint EnvironmentMip;
-	uint Reserved0;
-	uint Reserved1;
+	float RainRate;
+	float RainSeconds;
+	float TextureBias;
+	float CameraStep;
+	float Reserved0;
+	float Reserved1;
 };
 
 static const uint PathTraceFlagKeepRaster = 1u << 0;
@@ -83,6 +91,10 @@ static const uint DebugIndirect = 5;
 // The raster frame, for the denoiser's guides where it is kept (beyond the traced scene).
 [[vk::binding(25, 0)]] Texture2D<float4> RasterColor;
 [[vk::binding(26, 0)]] Texture2D<float4> RasterNormal; // World shading normal; a: roughness.
+
+// Which lights matter from here (GuideLights in FrameRendererPathTracing.cpp): [0] picks, [1] local
+// lights, [2] last frame's lights; then the picks, every light's chance, and where last frame's went.
+[[vk::binding(27, 0)]] StructuredBuffer<uint> LightGuide;
 
 // A surface map's full emissive strength glows like a light level 15 block of the palette.
 static const float VoxelEmissiveMapScale = 6.0;
@@ -147,8 +159,12 @@ float3 OffsetRay(float3 p, float3 n)
 	const int3 offset = int3(intScale * n);
 	const float3 pi = float3(asfloat(asint(p.x) + (p.x < 0 ? -offset.x : offset.x)), asfloat(asint(p.y) + (p.y < 0 ? -offset.y : offset.y)),
 		asfloat(asint(p.z) + (p.z < 0 ? -offset.z : offset.z)));
-	return float3(abs(p.x) < origin ? p.x + floatScale * n.x : pi.x, abs(p.y) < origin ? p.y + floatScale * n.y : pi.y,
+	const float3 fine = float3(abs(p.x) < origin ? p.x + floatScale * n.x : pi.x, abs(p.y) < origin ? p.y + floatScale * n.y : pi.y,
 		abs(p.z) < origin ? p.z + floatScale * n.z : pi.z);
+	// It steps by each axis' own precision: next to nothing upwards from a road at height 0 far out
+	// in the world, where the errors of the other two axes put the start below the road (black specks).
+	const float least = 4.0e-4 + 4.0e-6 * max(abs(p.x), max(abs(p.y), abs(p.z)));
+	return dot(fine - p, n) < least ? p + n * least : fine;
 }
 
 void BuildBasis(float3 n, out float3 t, out float3 b)
@@ -205,6 +221,16 @@ struct HitSurface
 	bool Masked; // The alpha test rejected the texel.
 };
 
+// The mip of a texture on a surface with `spread` uv units to the ray's footprint.
+float MipFor(uint texture, float spread, float bias)
+{
+	uint width;
+	uint height;
+	uint levels;
+	Textures[NonUniformResourceIndex(texture)].GetDimensions(0, width, height, levels);
+	return clamp(log2(max(spread * float(max(width, height)), 1.0e-8)) + bias, 0.0, float(levels - 1));
+}
+
 float4 SampleBindless(StandardMaterialParameters m, uint texture, float2 uv, float lod)
 {
 	return Textures[NonUniformResourceIndex(texture)].SampleLevel(Samplers[NonUniformResourceIndex(StandardMaterialSamplerIndex(m))], uv, lod);
@@ -244,6 +270,7 @@ HitSurface ResolveHit(TriangleFetch f, float3x4 objectToWorld, float3x4 worldToO
 	const float3 p0 = TransformPoint(objectToWorld, f.V[0].Position);
 	const float3 p1 = TransformPoint(objectToWorld, f.V[1].Position);
 	const float3 p2 = TransformPoint(objectToWorld, f.V[2].Position);
+	s.Position = p0 * f.Bary.x + p1 * f.Bary.y + p2 * f.Bary.z; // Closer to the triangle than along the ray.
 	float3 geometric = normalize(cross(p1 - p0, p2 - p0));
 	const float3 objectNormal = RtUnpackOct(f.V[0].Normal) * f.Bary.x + RtUnpackOct(f.V[1].Normal) * f.Bary.y + RtUnpackOct(f.V[2].Normal) * f.Bary.z;
 	float3 normal = normalize(mul(objectNormal, (float3x3)worldToObject));
@@ -315,19 +342,72 @@ HitSurface ResolveHit(TriangleFetch f, float3x4 objectToWorld, float3x4 worldToO
 	float4 rows[7] = Materials[f.Instance.Material].Rows;
 	const StandardMaterialParameters m = StandardMaterialFromRows(rows);
 	StandardPbrTexels texels;
-	texels.BaseColor = SampleBindless(m, m.BaseColorTexture, uv, lod);
-	texels.MetallicRoughness = SampleBindless(m, m.MetallicRoughnessTexture, uv, lod).rgb;
+	// The footprint on the surface in uv units, longer at grazing angles (the mean of both axes).
+	const float2 euv1 = f.V[1].Uv - f.V[0].Uv;
+	const float2 euv2 = f.V[2].Uv - f.V[0].Uv;
+	const float worldFootprint = footprint * rsqrt(max(abs(dot(geometric, direction)), 0.05));
+	const float spread = worldFootprint * sqrt(abs(euv1.x * euv2.y - euv1.y * euv2.x) / max(length(cross(p1 - p0, p2 - p0)), 1.0e-12));
+	const float bias = lod < -50.0 ? lod + 100.0 : lod; // Below -50: the camera's own ray (see computeMain).
+	const float colorLod = MipFor(m.BaseColorTexture, spread, bias);
+	texels.BaseColor = SampleBindless(m, m.BaseColorTexture, uv, colorLod);
+	if ((m.Flags & StandardMaterialFlagLand) != 0)
+	{
+		const LandMix land = LandOn(s.Position, normal, length(s.Position - Views[0].CameraPosition.xyz));
+		const float landLod = MipFor(m.BaseColorTexture, worldFootprint / max(m.AlphaCutoff, 0.01), bias);
+		float3 color = float3(0.0, 0.0, 0.0);
+		for (int plane = 0; plane < 3; ++plane)
+		{
+			if (land.Planes[plane] > 0.0)
+			{
+				color += land.Planes[plane] * lerp(SampleBindless(m, m.BaseColorTexture, LandUv(s.Position, plane, m.AlphaCutoff, false), landLod).rgb,
+					SampleBindless(m, m.BaseColorTexture, LandUv(s.Position, plane, m.AlphaCutoff, true), max(landLod - 2.1, 0.0)).rgb, land.Large);
+			}
+		}
+		texels.BaseColor.rgb = color * land.Shade;
+	}
+	texels.MetallicRoughness = SampleBindless(m, m.MetallicRoughnessTexture, uv, MipFor(m.MetallicRoughnessTexture, spread, max(bias, 0.0))).rgb;
 	texels.HasNormal = m.NormalTexture != 0;
-	texels.TangentNormal = texels.HasNormal ? SampleBindless(m, m.NormalTexture, uv, lod).rgb * 2.0 - 1.0 : float3(0.0, 0.0, 1.0);
+	texels.TangentNormal = texels.HasNormal ? SampleBindless(m, m.NormalTexture, uv, MipFor(m.NormalTexture, spread, max(bias, 0.35))).rgb * 2.0 - 1.0 : float3(0.0, 0.0, 1.0);
 	texels.Occlusion = 1.0; // Traced visibility replaces baked occlusion.
-	texels.Emissive = SampleBindless(m, m.EmissiveTexture, uv, lod).rgb;
+	texels.Emissive = SampleBindless(m, m.EmissiveTexture, uv, MipFor(m.EmissiveTexture, spread, bias)).rgb;
 	const float3 objectTangent = RtUnpackOct(f.V[0].Tangent) * f.Bary.x + RtUnpackOct(f.V[1].Tangent) * f.Bary.y + RtUnpackOct(f.V[2].Tangent) * f.Bary.z;
 	float3 tangent = TransformDirection(objectToWorld, objectTangent);
 	tangent = normalize(tangent - normal * dot(normal, tangent) + float3(1.0e-20, 0.0, 0.0));
 	const float sign = (f.V[0].Material & RtVertexTangentSign) != 0 ? -1.0 : 1.0;
 	const float3 bitangent = cross(normal, tangent) * sign;
 	// The normal already faces the viewer, so the material sees a front face.
-	const StandardPbrSurface surface = StandardPbrResolve(m, texels, normal, tangent, bitangent, true);
+	StandardPbrSurface surface = StandardPbrResolve(m, texels, normal, tangent, bitangent, true);
+	if (texels.HasNormal)
+	{
+		// Bumps too fine for the ray are averaged into a shorter normal: what they lose in shape the
+		// surface gains in roughness (Toksvig), or wet asphalt glitters like broken glass.
+		const float len = clamp(length(texels.TangentNormal), 0.3, 1.0);
+		const float spreadOut = min((1.0 - len * len) / (len * (3.0 - len * len)) * m.NormalScale * m.NormalScale, 0.3);
+		const float alpha = surface.PerceptualRoughness * surface.PerceptualRoughness;
+		surface.PerceptualRoughness = sqrt(sqrt(saturate(alpha * alpha + spreadOut)));
+	}
+	if ((m.Flags & StandardMaterialFlagCarPaint) != 0)
+	{
+		// `lod` is counted in texels of the palette texture.
+		surface.BaseColor = PaintOnSurface(surface.BaseColor, texels.MetallicRoughness.r, m.EmissiveShade, surface.Normal, -direction, uv, exp2(colorLod) / 512.0);
+	}
+	if ((m.Flags & StandardMaterialFlagWater) != 0)
+	{
+		const WaterSurface water = WaterOnSurface(surface.BaseColor, surface.PerceptualRoughness, surface.Normal, tangent, bitangent, uv, Views[0].RainSeconds,
+			m.NormalScale, m.AlphaCutoff, length(s.Position - Views[0].CameraPosition.xyz));
+		surface.BaseColor = water.BaseColor;
+		surface.PerceptualRoughness = water.Roughness;
+		surface.Normal = water.Normal;
+	}
+	if (Views[0].Jitter.z > 0.0 && (m.Flags & (StandardMaterialFlagRainWorld | StandardMaterialFlagRainBody)) != 0)
+	{
+		const RainWet wet = RainOnSurface(surface.BaseColor, surface.PerceptualRoughness, surface.Normal, surface.Metallic, 1.0, normal, s.Position, uv,
+			(m.Flags & StandardMaterialFlagRainBody) != 0, float4(Views[0].Jitter.z, Views[0].RainRate, Views[0].RainSeconds, Views[0].Jitter.w),
+			length(s.Position - Views[0].CameraPosition.xyz));
+		surface.BaseColor = wet.BaseColor;
+		surface.PerceptualRoughness = wet.Roughness;
+		surface.Normal = wet.Normal;
+	}
 	s.Normal = dot(surface.Normal, geometric) > 0.0 ? surface.Normal : normal;
 	s.BaseColor = surface.BaseColor;
 	s.Metallic = surface.Metallic;
@@ -534,19 +614,24 @@ Reservoir EmptyReservoir()
 	return r;
 }
 
-uint4 PackReservoir(Reservoir r)
+// Kept for the next frame: the light (counted from the first local one), its contribution weight
+// W = WeightSum / (M p_hat), how many it stands for, and the surface it was picked on.
+uint4 PackReservoir(Reservoir r, float distance, float3 normal)
 {
-	return uint4(r.Light, asuint(r.WeightSum), asuint(r.M), asuint(r.TargetPdf));
+	const float w = r.M > 0.0 && r.TargetPdf > 0.0 ? r.WeightSum / (r.M * r.TargetPdf) : 0.0;
+	const uint3 n = uint3(round(saturate(normal * 0.5 + 0.5) * float3(2047.0, 2047.0, 1023.0)));
+	return uint4(r.Light, asuint(w), f32tof16(min(r.M, 60000.0)) | (f32tof16(min(distance, 60000.0)) << 16), n.x | (n.y << 11) | (n.z << 22));
 }
 
-Reservoir UnpackReservoir(uint4 v)
+// The local light a proposal picks, and its chance.
+uint PickLight(uint count, float u, out float chance)
 {
-	Reservoir r;
-	r.Light = v.x;
-	r.WeightSum = asfloat(v.y);
-	r.M = asfloat(v.z);
-	r.TargetPdf = asfloat(v.w);
-	return r;
+	const uint picks = LightGuide[0];
+	const float everywhere = 0.3;
+	const uint light = u < everywhere ? min(uint(u / everywhere * float(count)), count - 1u)
+									  : LightGuide[4u + min(uint((u - everywhere) / (1.0 - everywhere) * float(picks)), picks - 1u)];
+	chance = asfloat(LightGuide[4u + picks + light]);
+	return light;
 }
 
 float3 LocalLightContribution(HitSurface s, float3 v, uint row, out float3 direction, out float distance)
@@ -560,7 +645,14 @@ float3 LocalLightContribution(HitSurface s, float3 v, uint row, out float3 direc
 	{
 		return float3(0.0, 0.0, 0.0);
 	}
-	return Brdf(s, v, direction) * sample.Radiance;
+	// A lamp has a size: right beside one (the exhaust's flame at the bumper) light does not grow
+	// without end, and a polished surface mirrors a lamp, not a point.
+	static const float LampRadius = 0.15;
+	HitSurface seen = s;
+	const float alpha = GgxAlpha(s);
+	seen.Roughness = sqrt(saturate(alpha + LampRadius / (2.0 * max(distance, LampRadius))));
+	const float grown = saturate(distance * distance / (4.0 * LampRadius * LampRadius));
+	return Brdf(seen, v, direction) * sample.Radiance * grown;
 }
 
 float3 DirectLight(PathTraceView view, HitSurface s, float3 v, inout Rng rng, uint2 pixel, bool primary, bool clamp)
@@ -617,7 +709,7 @@ float3 DirectLight(PathTraceView view, HitSurface s, float3 v, inout Rng rng, ui
 		}
 		if (primary && (view.Flags & PathTraceFlagTemporalLights) != 0)
 		{
-			Reservoirs[pixel.y * view.Width + pixel.x] = PackReservoir(EmptyReservoir());
+			Reservoirs[pixel.y * view.Width + pixel.x] = PackReservoir(EmptyReservoir(), 0.0, float3(0.0, 1.0, 0.0));
 		}
 		return sum;
 	}
@@ -625,19 +717,44 @@ float3 DirectLight(PathTraceView view, HitSurface s, float3 v, inout Rng rng, ui
 	// Resampled importance sampling over uniformly chosen candidates.
 	Reservoir reservoir = EmptyReservoir();
 	const uint candidates = max(view.LightCandidates, 1u);
-	const float sourcePdf = 1.0 / float(header.LocalCount);
+	const uint localCount = min(header.LocalCount, LightGuide[1]);
+	if (localCount == 0 || LightGuide[0] == 0)
+	{
+		return sum;
+	}
 	for (uint c = 0; c < candidates; ++c)
 	{
-		const uint row = header.FirstLocalRow + min(uint(rng.Next() * float(header.LocalCount)), header.LocalCount - 1u);
+		float chance;
+		const uint row = header.FirstLocalRow + PickLight(localCount, rng.Next(), chance);
 		float3 l;
 		float d;
 		const float target = Luminance(LocalLightContribution(s, v, row, l, d));
-		reservoir.Update(row, target / sourcePdf, target, 1.0, rng);
+		reservoir.Update(row, target / max(chance, 1.0e-6), target, 1.0, rng);
+	}
+
+	// Whether this frame's pick is seen from here counts before it joins the earlier ones. Left for
+	// after, a lamp behind a wall stayed picked for many frames and its pixels black: specks.
+	bool seen = false;
+	if (primary && reservoir.WeightSum > 0.0)
+	{
+		float3 l;
+		float d;
+		LocalLightContribution(s, v, reservoir.Light, l, d);
+		seen = Visible(origin, l, max(d - 1.0e-3, 0.0));
+		if (!seen)
+		{
+			reservoir.WeightSum = 0.0;
+			reservoir.TargetPdf = 0.0;
+			reservoir.Light = 0xFFFFFFFFu;
+		}
 	}
 
 	const uint pixelIndex = pixel.y * view.Width + pixel.x;
+	// No light stands for more than all of them.
+	const float mostWeight = float(localCount) / 0.3;
 	if (primary && (view.Flags & PathTraceFlagTemporalLights) != 0)
 	{
+		const float here = length(s.Position - view.CameraPosition.xyz);
 		if ((view.Flags & PathTraceFlagLightHistory) != 0)
 		{
 			const float2 uv = (float2(pixel) + 0.5) / float2(view.Width, view.Height);
@@ -645,21 +762,43 @@ float3 DirectLight(PathTraceView view, HitSurface s, float3 v, inout Rng rng, ui
 			if (all(previousUv >= 0.0) && all(previousUv < 1.0))
 			{
 				const uint2 previousPixel = min(uint2(previousUv * float2(view.Width, view.Height)), uint2(view.Width - 1, view.Height - 1));
-				Reservoir previous = UnpackReservoir(PreviousReservoirs[previousPixel.y * view.Width + previousPixel.x]);
-				const uint rows = header.FirstLocalRow + header.LocalCount;
-				if (previous.Light >= header.FirstLocalRow && previous.Light < rows && previous.M > 0.0 && previous.TargetPdf > 0.0)
+				const uint4 previous = PreviousReservoirs[previousPixel.y * view.Width + previousPixel.x];
+				const uint previousCount = LightGuide[2];
+				const float previousM = min(f16tof32(previous.z & 0xFFFFu), float(view.MaxLightHistory) * float(candidates));
+				const float previousDistance = f16tof32(previous.z >> 16);
+				const float3 previousNormal = float3(float(previous.w & 2047u) / 2047.0, float((previous.w >> 11) & 2047u) / 2047.0, float(previous.w >> 22) / 1023.0) * 2.0 - 1.0;
+				// Another surface's choice says nothing about this one.
+				const bool sameSurface = dot(previousNormal, s.Normal) > 0.85 && abs(previousDistance - here) < 0.06 * here + 0.1 + view.CameraStep;
+				const uint moved = previous.x < previousCount ? LightGuide[4u + LightGuide[0] + LightGuide[1] + previous.x] : 0xFFFFFFFFu;
+				const float w = min(asfloat(previous.y), mostWeight);
+				if (sameSurface && previousM > 0.0 && (previous.x == 0xFFFFFFFFu || w <= 0.0))
 				{
-					previous.M = min(previous.M, float(view.MaxLightHistory) * float(candidates));
+					reservoir.M += previousM; // It found none: that counts as well.
+				}
+				else if (sameSurface && moved < localCount && previousM > 0.0)
+				{
 					float3 l;
 					float d;
-					const float target = Luminance(LocalLightContribution(s, v, previous.Light, l, d));
-					// The previous reservoir's contribution weight W = WeightSum / (M p_hat), re-targeted here.
-					const float w = previous.WeightSum / (previous.M * previous.TargetPdf);
-					reservoir.Update(previous.Light, target * w * previous.M, target, previous.M, rng);
+					const uint row = header.FirstLocalRow + moved;
+					const float target = Luminance(LocalLightContribution(s, v, row, l, d));
+					if (reservoir.Update(row, target * w * previousM, target, previousM, rng))
+					{
+						seen = false; // This one has to be looked for again.
+					}
 				}
 			}
 		}
-		Reservoirs[pixelIndex] = PackReservoir(reservoir);
+		if (!seen && reservoir.Light != 0xFFFFFFFFu && reservoir.TargetPdf > 0.0)
+		{
+			float3 l;
+			float d;
+			LocalLightContribution(s, v, reservoir.Light, l, d);
+			seen = Visible(origin, l, max(d - 1.0e-3, 0.0));
+			reservoir.WeightSum = seen ? reservoir.WeightSum : 0.0;
+		}
+		Reservoir kept = reservoir;
+		kept.Light = reservoir.Light != 0xFFFFFFFFu ? reservoir.Light - header.FirstLocalRow : 0xFFFFFFFFu;
+		Reservoirs[pixelIndex] = PackReservoir(kept, here, s.Normal);
 	}
 
 	if (reservoir.Light != 0xFFFFFFFFu && reservoir.TargetPdf > 0.0)
@@ -667,14 +806,15 @@ float3 DirectLight(PathTraceView view, HitSurface s, float3 v, inout Rng rng, ui
 		float3 l;
 		float d;
 		const float3 f = LocalLightContribution(s, v, reservoir.Light, l, d);
-		const float w = reservoir.WeightSum / (reservoir.M * reservoir.TargetPdf);
-		if (any(f > 0.0) && Visible(origin, l, max(d - 1.0e-3, 0.0)))
+		const float w = min(reservoir.WeightSum / (reservoir.M * reservoir.TargetPdf), mostWeight);
+		if (any(f > 0.0) && (seen || (!primary && Visible(origin, l, max(d - 1.0e-3, 0.0)))))
 		{
 			float3 contribution = f * w;
-			if (clamp)
+			if (view.IndirectClamp > 0.0 && (view.Flags & PathTraceFlagReference) == 0)
 			{
+				const float most = clamp ? view.IndirectClamp : view.IndirectClamp * 4.0;
 				const float lum = Luminance(contribution);
-				contribution *= lum > view.IndirectClamp ? view.IndirectClamp / lum : 1.0;
+				contribution *= lum > most ? most / lum : 1.0;
 			}
 			sum += contribution;
 		}
@@ -684,6 +824,8 @@ float3 DirectLight(PathTraceView view, HitSurface s, float3 v, inout Rng rng, ui
 
 // ---- Main -------------------------------------------------------------------------------
 
+// Relative to the camera. The difference of two world positions far from the origin has too few
+// digits left for a direction: the rays would miss their pixels.
 float3 Unproject(PathTraceView view, float2 ndc, float depth)
 {
 	const float4 p = float4(ndc, depth, 1.0);
@@ -722,10 +864,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const float2 ndc = float2((float(pixel.x) + 0.5) / float(view.Width) * 2.0 - 1.0, 1.0 - (float(pixel.y) + 0.5) / float(view.Height) * 2.0) -
 		view.Jitter.xy;
 	const float3 camera = view.CameraPosition.xyz;
-	const float3 nearPoint = Unproject(view, ndc, 1.0);
-	const float3 direction = normalize(nearPoint - camera);
+	const float3 direction = normalize(Unproject(view, ndc, 1.0));
 	// The angle one pixel spans: the primary ray's cone.
-	const float pixelSpread = length(normalize(Unproject(view, ndc + float2(0.0, 2.0 / float(view.Height)), 1.0) - camera) - direction);
+	const float pixelSpread = length(normalize(Unproject(view, ndc + float2(0.0, 2.0 / float(view.Height)), 1.0)) - direction);
 	const float rasterDepth = Depth[pixel];
 	const bool reference = (view.Flags & PathTraceFlagReference) != 0;
 
@@ -743,7 +884,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		}
 		else
 		{
-			const float rasterDistance = length(Unproject(view, ndc, rasterDepth) - camera);
+			const float rasterDistance = length(Unproject(view, ndc, rasterDepth));
 			const float window = max(0.02 * rasterDistance, 0.05);
 			primary = TraceRange(camera, direction, max(rasterDistance - window, 0.0), rasterDistance + window);
 			keep = !primary.Found;
@@ -781,14 +922,14 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		}
 		if ((view.Flags & PathTraceFlagTemporalLights) != 0)
 		{
-			Reservoirs[pixel.y * view.Width + pixel.x] = PackReservoir(EmptyReservoir());
+			Reservoirs[pixel.y * view.Width + pixel.x] = PackReservoir(EmptyReservoir(), 0.0, float3(0.0, 1.0, 0.0));
 		}
 		return;
 	}
 
 	const TriangleFetch first = FetchTriangle(primary.Instance, primary.Primitive, primary.Barycentrics);
 	const HitSurface firstSurface =
-		ResolveHit(first, primary.ObjectToWorld, primary.WorldToObject, camera, direction, primary.T, primary.FrontFace, 0.0, primary.T * pixelSpread);
+		ResolveHit(first, primary.ObjectToWorld, primary.WorldToObject, camera, direction, primary.T, primary.FrontFace, -100.0 + view.TextureBias, primary.T * pixelSpread);
 	Surface[pixel] = float4(firstSurface.Normal, primary.T);
 	DiffuseAlbedo[pixel] = float4(firstSurface.BaseColor * (1.0 - firstSurface.Metallic), 1.0);
 	SpecularAlbedo[pixel] = float4(SpecularReflectance(firstSurface, -direction), 1.0);
@@ -896,7 +1037,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		total += view.DebugView == DebugDirect ? direct : view.DebugView == DebugIndirect ? indirect : radiance + direct + indirect;
 	}
 
-	Radiance[pixel] = float4(total / float(samples), 1.0);
+	// One bad number would spread through the denoiser's history and stay there.
+	total /= float(samples);
+	total = any(isnan(total)) || any(isinf(total)) ? float3(0.0, 0.0, 0.0) : clamp(total, 0.0, 4000.0);
+	Radiance[pixel] = float4(total, 1.0);
 
 	// The path took the diffuse lobe first: one ray along a specular sample gives the denoiser the
 	// reflection's distance (smooth surfaces only; rough ones blur it out anyway).

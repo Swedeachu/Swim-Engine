@@ -11,6 +11,10 @@
 // optional IBL + emission. Mirrors ForwardPlus::Shade; bindings and lighting come from
 // ForwardFrame.slang (ForwardPlusDrawBindings).
 #include "Resources/DrawIndex.slang"
+#include "Features/RainSurface.slang"
+#include "Features/WaterSurface.slang"
+#include "Features/LandSurface.slang"
+#include "Features/PaintSurface.slang"
 
 #ifndef FORWARD_TRANSPARENT
 #define FORWARD_TRANSPARENT 0
@@ -226,6 +230,8 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	// Derivatives before any discard (uniform control flow): the glint's texture layers.
 	const float2 uvDx = ddx(input.Uv);
 	const float2 uvDy = ddy(input.Uv);
+	const float3 worldDx = ddx(input.WorldPosition);
+	const float3 worldDy = ddy(input.WorldPosition);
 	// ForwardPlus::BuildFrame: the rasterizer's facing, corrected for mirroring transforms.
 	const bool frontFacing = rasterFrontFacing != ((input.Flags & 1u) != 0u);
 	// Also after the depth prepass: the prepass wrote no depth where it rejected a culled
@@ -250,6 +256,27 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	texels.Emissive = ForwardMaterialTexel(material, material.EmissiveTexture, input.Uv, uvDx, uvDy).rgb;
 
 	const float3 normal = normalize(input.Normal);
+	[branch] if ((material.Flags & StandardMaterialFlagLand) != 0u)
+	{
+		const LandMix land = LandOn(input.WorldPosition, normal, length(view.CameraPosition - input.WorldPosition));
+		float3 color = float3(0.0, 0.0, 0.0);
+		for (int plane = 0; plane < 3; ++plane)
+		{
+			if (land.Planes[plane] <= 0.0)
+			{
+				continue;
+			}
+			for (int large = 0; large < 2; ++large)
+			{
+				color += land.Planes[plane] * (large != 0 ? land.Large : 1.0 - land.Large) *
+					Textures[NonUniformResourceIndex(material.BaseColorTexture)].SampleGrad(Samplers[NonUniformResourceIndex(material.MaterialSampler)],
+						LandUv(input.WorldPosition, plane, material.AlphaCutoff, large != 0),
+						LandUv(input.WorldPosition + worldDx, plane, material.AlphaCutoff, large != 0) - LandUv(input.WorldPosition, plane, material.AlphaCutoff, large != 0),
+						LandUv(input.WorldPosition + worldDy, plane, material.AlphaCutoff, large != 0) - LandUv(input.WorldPosition, plane, material.AlphaCutoff, large != 0)).rgb;
+			}
+		}
+		texels.BaseColor.rgb = color * land.Shade;
+	}
 	const float3 tangent = normalize(input.Tangent.xyz - normal * dot(normal, input.Tangent.xyz) + float3(1.0e-20, 0.0, 0.0));
 	const float3 bitangent = cross(normal, tangent) * (input.Tangent.w < 0.0 ? -1.0 : 1.0);
 	StandardPbrSurface surface = StandardPbrResolve(material, texels, normal, tangent, bitangent, frontFacing);
@@ -263,6 +290,29 @@ ShadedPixel ShadePixel(VertexOutput input, bool rasterFrontFacing)
 	if (surface.Discard)
 	{
 		discard;
+	}
+	[branch] if ((material.Flags & StandardMaterialFlagCarPaint) != 0u)
+	{
+		surface.BaseColor = PaintOnSurface(surface.BaseColor, texels.MetallicRoughness.r, material.EmissiveShade, surface.Normal,
+			normalize(view.CameraPosition - input.WorldPosition), input.Uv, max(length(uvDx), length(uvDy)));
+	}
+	[branch] if ((material.Flags & StandardMaterialFlagWater) != 0u)
+	{
+		const WaterSurface water = WaterOnSurface(surface.BaseColor, surface.PerceptualRoughness, surface.Normal, tangent, bitangent, input.Uv, view.Rain.z,
+			material.NormalScale, material.AlphaCutoff, length(view.CameraPosition - input.WorldPosition));
+		surface.BaseColor = water.BaseColor;
+		surface.PerceptualRoughness = water.Roughness;
+		surface.Normal = water.Normal;
+	}
+	[branch] if (view.Rain.x > 0.0 && (material.Flags & (StandardMaterialFlagRainWorld | StandardMaterialFlagRainBody)) != 0u)
+	{
+		const RainWet wet = RainOnSurface(surface.BaseColor, surface.PerceptualRoughness, surface.Normal, surface.Metallic, surface.Occlusion,
+			frontFacing ? normal : -normal, input.WorldPosition, input.Uv, (material.Flags & StandardMaterialFlagRainBody) != 0u, view.Rain,
+			length(view.CameraPosition - input.WorldPosition));
+		surface.BaseColor = wet.BaseColor;
+		surface.PerceptualRoughness = wet.Roughness;
+		surface.Normal = wet.Normal;
+		surface.Occlusion = wet.Occlusion;
 	}
 	if (material.GlintIntensity > 0.0 && view.Glint.Source.x != GlintModeOff)
 	{

@@ -33,13 +33,11 @@ namespace Game::Racing
 	const RaceFontSet& RaceFonts(const Engine::UiRuntime& ui);
 
 	// The HUD and menu art, procedural textures registered once by name: a worn dark panel,
-	// an 8-frame flame sheet (frames stacked top to bottom) and hazard stripes.
+	// hazard stripes and signs. (The boost bar has its own: BoostMeter.)
 	inline constexpr const char* GrungeTextureName = "Racing/HudGrunge";
-	inline constexpr const char* FlameTextureName = "Racing/HudFlame";
 	inline constexpr const char* HazardTextureName = "Racing/Hazard";
 	inline constexpr const char* MarkerTextureName = "Racing/RivalMarker"; // Blue down-pointing triangle over rivals.
 	inline constexpr const char* SignTextureName = "Racing/CalloutSign";	   // Yellow diamond crash sign beside callouts.
-	inline constexpr int FlameFrameCount = 8;
 
 	void EnsureRaceArt(Engine::MeshLibrary& meshes);
 

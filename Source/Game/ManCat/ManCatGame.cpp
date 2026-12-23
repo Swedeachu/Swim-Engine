@@ -1,4 +1,6 @@
 #include "Game/ManCat/ManCatGame.h"
+#include "Game/Racing/RaceCommands.h"
+#include "Game/GameGraphics.h"
 
 #include "Game/DemoMenu.h"
 #include "Game/ManCat/ManCatAutopilot.h"
@@ -111,11 +113,15 @@ namespace Game::ManCat
 
 	int ManCatGame::Init()
 	{
+		Racing::LoadTimer timer("man cat");
 		city = PrepareCity();
 		const bool first = look.Enter(*this);
+		const Graphics::FrameScope graphics(*this);
 		night.Enter(*this, *city, first);
+		timer.Mark("sky and weather");
 		materials = EnsureCharacterAssets(*this);
 		cityEntities = SpawnCity(*this, *city);
+		timer.Mark("city");
 		auto* render = GetRenderServices();
 
 		if (render && render->HasRenderer())
@@ -336,6 +342,7 @@ namespace Game::ManCat
 
 	void ManCatGame::Update(double dtIn)
 	{
+		const Graphics::FrameScope graphics(*this);
 		const bool paused = pause.Update(*this);
 		const auto* pad = GetInputSystem();
 		const bool start = pad && pad->IsAnyGamepadButtonDown(Swim::Platform::GamepadButton::Start);

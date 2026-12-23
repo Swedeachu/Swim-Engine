@@ -1,7 +1,11 @@
 #include "Game/Racing/Showreel.h"
 
 #include "Engine/Components/MeshRenderer.h"
+#include "Engine/Jobs/BackgroundTask.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Platform/FileSystem.h"
+#include "Engine/Platform/Thread.h"
+#include "Engine/Runtime/UiRuntime.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
@@ -11,6 +15,8 @@
 #include "Game/Racing/CarModel.h"
 #include "Game/Racing/RaceCommands.h"
 #include "Game/Racing/RacingTextures.h"
+#include "Game/Racing/RacingWork.h"
+#include "Game/Racing/SceneryProps.h"
 #include "Game/Racing/TrackScenery.h"
 #include "Game/Racing/UvMesh.h"
 
@@ -34,9 +40,9 @@ namespace Game::Racing
 		constexpr float KerbWidth = 4.5f;
 		constexpr float FrontX = RoadHalf + KerbWidth; // Building fronts.
 		constexpr float TileLength = 24.0f;
-		constexpr int TileCount = 32;
+		constexpr int TileCount = 46;
 		constexpr float Ring = TileLength * static_cast<float>(TileCount);
-		constexpr float Behind = 140.0f; // Tiles further behind the car than this leap ahead.
+		constexpr float Behind = 480.0f; // Tiles further behind the car than this leap ahead: as far as a camera facing the car sees.
 		constexpr int TrafficCount = 11;
 		constexpr float Lanes[4] = { -1.5f * LaneWidth, -0.5f * LaneWidth, 0.5f * LaneWidth, 1.5f * LaneWidth };
 		constexpr float LoadingShot = 10.0f;
@@ -64,11 +70,6 @@ namespace Game::Racing
 		float Noise(float t, float seed)
 		{
 			return 0.5f * std::sin(t * 13.1f + seed) + 0.3f * std::sin(t * 23.7f + seed * 2.3f) + 0.2f * std::sin(t * 41.3f + seed * 4.1f);
-		}
-
-		bool Valid(Engine::RenderServices& render, std::uint32_t material, const std::string& name)
-		{
-			return material != 0 && render.Materials->FindByName(name) == material;
 		}
 
 		std::uint32_t Hash(std::uint32_t a, std::uint32_t b)
@@ -113,6 +114,196 @@ namespace Game::Racing
 			styleA = 0, styleB = 1, tallest = 3;
 		}
 
+		// Places lined with houses; the others get their own trees, rocks and works.
+		bool IsStreet(Scenery kind) { return kind == Scenery::City || kind == Scenery::Eastern || kind == Scenery::Freeway; }
+
+		struct LandscapeMeshes
+		{
+			UvMesh Facade;
+			UvMesh Rock;
+			UvMesh Leaf;
+			FlatMesh Flat;
+		};
+
+		// Ready to publish, the land's material last: once that is there, all of it is.
+		struct LandscapeParts
+		{
+			std::vector<PreparedMaterial> Materials;
+			std::vector<PreparedMesh> Meshes;
+		};
+
+		LandscapeParts MakeLandscape(const std::string& prefix, const TrackTheme& theme)
+		{
+			LoadTimer timer("loading place, made");
+			LandscapeParts out;
+			out.Materials = PrepareLandscape(prefix, theme);
+			std::reverse(out.Materials.begin(), out.Materials.end());
+			timer.Mark("materials");
+
+			for (int k = 0; k < RoadsideVariants; ++k)
+			{
+				LandscapeMeshes tile;
+				UvMesh unused;
+				PropSink sink;
+				sink.Flat = [&](const glm::vec3&) -> FlatMesh& { return tile.Flat; };
+				sink.Facade = [&](const glm::vec3&) -> UvMesh& { return tile.Facade; };
+				sink.Rock = [&](const glm::vec3&) -> UvMesh& { return tile.Rock; };
+				sink.Leaf = [&](const glm::vec3&) -> UvMesh& { return tile.Leaf; };
+				sink.Sign = sink.Crowd = sink.Screen = [&](const glm::vec3&) -> UvMesh& { return unused; };
+				sink.Move = [](SceneryMover&&) {};
+				sink.Burst = [](const SceneryBurst&) {};
+				sink.Light = [](const glm::vec3&, const glm::vec3&, float, float) { return false; };
+				sink.Ground = [](float, float) { return 0.0f; };
+				sink.Clear = [](const glm::vec3&, float) { return true; };
+				BuildRoadside(theme.Kind, k, sink);
+				tile.Flat.SmoothNormals(38.0f);
+				const std::string name = prefix + std::to_string(k);
+
+				for (const auto& [letter, uv] : { std::pair{ "f", &tile.Facade }, std::pair{ "r", &tile.Rock }, std::pair{ "l", &tile.Leaf } })
+				{
+					if (!uv->Empty())
+					{
+						out.Meshes.push_back({ name + letter, Engine::ProceduralMeshes::ToMeshAsset(uv->ToMeshData()) });
+					}
+				}
+
+				if (tile.Flat.TriangleCount() > 0)
+				{
+					out.Meshes.push_back(PrepareMesh(name + "p", tile.Flat, 2.4f));
+				}
+			}
+
+			return out;
+		}
+
+		std::string PlacePrefix(Scenery kind) { return "Reel/" + std::to_string(static_cast<int>(kind)) + "/"; }
+
+		// The places beside the road, one made at a time.
+		struct LandscapeJob
+		{
+			int Kind = -1;
+			Swim::Jobs::BackgroundTask<LandscapeParts> Task;
+			LandscapeParts Made; // Of Kind, not all published yet.
+			bool Publishing = false;
+			TrackTheme Theme{}; // Of Kind.
+			// On their way to the GPU, of any place, each with its kind.
+			std::vector<std::pair<int, MeshHandle>> Meshes;
+			std::vector<std::pair<int, TextureHandle>> Textures;
+			std::uint64_t Serial = 0; // Of the UI (and renderer) they went to.
+
+			bool Busy() const { return Task.IsActive() || Publishing; }
+		};
+
+		LandscapeJob& LandscapeWork()
+		{
+			static LandscapeJob job;
+			static const bool stops = (AtShutdown([] { job.Task.Stop(); }), true);
+			(void)stops;
+			return job;
+		}
+
+		bool PlaceRegistered(Engine::RenderServices& render, Scenery kind)
+		{
+			return IsStreet(kind) || render.Materials->FindByName(PlacePrefix(kind) + "land") != 0; // 0: there is none.
+		}
+
+		// Goes on making and publishing a place. True once all of it can be drawn.
+		bool WarmPlace(Engine::RenderServices& render, const TrackTheme& theme, double seconds = 0.002)
+		{
+			LandscapeJob& job = LandscapeWork();
+			const int kind = static_cast<int>(theme.Kind);
+
+			// Another renderer has none of what the last one was given.
+			if (const std::uint64_t serial = render.Ui ? render.Ui->GetSerial() : 0; serial != job.Serial)
+			{
+				job.Serial = serial;
+				job.Meshes.clear();
+				job.Textures.clear();
+
+				if (job.Publishing)
+				{
+					job.Publishing = false;
+					job.Made = {};
+				}
+			}
+			const auto start = std::chrono::steady_clock::now();
+			const auto spent = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() > seconds; };
+
+			if (!PlaceRegistered(render, theme.Kind))
+			{
+				if (job.Kind != kind || !job.Busy())
+				{
+					job.Task.Stop();
+					job.Made = {};
+					job.Publishing = false;
+					job.Kind = kind;
+					job.Theme = theme;
+					job.Task.Start("Racing loading place",
+						[prefix = PlacePrefix(theme.Kind), theme](const std::atomic<bool>&)
+						{
+							Swim::Platform::SetCurrentThreadBackground();
+							return MakeLandscape(prefix, theme);
+						});
+				}
+
+				if (!job.Publishing)
+				{
+					if (!job.Task.IsReady())
+					{
+						return false;
+					}
+
+					job.Made = job.Task.Take();
+					job.Publishing = true;
+				}
+
+				while (!spent() && (!job.Made.Meshes.empty() || !job.Made.Materials.empty()))
+				{
+					if (!job.Made.Meshes.empty())
+					{
+						PreparedMesh& mesh = job.Made.Meshes.back();
+						job.Meshes.emplace_back(kind, render.Meshes->Register(mesh.Name, std::move(mesh.Asset)));
+						job.Made.Meshes.pop_back();
+						continue;
+					}
+
+					PreparedMaterial material = std::move(job.Made.Materials.front());
+					job.Made.Materials.erase(job.Made.Materials.begin());
+					const std::string name = material.Desc.Name;
+					RegisterMaterial(render, std::move(material));
+
+					for (const char* part : { "/color", "/surface", "/emissive", "/normal" })
+					{
+						if (const auto texture = render.Meshes->FindTexture(name + part))
+						{
+							job.Textures.emplace_back(kind, texture);
+						}
+					}
+				}
+
+				if (!job.Made.Meshes.empty() || !job.Made.Materials.empty())
+				{
+					return false;
+				}
+
+				job.Publishing = false;
+			}
+
+			std::erase_if(job.Meshes, [&](const auto& mesh) { return render.Meshes->IsResident(mesh.second); });
+			std::erase_if(job.Textures, [&](const auto& texture) { return render.Meshes->IsResident(texture.second); });
+			// Its own only: the next place may be on its way already.
+			const auto its = [&](const auto& item) { return item.first == kind; };
+			return std::ranges::none_of(job.Meshes, its) && std::ranges::none_of(job.Textures, its);
+		}
+
+		// All of it can be drawn now.
+		bool PlaceThere(Engine::RenderServices& render, Scenery kind)
+		{
+			const LandscapeJob& job = LandscapeWork();
+			const auto its = [&](const auto& item) { return item.first == static_cast<int>(kind); };
+			return PlaceRegistered(render, kind) && std::ranges::none_of(job.Meshes, its) && std::ranges::none_of(job.Textures, its);
+		}
+
 		const TrackScenery& NoScenery()
 		{
 			static const TrackScenery none;
@@ -121,18 +312,13 @@ namespace Game::Racing
 
 	} // namespace
 
-	void Showreel::MakeContent(Engine::Scene& scene)
+	std::vector<PreparedMaterial> Showreel::PrepareMaterials(int part)
 	{
-		auto* render = scene.GetRenderServices();
+		constexpr std::uint32_t seed = 9001u;
 
-		if (!render || !render->HasRenderer())
+		switch (part)
 		{
-			return;
-		}
-
-		const std::uint32_t seed = 9001u;
-
-		if (!Valid(*render, roadMaterial, "Reel/road"))
+		case 0:
 		{
 			const glm::vec3 white(0.88f, 0.87f, 0.82f);
 			const glm::vec3 yellow(0.95f, 0.72f, 0.12f);
@@ -147,16 +333,15 @@ namespace Game::Racing
 			}
 
 			const TextureImage road = MakeRoadTexture(lines, glm::vec3(0.25f, 0.25f, 0.255f), 0.7f, seed, width, TileLength);
-			const TextureImage surface = MakeRoadSurface(0.0f, seed + 3u);
+			const TextureImage surface = MakeRoadSurface(road, 0.0f, seed + 3u);
 			MaterialSpec spec;
 			spec.Name = "Reel/road";
 			spec.Color = &road;
 			spec.Surface = &surface;
 			spec.Roughness = 1.0f;
-			roadMaterial = MakeMaterial(*render, spec);
+			return { PrepareMaterial(spec) };
 		}
-
-		if (!Valid(*render, kerbMaterial, "Reel/kerb"))
+		case 1:
 		{
 			const TextureImage concrete = MakeGroundTexture(GroundKind::Pavement, glm::vec3(0.85f, 0.83f, 0.8f), seed + 20u);
 			const TextureImage surface = MakeSurfaceFromColor(concrete, 0.75f, 0.35f, false, seed + 21u);
@@ -165,27 +350,43 @@ namespace Game::Racing
 			spec.Color = &concrete;
 			spec.Surface = &surface;
 			spec.Roughness = 1.0f;
-			kerbMaterial = MakeMaterial(*render, spec);
+			return { PrepareMaterial(spec) };
 		}
-
-		if (!Valid(*render, facadeDay, "Reel/facade") || !Valid(*render, facadeNight, "Reel/facade night"))
+		default:
 		{
-			const TextureImage atlas = MakeFacadeAtlas(glm::vec3(0.88f, 0.8f, 0.66f), seed + 30u);
-			const TextureImage lit = MakeFacadeEmissive(0.55f, seed + 31u);
-			const TextureImage surface = MakeSurfaceFromColor(atlas, 0.68f, 0.3f, true, seed + 32u);
+			const FacadeImages facade = MakeFacades(glm::vec3(0.88f, 0.8f, 0.66f), 0.42f, seed + 30u);
 			MaterialSpec spec;
 			spec.Name = "Reel/facade";
-			spec.Color = &atlas;
-			spec.Surface = &surface;
+			spec.Color = &facade.Color;
+			spec.Normal = &facade.Normal;
+			spec.Surface = &facade.Surface;
 			spec.Roughness = 1.0f;
 			spec.Metallic = 1.0f;
-			facadeDay = MakeMaterial(*render, spec);
+			std::vector<PreparedMaterial> out;
+			out.push_back(PrepareMaterial(spec));
 			spec.Name = "Reel/facade night";
-			spec.Emissive = &lit;
+			spec.Emissive = &facade.Emissive;
 			spec.EmissiveFactor = glm::vec3(3.0f);
-			facadeNight = MakeMaterial(*render, spec);
+			out.push_back(PrepareMaterial(spec));
+			return out;
+		}
+		}
+	}
+
+	void Showreel::MakeContent(Engine::Scene& scene)
+	{
+		auto* render = scene.GetRenderServices();
+
+		if (!render || !render->HasRenderer())
+		{
+			return;
 		}
 
+		// Made with the cars, on helper threads (VehicleContent).
+		roadMaterial = render->Materials->FindByName("Reel/road");
+		kerbMaterial = render->Materials->FindByName("Reel/kerb");
+		facadeDay = render->Materials->FindByName("Reel/facade");
+		facadeNight = render->Materials->FindByName("Reel/facade night");
 		steelMaterial = MakeColorMaterial(*render, "Reel/steel", glm::vec3(0.32f, 0.33f, 0.34f), 0.8f, 0.45f);
 		lampMaterial = MakeColorMaterial(*render, "Reel/lamp", glm::vec3(0.2f), 0.0f, 0.5f, glm::vec3(9.0f, 7.0f, 4.2f));
 		signMaterial = MakeColorMaterial(*render, "Reel/sign", glm::vec3(0.05f, 0.32f, 0.16f), 0.0f, 0.55f);
@@ -250,14 +451,14 @@ namespace Game::Racing
 		for (int style = 0; style < 4; ++style)
 		{
 			const glm::vec2 o = FacadeOrigin(style);
-			const glm::vec2 q(0.5f);
+			const glm::vec2 q = FacadeSpan();
 
 			for (int storeys = 1; storeys <= 4; ++storeys)
 			{
 				const std::string name = "Reel/building" + std::to_string(style) + "_" + std::to_string(storeys);
 				UvMesh m;
 				const float depth = 18.0f;
-				const float h = FacadeTileHeight;
+				const float h = FacadeTileHeight * 0.5f; // Half a module: four floors.
 				const float w = FacadeTileWidth;
 				const float z0 = -TileLength * 0.5f;
 
@@ -265,41 +466,36 @@ namespace Game::Racing
 				{
 					const float y0 = static_cast<float>(f) * h;
 					const float y1 = y0 + h;
+					const glm::vec2 lo = o + glm::vec2(0.0f, f % 2 == 0 ? q.y * 0.5f : 0.0f);
+					const glm::vec2 size(q.x, q.y * 0.5f);
+					m.Quad({ 0, y0, -z0 }, { 0, y0, z0 }, { 0, y1, z0 }, { 0, y1, -z0 }, lo + glm::vec2(0, size.y), lo + size, lo + glm::vec2(size.x, 0), lo, glm::vec3(-1, 0, 0));
 
-					for (int c = 0; c < 2; ++c)
-					{
-						const float a = z0 + static_cast<float>(c) * w;
-						const float b = a + w;
-						m.Quad({ 0, y0, b }, { 0, y0, a }, { 0, y1, a }, { 0, y1, b }, o + glm::vec2(0, q.y), o + q, o + glm::vec2(q.x, 0), o, glm::vec3(-1, 0, 0));
-					}
-
-					// The ends (seen past a shorter neighbour): a whole cell and a part one.
+					// The ends (seen past a shorter neighbour).
 					for (const float z : { z0, -z0 })
 					{
 						const glm::vec3 out(0, 0, z < 0.0f ? -1.0f : 1.0f);
-						m.Quad({ 0, y0, z }, { w, y0, z }, { w, y1, z }, { 0, y1, z }, o + glm::vec2(0, q.y), o + q, o + glm::vec2(q.x, 0), o, out);
-						const float part = (depth - w) / w;
-						m.Quad({ w, y0, z }, { depth, y0, z }, { depth, y1, z }, { w, y1, z }, o + glm::vec2(0, q.y), o + glm::vec2(q.x * part, q.y),
-							o + glm::vec2(q.x * part, 0), o, out);
+						const float part = depth / w;
+						m.Quad({ 0, y0, z }, { depth, y0, z }, { depth, y1, z }, { 0, y1, z }, lo + glm::vec2(0, size.y), lo + glm::vec2(size.x * part, size.y),
+							lo + glm::vec2(size.x * part, 0), lo, out);
 					}
 				}
 
 				const float top = static_cast<float>(storeys) * h;
-				const glm::vec2 roof = o + glm::vec2(0.01f, 0.47f); // A dark sliver of the quadrant.
-				m.Quad({ 0, top, z0 }, { 0, top, -z0 }, { depth, top, -z0 }, { depth, top, z0 }, roof, roof + glm::vec2(0.01f, 0), roof + glm::vec2(0.01f, 0.01f),
-					roof + glm::vec2(0, 0.01f), up);
+				const glm::vec2 roof = o + glm::vec2(0.0005f, 0.0005f); // A dark sliver of the quadrant.
+				m.Quad({ 0, top, z0 }, { 0, top, -z0 }, { depth, top, -z0 }, { depth, top, z0 }, roof, roof + glm::vec2(0.0005f, 0), roof + glm::vec2(0.0005f, 0.0005f),
+					roof + glm::vec2(0, 0.0005f), up);
 				buildingMeshes[static_cast<std::size_t>(style * 4 + storeys - 1)] = mesh(name, m);
 			}
 		}
 	}
 
-	void Showreel::Build(Engine::Scene& scene, Mode value, const glm::vec3& at, int carType, int paint, int theme)
+	void Showreel::Build(Engine::Scene& scene, Mode value, const glm::vec3& at, int carType, const CarLook& look, int theme)
 	{
 		Destroy(scene);
 		mode = value;
 		origin = at;
 		themeIndex = std::clamp(theme, 0, TrackCount - 1);
-		random.seed(static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^ static_cast<std::uint32_t>(themeIndex * 7919 + carType * 31 + paint));
+		random.seed(static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^ static_cast<std::uint32_t>(themeIndex * 7919 + carType * 31 + look.Paint));
 		auto* render = scene.GetRenderServices();
 
 		if (!render || !render->HasRenderer())
@@ -307,11 +503,110 @@ namespace Game::Racing
 			return;
 		}
 
+		heroType = std::clamp(carType, 0, CarTypeCount - 1);
+		heroLook = look;
+		this->theme = GetTrackTheme(themeIndex);
+		this->theme.Rain = this->theme.Snow = 0.0f;
+		lookOn = false;
+		pending = true;
+		ShowLook(scene, true);
+		VehicleContent::Start(*render, scene.GetFileSystem().ResolveAssetPath("Textures/Racing"),
+			{ [] { return PrepareMaterials(0); }, [] { return PrepareMaterials(1); }, [] { return PrepareMaterials(2); } });
+		Finish(scene);
+	}
+
+	void Showreel::WarmAll(Engine::Scene& scene)
+	{
+		auto* render = scene.GetRenderServices();
+
+		if (!render || !render->HasRenderer() || !VehicleContent::IsReady())
+		{
+			return;
+		}
+
+		// The one under way first, whoever asked for it: starting another would throw it away.
+		if (const LandscapeJob& job = LandscapeWork(); job.Busy() && !WarmPlace(*render, TrackTheme(job.Theme)))
+		{
+			return;
+		}
+
+		for (int k = 0; k < TrackCount; ++k)
+		{
+			if (!WarmPlace(*render, GetTrackTheme(k)))
+			{
+				return; // One after another.
+			}
+		}
+	}
+
+	bool Showreel::Warm(Engine::Scene& scene, int theme)
+	{
+		auto* render = scene.GetRenderServices();
+
+		if (!render || !render->HasRenderer())
+		{
+			return true;
+		}
+
+		VehicleContent::Start(*render, scene.GetFileSystem().ResolveAssetPath("Textures/Racing"),
+			{ [] { return PrepareMaterials(0); }, [] { return PrepareMaterials(1); }, [] { return PrepareMaterials(2); } });
+		const bool place = WarmPlace(*render, GetTrackTheme(std::clamp(theme, 0, TrackCount - 1)));
+		return VehicleContent::Update(*render) && VehicleContent::IsResident(*render) && place;
+	}
+
+	bool Showreel::Landscape(Engine::Scene& scene)
+	{
+		roadside.clear();
+		auto* render = scene.GetRenderServices();
+
+		if (!render || !render->HasRenderer() || IsStreet(theme.Kind))
+		{
+			return true;
+		}
+
+		if (!WarmPlace(*render, theme))
+		{
+			return false;
+		}
+
+		const std::string prefix = PlacePrefix(theme.Kind);
+		landMaterial = render->Materials->FindByName(prefix + "land");
+		const std::uint32_t materials[] = { theme.Night ? facadeNight : facadeDay, render->Materials->FindByName(prefix + "rock"), render->Materials->FindByName(prefix + "foliage"),
+			render->Materials->FindByName(prefix + "props") };
+
+		for (int k = 0; k < RoadsideVariants; ++k)
+		{
+			auto& parts = roadside.emplace_back();
+
+			for (int m = 0; m < 4; ++m)
+			{
+				if (const MeshHandle found = render->Meshes->Find(prefix + std::to_string(k) + "frlp"[m]))
+				{
+					parts.push_back({ found, materials[m] });
+				}
+			}
+		}
+
+		return true;
+	}
+
+	void Showreel::Finish(Engine::Scene& scene)
+	{
+		auto* render = scene.GetRenderServices();
+
+		// The cars and the street may still be in the making.
+		if (!pending || !render || !VehicleContent::Update(*render))
+		{
+			return;
+		}
+
+		pending = false;
 		MakeContent(scene);
 		const auto spawn = [&](const char* name, std::vector<Engine::MeshRendererPart> parts, bool shadows)
 		{
 			const entt::entity entity = scene.CreateEntity(name);
-			scene.AddComponent<Engine::Transform>(entity, Engine::Transform());
+			// Out of sight until the reel puts it somewhere.
+			scene.AddComponent<Engine::Transform>(entity, Engine::Transform(origin - glm::vec3(0.0f, 500.0f, 0.0f), glm::vec3(1.0f)));
 			Engine::MeshRenderer renderer;
 			renderer.Parts = std::move(parts);
 			renderer.Flags = Swim::Render::RenderObjectFlags::Visible;
@@ -366,34 +661,37 @@ namespace Game::Racing
 			}
 		}
 
+		const int type = heroType;
+		const CarLook coat = heroLook;
 		heroType = -1;
-		SetCar(scene, carType, paint);
+		SetCar(scene, type, coat);
+		fx.Start(scene);
 		built = true;
-		lookOn = false;
 		Setup(scene, true);
-		ShowLook(scene, true);
 	}
 
-	void Showreel::SetCar(Engine::Scene& scene, int carType, int paint)
+	void Showreel::SetCar(Engine::Scene& scene, int carType, const CarLook& look)
 	{
-		if (carType == heroType && paint == heroPaint && hero.Valid())
+		if (carType == heroType && look == heroLook && hero.Valid())
 		{
 			return;
 		}
 
 		heroType = std::clamp(carType, 0, CarTypeCount - 1);
-		heroPaint = std::clamp(paint, 0, PaintCount - 1);
-		hero.Spawn(scene, GetCarType(heroType).Style, GetPaint(heroPaint), "menu" + std::to_string(heroPaint));
+		heroLook = look;
+		hero.Spawn(scene, GetCarType(heroType).Style, heroLook);
 	}
 
 	void Showreel::Destroy(Engine::Scene& scene)
 	{
+		pending = false;
+		ShowLook(scene, false);
+
 		if (!built)
 		{
 			return;
 		}
 
-		ShowLook(scene, false);
 		auto& registry = scene.GetRegistry();
 		const auto kill = [&](entt::entity& entity)
 		{
@@ -430,6 +728,7 @@ namespace Game::Racing
 
 		tiles.clear();
 		traffic.clear();
+		fx.Stop(scene);
 		hero.Destroy(scene);
 		rival.Destroy(scene);
 		heroType = -1;
@@ -471,20 +770,26 @@ namespace Game::Racing
 	{
 		if (!first && TrackCount > 1)
 		{
-			int next = themeIndex;
+			// The title travels, to the places that are there to be seen; loading shows the one being loaded.
+			std::vector<int> places;
 
-			while (next == themeIndex)
+			for (int k = 0; k < TrackCount && mode == Mode::Title; ++k)
 			{
-				next = static_cast<int>(random() % static_cast<std::uint32_t>(TrackCount));
+				if (auto* services = scene.GetRenderServices(); k != themeIndex && services && services->HasRenderer() && PlaceThere(*services, GetTrackTheme(k).Kind))
+				{
+					places.push_back(k);
+				}
 			}
 
-			themeIndex = next;
+			themeIndex = places.empty() ? themeIndex : places[random() % places.size()];
 		}
 
 		theme = GetTrackTheme(themeIndex);
 		theme.Rain = 0.0f; // Dry: the weather effect wants the track it was made for.
 		theme.Snow = 0.0f;
 		++setupCount;
+
+		waiting = !Landscape(scene);
 
 		if (lookOn)
 		{
@@ -498,19 +803,20 @@ namespace Game::Racing
 
 			// A different car and paint every cut.
 			const int lastType = heroType;
-			const int lastPaint = heroPaint;
+			const int lastPaint = heroLook.Paint;
 			heroType = static_cast<int>(random() % CarTypeCount);
 			heroType = heroType == lastType ? (heroType + 1 + static_cast<int>(random() % (CarTypeCount - 1))) % CarTypeCount : heroType;
-			heroPaint = static_cast<int>(random() % PaintCount);
+			int heroPaint = static_cast<int>(random() % PaintCount);
 			heroPaint = heroPaint == lastPaint ? (heroPaint + 1 + static_cast<int>(random() % (PaintCount - 1))) % PaintCount : heroPaint;
-			hero.Spawn(scene, GetCarType(heroType).Style, GetPaint(heroPaint), "menu" + std::to_string(heroPaint));
+			heroLook = CarLook{ heroPaint };
+			hero.Spawn(scene, GetCarType(heroType).Style, heroLook);
 
 			// A rival alongside, in another car.
 			int rivalType = static_cast<int>(random() % CarTypeCount);
 			rivalType = rivalType == heroType ? (rivalType + 3) % CarTypeCount : rivalType;
 			int rivalPaint = static_cast<int>(random() % PaintCount);
 			rivalPaint = rivalPaint == heroPaint ? (rivalPaint + 5) % PaintCount : rivalPaint;
-			rival.Spawn(scene, GetCarType(rivalType).Style, GetPaint(rivalPaint), "menu" + std::to_string(rivalPaint));
+			rival.Spawn(scene, GetCarType(rivalType).Style, CarLook{ rivalPaint });
 		}
 
 		distance = 0.0f;
@@ -543,7 +849,7 @@ namespace Game::Racing
 			next = LoadingShots[static_cast<int>(random() % static_cast<std::uint32_t>(count))];
 		}
 
-		shot = next;
+		shot = ReelShot() >= 0 ? ReelShot() : next;
 
 		if (shot == Close)
 		{
@@ -552,7 +858,6 @@ namespace Game::Racing
 
 		shotTime = 0.0f;
 		shotLength = mode == Mode::Title ? TitleShot : LoadingShot;
-		flash = first ? 0.5f : 1.0f;
 		kick = 0.6f;
 		cut = true;
 	}
@@ -678,13 +983,23 @@ namespace Game::Racing
 			const int style = (h & 1u) ? styleA : styleB;
 			const int storeys = 1 + static_cast<int>((h >> 3) % static_cast<std::uint32_t>(tallest));
 			const MeshHandle mesh = buildingMeshes[static_cast<std::size_t>(style * 4 + storeys - 1)];
+			using Flags = Swim::Render::RenderObjectFlags;
 			registry.patch<Engine::MeshRenderer>(building,
 				[&](Engine::MeshRenderer& renderer)
 				{
-					if (!renderer.Parts.empty())
+					renderer.Flags = Flags::Visible | Flags::CastShadows;
+
+					if (!roadside.empty())
 					{
-						renderer.Parts[0].Mesh = mesh;
-						renderer.Parts[0].MaterialSet = facade;
+						renderer.Parts = roadside[(h >> 5) % roadside.size()];
+					}
+					else if (IsStreet(theme.Kind))
+					{
+						renderer.Parts = { { mesh, facade } };
+					}
+					else
+					{
+						renderer.Flags = Flags::None; // Open country until its trees are made.
 					}
 				});
 		}
@@ -696,7 +1011,7 @@ namespace Game::Racing
 				{
 					if (!renderer.Parts.empty())
 					{
-						renderer.Parts[0].MaterialSet = groundMaterial;
+						renderer.Parts[0].MaterialSet = roadside.empty() ? groundMaterial : landMaterial;
 					}
 				});
 		}
@@ -704,6 +1019,9 @@ namespace Game::Racing
 
 	void Showreel::Respawn(Traffic& car, float aheadOf)
 	{
+		car.Loose = false;
+		car.Y = 0.0f;
+		car.LastHit = -1.0f;
 		const int lane = static_cast<int>(random() % 4u);
 		car.X = car.Target = Lanes[lane];
 		car.Vx = 0.0f;
@@ -711,6 +1029,156 @@ namespace Game::Racing
 		car.Oncoming = car.X < 0.0f;
 		car.Speed = LaneSpeeds[lane];
 		car.Z = aheadOf - 40.0f - static_cast<float>(random() % 500u) * 0.1f;
+	}
+
+	void Showreel::Knock(Traffic& car, const glm::vec3& velocity, const glm::vec3& at)
+	{
+		const auto between = [&](float lo, float hi) { return lo + (hi - lo) * static_cast<float>(random() % 1001u) / 1000.0f; };
+
+		if (clock - car.LastHit > 0.25f)
+		{
+			fx.Sparks(at, glm::vec3(0.0f, 1.0f, 0.0f), 1.2f, velocity * 0.7f);
+			fx.Burst(at, velocity * 0.7f, 0.8f);
+			kick = std::max(kick, 0.7f);
+		}
+
+		if (!car.Loose)
+		{
+			car.Turn = car.Oncoming ? glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0)) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+		}
+
+		car.LastHit = clock;
+		car.Loose = true;
+		car.Velocity = velocity;
+		car.Tumble = { between(-3.0f, 3.0f), between(-5.0f, 5.0f), (velocity.x > 0.0f ? -1.0f : 1.0f) * between(2.0f, 6.0f) };
+	}
+
+	void Showreel::Collide(float dt)
+	{
+		// The two racers: metal on metal, both thrown off line, never into each other.
+		const glm::vec3 a = BodyHalfExtents(hero.Style());
+		const glm::vec3 b = BodyHalfExtents(rival.Style());
+		const float apart = rivalDrive.X - heroDrive.X;
+		const float reach = a.x + b.x + 0.06f;
+
+		if (std::abs(rivalDrive.Z - heroDrive.Z) < a.z + b.z && std::abs(apart) < reach)
+		{
+			const float side = apart >= 0.0f ? 1.0f : -1.0f;
+			const float closing = std::max((heroDrive.Vx - rivalDrive.Vx) * side, 0.0f);
+			const float overlap = reach - std::abs(apart);
+			heroDrive.X -= side * overlap * 0.5f;
+			rivalDrive.X += side * overlap * 0.5f;
+			heroDrive.Vx = -side * (1.5f + closing * 0.7f);
+			rivalDrive.Vx = side * (1.5f + closing * 0.7f);
+
+			if (clock - lastShunt > 0.3f)
+			{
+				lastShunt = clock;
+				kick = std::max(kick, 0.6f);
+				const glm::vec3 at = origin + glm::vec3(heroDrive.X + side * a.x, 0.7f, (heroDrive.Z + rivalDrive.Z) * 0.5f);
+				fx.Sparks(at, glm::vec3(0.0f, 1.0f, 0.4f), 1.3f, glm::vec3(0.0f, 0.0f, -HeroSpeed));
+				fx.Burst(at, glm::vec3(0.0f, 0.0f, -HeroSpeed), 0.8f);
+			}
+		}
+
+		for (Racer* racer : { &heroDrive, &rivalDrive })
+		{
+			const float edge = RoadHalf - (racer == &heroDrive ? a.x : b.x);
+			racer->X = std::clamp(racer->X, -edge, edge);
+			const glm::vec3 half = racer == &heroDrive ? a : b;
+
+			for (Traffic& car : traffic)
+			{
+				const glm::vec3 he = BodyHalfExtents(car.Style);
+
+				if (std::abs(car.X - racer->X) > half.x + he.x || std::abs(car.Z - racer->Z) > half.z + he.z || car.Y > half.y * 2.0f)
+				{
+					continue;
+				}
+
+				// Up the road and off to the side it is on; a bus or truck goes lower and slower, and
+				// shoves back.
+				const bool heavy = car.Style == BodyStyle::Bus || car.Style == BodyStyle::Truck;
+				float side = car.X - racer->X;
+				side = std::abs(side) > 0.3f ? (side > 0.0f ? 1.0f : -1.0f) : (car.X > 0.0f ? 1.0f : -1.0f);
+				const glm::vec3 at = origin + glm::vec3((car.X + racer->X) * 0.5f, 0.8f, racer->Z - half.z);
+				Knock(car, { side * (heavy ? 8.0f : 11.0f), heavy ? 3.5f : 6.5f, -HeroSpeed * (heavy ? 1.08f : 1.18f) }, at);
+				racer->Vx -= side * (heavy ? 5.0f : 2.0f);
+			}
+		}
+
+		for (Traffic& car : traffic)
+		{
+			const glm::vec3 he = BodyHalfExtents(car.Style);
+
+			if (car.Loose)
+			{
+				car.Velocity.y -= 22.0f * dt;
+				car.X += car.Velocity.x * dt;
+				car.Y += car.Velocity.y * dt;
+				car.Z += car.Velocity.z * dt;
+				const float spin = glm::length(car.Tumble);
+
+				if (spin > 1e-3f)
+				{
+					car.Turn = glm::normalize(glm::angleAxis(spin * dt, car.Tumble / spin) * car.Turn);
+				}
+
+				// How much room it needs as it lies: a car on its side stands higher than one on its wheels.
+				const glm::mat3 m = glm::mat3_cast(car.Turn);
+				const float low = std::abs(m[0].y) * he.x + std::abs(m[1].y) * he.y + std::abs(m[2].y) * he.z - he.y - BodyClearance(car.Style);
+
+				if (car.Y < low)
+				{
+					car.Y = low;
+					car.Velocity.y = std::abs(car.Velocity.y) > 2.0f ? std::abs(car.Velocity.y) * 0.35f : 0.0f;
+					const float drag = std::exp(-dt * 0.9f);
+					car.Velocity.x *= drag;
+					car.Velocity.z *= drag;
+					car.Tumble *= std::exp(-dt * 1.6f);
+				}
+
+				const float wall = FrontX - he.z * 0.6f;
+
+				if (std::abs(car.X) > wall)
+				{
+					car.X = std::clamp(car.X, -wall, wall);
+					car.Velocity.x *= -0.35f;
+				}
+			}
+
+			for (Traffic& other : traffic)
+			{
+				if (&other == &car)
+				{
+					continue;
+				}
+
+				const glm::vec3 half = BodyHalfExtents(other.Style);
+				const float dx = other.X - car.X;
+				const float dz = other.Z - car.Z;
+
+				if (car.Loose)
+				{
+					if (!other.Loose && std::abs(dx) < half.x + he.x && std::abs(dz) < half.z + he.z && car.Y < half.y * 2.0f)
+					{
+						const float side = dx >= 0.0f ? 1.0f : -1.0f;
+						Knock(other, { side * 7.0f + car.Velocity.x * 0.3f, 4.5f, car.Velocity.z * 0.75f }, origin + glm::vec3(other.X, 0.8f, other.Z));
+						car.Velocity *= glm::vec3(0.6f, 1.0f, 0.75f);
+					}
+				}
+				else if (!other.Loose && car.Oncoming == other.Oncoming && std::min(std::abs(dx), std::abs(other.X - car.Target)) < half.x + he.x + 0.2f)
+				{
+					// In its lane and ahead of it: no faster than that one.
+					const float ahead = car.Oncoming ? dz : -dz;
+
+					if (ahead > 0.0f && ahead < half.z + he.z + 9.0f)
+					{
+						car.Speed = std::min(car.Speed, other.Speed);
+					}
+				}
+			}
+		}
 	}
 
 	void Showreel::Yield(Traffic& car, float dt)
@@ -779,6 +1247,11 @@ namespace Game::Racing
 
 		for (const Traffic& car : traffic)
 		{
+			if (car.Loose && car.Velocity.z < -HeroSpeed)
+			{
+				continue; // Flying on ahead.
+			}
+
 			if (std::min(std::abs(car.X - x), std::abs(car.Target - x)) > 2.6f || car.Z > z + 6.0f)
 			{
 				continue;
@@ -842,6 +1315,7 @@ namespace Game::Racing
 	{
 		if (!built)
 		{
+			Finish(scene);
 			return;
 		}
 
@@ -852,6 +1326,18 @@ namespace Game::Racing
 		if (shotTime >= shotLength)
 		{
 			Setup(scene, false);
+		}
+		else if (waiting && Landscape(scene))
+		{
+			// The trees and rocks are here: under a cut.
+			waiting = false;
+
+			for (Tile& tile : tiles)
+			{
+				PlaceTile(scene, tile);
+			}
+
+			cut = true;
 		}
 
 		distance += HeroSpeed * dt;
@@ -875,7 +1361,10 @@ namespace Game::Racing
 
 		for (Traffic& car : traffic)
 		{
-			car.Z += (car.Oncoming ? car.Speed : -car.Speed) * dt;
+			if (!car.Loose)
+			{
+				car.Z += (car.Oncoming ? car.Speed : -car.Speed) * dt;
+			}
 
 			// A car flashing past the hero shakes the camera.
 			if (std::abs(car.Z - heroZ) < 2.5f && std::abs(car.X - heroDrive.X) < 3.4f)
@@ -883,13 +1372,16 @@ namespace Game::Racing
 				kick = std::max(kick, car.Oncoming ? 0.55f : 0.4f);
 			}
 
-			if (car.Z > heroZ + 70.0f)
+			if (car.Z > heroZ + (car.Loose ? 150.0f : 260.0f))
 			{
 				Respawn(car, std::min(furthest, heroZ - 260.0f));
 				furthest = car.Z;
 			}
 
-			Yield(car, dt);
+			if (!car.Loose)
+			{
+				Yield(car, dt);
+			}
 		}
 
 		Drive(heroDrive, dt, heroZ, false);
@@ -913,6 +1405,7 @@ namespace Game::Racing
 		}
 
 		Drive(rivalDrive, dt, rivalDrive.Z, true);
+		Collide(dt);
 
 		const auto place = [&](ShowCar& car, const Racer& racer)
 		{
@@ -930,9 +1423,9 @@ namespace Game::Racing
 			const glm::vec3 he = BodyHalfExtents(car.Style);
 			// Nose into its swerve.
 			const float swerve = std::clamp((car.Target - car.X) * 0.08f, -0.12f, 0.12f) * (car.Oncoming ? -1.0f : 1.0f);
-			const glm::quat rotation = (car.Oncoming ? glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0)) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f)) *
+			const glm::quat rotation = car.Loose ? car.Turn : (car.Oncoming ? glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0)) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f)) *
 				glm::angleAxis(-swerve, glm::vec3(0, 1, 0));
-			const glm::vec3 centre = origin + glm::vec3(car.X, he.y + BodyClearance(car.Style), car.Z);
+			const glm::vec3 centre = origin + glm::vec3(car.X, he.y + BodyClearance(car.Style) + car.Y, car.Z);
 			Pose(scene, car.Entity, centre, rotation);
 			static std::array<std::vector<glm::vec3>, static_cast<std::size_t>(BodyStyle::Count)> layouts;
 			auto& local = layouts[static_cast<std::size_t>(car.Style)];
@@ -951,7 +1444,6 @@ namespace Game::Racing
 			}
 		}
 
-		flash = std::max(0.0f, flash - dt * 3.5f);
 		kick = std::max(0.0f, kick - dt * 1.4f);
 
 		if (mode == Mode::Title && random() % 1000u < static_cast<std::uint32_t>(dt * 1600.0f))
@@ -1181,6 +1673,7 @@ namespace Game::Racing
 		target += (right * Noise(clock, 1.0f) * 0.6f + upAxis * (Noise(clock, 7.0f) + bob)) * dist * angle;
 		eye += (right * Noise(clock * 2.1f, 3.0f) * 0.6f + upAxis * (Noise(clock * 2.1f, 5.0f) + bob * 0.6f)) * rumble * shake;
 		eye = Clear(eye, dt);
+		fx.Update(dt, eye);
 
 		auto& camera = cameras->GetCamera();
 		camera.SetFieldOfView(fov + 4.0f * kick);
@@ -1206,7 +1699,7 @@ namespace Game::Racing
 			// The edges streak toward the middle, where the car is.
 			effects.ZoomBlur = mode == Mode::Title ? 0.17f : 0.12f;
 			effects.ZoomCenter = { 0.5f, 0.55f };
-			effects.Flash = flash;
+			effects.Flash = 0.0f; // Clean cuts: white laid over the picture read as washed-out frames.
 			effects.Letterbox = 0.0f;
 			effects.ChromaticAberration = 0.0012f + 0.002f * kick;
 			effects.Vignette = 0.45f;

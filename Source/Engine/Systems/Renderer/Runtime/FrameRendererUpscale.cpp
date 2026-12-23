@@ -340,12 +340,14 @@ namespace Engine
 		const glm::mat4 projection = FromRowMajor(camera.Projection);
 		const glm::mat4 current = FromRowMajor(viewProjection);
 		const glm::mat4 previous = previousViewProjection ? FromRowMajor(*previousViewProjection) : current;
-		const glm::mat4 clipToPrevious = previous * glm::inverse(current);
+		// In double precision: far from the origin the camera's place takes up most of a float's digits.
+		const glm::dmat4 toPrevious = glm::dmat4(previous) * glm::inverse(glm::dmat4(current));
+		const glm::mat4 clipToPrevious(toPrevious);
 		S::UpscalerFrameConstants constants;
 		constants.ViewToClip = ToRowVector(projection);
 		constants.ClipToView = ToRowVector(glm::inverse(projection));
 		constants.ClipToPreviousClip = ToRowVector(clipToPrevious);
-		constants.PreviousClipToClip = ToRowVector(glm::inverse(clipToPrevious));
+		constants.PreviousClipToClip = ToRowVector(glm::mat4(glm::inverse(toPrevious)));
 		constants.JitterPixels = plan.Active ? jitterPixels : std::array<float, 2>{ 0.0f, 0.0f };
 		// Velocity is current minus previous UV (ForwardPlus::MotionVector); the upscaler wants
 		// previous minus current.
@@ -403,6 +405,7 @@ namespace Engine
 					b.Read(guides->SpecularAlbedo, ResourceState::ShaderRead);
 					b.Read(guides->NormalRoughness, ResourceState::ShaderRead);
 					b.Read(guides->SpecularHitDistance, ResourceState::ShaderRead);
+					b.Read(guides->BeforeTransparency, ResourceState::ShaderRead);
 				}
 
 				b.Write(output, ResourceState::ShaderWrite);
@@ -417,6 +420,7 @@ namespace Engine
 					matrices.SpecularAlbedo = &c.Get(guides->SpecularAlbedo);
 					matrices.NormalRoughness = &c.Get(guides->NormalRoughness);
 					matrices.SpecularHitDistance = &c.Get(guides->SpecularHitDistance);
+					matrices.ColorBeforeTransparency = &c.Get(guides->BeforeTransparency);
 					dispatch.Guides = &matrices;
 				}
 

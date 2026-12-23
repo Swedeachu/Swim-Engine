@@ -18,6 +18,7 @@
 #include "Engine/Runtime/ShaderCompile.h"
 #include "Engine/Runtime/ShaderHotReload.h"
 #include "Engine/Runtime/ShaderTweaks.h"
+#include "Engine/Runtime/StartupFilm.h"
 #include "Engine/Runtime/WindowSettings.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Geometry/GeometryHeap.h"
@@ -48,13 +49,16 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
 #include <optional>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -372,9 +376,112 @@ namespace Engine
 		}
 
 		engineWindow->Show();
+		BeginStartupFilm();
 		UpdateSurfaceSize();
 		minimized = engineWindow->IsMinimized();
 		return true;
+	}
+
+	void SwimEngine::BeginStartupFilm()
+	{
+		const bool automated = config.MaxFrames != 0 || !config.PlatformInput || !config.Window.Activate;
+
+		if (config.StartupFilm.empty() || (automated && !config.StartupFilmGiven) || !config.Render)
+		{
+			return;
+		}
+
+		// The settings load after the renderer: the two this needs are read from the file here.
+		double volume = 0.5;
+
+		if (std::ifstream file(GetUserConfigPath()); file)
+		{
+			for (std::string line; std::getline(file, line);)
+			{
+				std::istringstream words(line);
+				std::string name;
+				std::string value;
+				words >> name >> value;
+				std::erase(value, '"');
+
+				if (name == "engine_startup_film" && (value == "0" || value == "false") && !config.StartupFilmGiven)
+				{
+					return;
+				}
+
+				if (name == config.StartupFilmVolume)
+				{
+					std::from_chars(value.data(), value.data() + value.size(), volume);
+				}
+			}
+		}
+
+		std::vector<std::byte> bytes;
+		std::error_code ignored;
+		const std::filesystem::path named(config.StartupFilm);
+		const auto path = named.is_absolute() ? named : platformSystem->GetFileSystem().ResolveAssetPath(named);
+
+		if (std::filesystem::is_regular_file(path, ignored))
+		{
+			bytes = platformSystem->GetFileSystem().ReadFileBlocking(path);
+		}
+		else if (auto packed = Swim::IO::ReadFromPacks(named.generic_string()))
+		{
+			bytes = std::move(*packed);
+		}
+
+		StartupFilmDesc film;
+		film.Window = engineWindow->GetNativeHandle();
+		film.Film = std::move(bytes);
+		film.Volume = static_cast<float>(volume);
+		film.Width = static_cast<int>(engineWindow->GetPixelSize().Width);
+		film.Height = static_cast<int>(engineWindow->GetPixelSize().Height);
+		film.LogicalWidth = static_cast<int>(engineWindow->GetLogicalSize().Width);
+		film.LogicalHeight = static_cast<int>(engineWindow->GetLogicalSize().Height);
+		film.Font = (FindFontRoot() / "Fonts" / "DejaVuSans.ttf").string();
+		startupFilm = StartupFilm::Play(std::move(film));
+	}
+
+	void SwimEngine::FinishStartupFilm()
+	{
+		if (!startupFilmHeld)
+		{
+			// Everything is loaded: let it play out, or end at a click, key or button.
+			startupFilmHeld = true;
+			startupFilm->SetLoaded();
+
+			while (running && !startupFilm->IsOver())
+			{
+				platformSystem->PumpEvents(
+					[this](const Swim::Platform::WindowEvent& event)
+					{
+						HandleWindowEvent(event);
+					},
+					[this](const Swim::Platform::InputEvent& event)
+					{
+						using Type = Swim::Platform::InputEventType;
+
+						if (event.Type == Type::MouseButtonDown || event.Type == Type::KeyDown || event.Type == Type::GamepadButtonDown)
+						{
+							startupFilm->Skip();
+						}
+					});
+				std::this_thread::sleep_for(std::chrono::milliseconds(4));
+			}
+
+			return;
+		}
+
+		// A few frames for the picture behind it to be really there.
+		if (++startupFilmFrames == 4)
+		{
+			startupFilm->Reveal();
+		}
+
+		if (startupFilm->IsGone())
+		{
+			startupFilm.reset();
+		}
 	}
 
 	std::filesystem::path SwimEngine::FindFontRoot() const
@@ -769,6 +876,7 @@ namespace Engine
 			deviceDesc.DeferPresent = config.DeferPresent;
 			deviceDesc.SplitPresent = static_cast<RenderDeviceDesc::Split>(config.SplitPresent);
 			deviceDesc.UpscalerFeatures = graphicsBackend == GraphicsBackend::D3D12 ? upscalerFeatures : ~0u;
+			deviceDesc.HeadlessUpscalers = config.HeadlessUpscalers;
 			deviceDesc.Validation = config.Validation;
 			deviceDesc.SyncValidation = config.SyncValidation;
 			renderDevice = std::make_unique<RenderDevice>(deviceDesc);
@@ -1000,6 +1108,12 @@ namespace Engine
 		surfaceWidth = size.Width;
 		surfaceHeight = size.Height;
 
+		if (startupFilm)
+		{
+			const Swim::Platform::Extent2D logical = engineWindow->GetLogicalSize();
+			startupFilm->SetSize(static_cast<int>(size.Width), static_cast<int>(size.Height), static_cast<int>(logical.Width), static_cast<int>(logical.Height));
+		}
+
 		if (cameraSystem && surfaceWidth && surfaceHeight)
 		{
 			cameraSystem->SetSurfaceSize(surfaceWidth, surfaceHeight);
@@ -1097,6 +1211,16 @@ namespace Engine
 		if (!running)
 		{
 			return false;
+		}
+
+		if (startupFilm)
+		{
+			FinishStartupFilm();
+
+			if (!running)
+			{
+				return false;
+			}
 		}
 
 		const auto tickStart = std::chrono::steady_clock::now();
@@ -1442,7 +1566,9 @@ namespace Engine
 		// else that touches the renderer, happen while no frame renders).
 		const bool pipelined = config.PipelinedRendering && frameRenderer;
 
-		if (pipelined && pipelineSimulated)
+		// Not the first tick of another scene: what was simulated belongs to the one before (its
+		// camera, its UI), and would show over this one's objects. The last picture stays instead.
+		if (pipelined && pipelineSimulated && pipelineScene == sceneSystem->GetEnterCount())
 		{
 			if (renderBridge->GetAttached() != scene)
 			{
@@ -1513,6 +1639,7 @@ namespace Engine
 		{
 			JoinPipelinedRender();
 			pipelineSimulated = true;
+			pipelineScene = sceneSystem->GetEnterCount();
 			return;
 		}
 
@@ -1691,7 +1818,7 @@ namespace Engine
 						}
 
 						item.Document->EnsureLayout();
-						const auto& quads = item.Document->Paint(*input.GlyphAtlas);
+						const auto& quads = item.Document->Paint(*input.GlyphAtlas, GlyphWork());
 						const auto revision = item.Document->GetPaintRevision();
 						// Paint revisions are unique across documents, so a match is this paint.
 						const auto kept = std::find_if(uiPaintCopies.begin(), uiPaintCopies.end(),
@@ -1727,6 +1854,12 @@ namespace Engine
 			if (simulateDeviceLoss)
 			{
 				simulateDeviceLoss = false;
+
+				if (renderDevice)
+				{
+					renderDevice->GetDevice().SimulateLoss(); // For real, as far as the engine can tell.
+				}
+
 				throw Swim::Rhi::DeviceLostError();
 			}
 
@@ -1848,6 +1981,23 @@ namespace Engine
 		PipelineCheck::SetSimulating(true);
 	}
 
+	Swim::Text::GlyphAtlas::ParallelFor SwimEngine::GlyphWork()
+	{
+		return !jobSystem || !jobSystem->IsRunning() ? Swim::Text::GlyphAtlas::ParallelFor{}
+						  : [this](std::size_t count, const std::function<void(std::size_t)>& body)
+		{
+			jobSystem->ParallelFor(count, 1,
+				[&](std::size_t begin, std::size_t end, std::uint32_t)
+				{
+					for (std::size_t i = begin; i < end; ++i)
+					{
+						body(i);
+					}
+				},
+				Swim::Jobs::JobPriority::High);
+		};
+	}
+
 	void SwimEngine::PaintUiAhead()
 	{
 		// SWIM_UI_PAINT_AHEAD=0 paints each frame's UI before its render instead.
@@ -1876,7 +2026,7 @@ namespace Engine
 			}
 
 			item.Document->EnsureLayout();
-			const auto& quads = item.Document->Paint(atlas);
+			const auto& quads = item.Document->Paint(atlas, GlyphWork());
 			const auto revision = item.Document->GetPaintRevision();
 			const auto kept = std::find_if(uiPaintCopies.begin(), uiPaintCopies.end(),
 				[&](const UiPaintCopy& copy) { return copy.Document == item.Document && copy.Revision == revision; });
@@ -2078,11 +2228,6 @@ namespace Engine
 		// The new renderer starts with the settings the game chose for the old one.
 		std::optional<RenderSettings> settings;
 
-		if (frameRenderer)
-		{
-			settings = frameRenderer->GetSettings();
-		}
-
 		// As at exit: finish queued jobs, retire the GPU work once (a lost device still throws),
 		// and detach the bridge before the scenes and their registries go.
 		if (jobSystem && jobSystem->IsRunning())
@@ -2112,6 +2257,13 @@ namespace Engine
 			sceneName = sceneSystem->GetActiveSceneName();
 			// Scenes own GPU handles (meshes, materials, features): they go before the renderer.
 			sceneSystem->ReleaseScenes();
+		}
+
+		// After the scenes: each puts back the settings its own look replaced as it leaves, and
+		// takes them again when it is rebuilt (taken before, a look would become the new default).
+		if (frameRenderer)
+		{
+			settings = frameRenderer->GetSettings();
 		}
 
 		try
@@ -2216,6 +2368,7 @@ namespace Engine
 
 		started = false;
 		running = false;
+		startupFilm.reset();
 		JoinPipelinedRender();
 		pipelineSimulated = false;
 		int firstError = 0;

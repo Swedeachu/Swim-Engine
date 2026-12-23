@@ -1,0 +1,88 @@
+{
+	"name": "Sunset Boulevard",
+	"region": "Downtown",
+	"scenery": "city",
+	"seed": 11,
+	"lanesPerSide": 2,
+	"laneWidth": 4.2,
+	"start": 13.45,
+	"look": {
+		"zenith": [0.13, 0.2, 0.55],
+		"horizon": [1.0, 0.5, 0.24],
+		"sun": [11, 6.6, 3.4],
+		"sunElevation": 14,
+		"sunAzimuth": 250,
+		"sunStrength": 1.0,
+		"fill": 1.0,
+		"haze": [0.92, 0.52, 0.3],
+		"hazeDensity": 0.0011,
+		"ground": [0.34, 0.32, 0.3],
+		"wall": [0.75, 0.72, 0.66],
+		"accent": [1, 0.55, 0.1],
+		"exposure": 0,
+		"saturation": 1.15,
+		"temperature": 6,
+		"clouds": 0.45
+	},
+	"corners": [
+		[-650, 260, 2, 70],
+		[-650, -150, 6, 70],
+		[-400, -150, 8, 60],
+		[-400, -450, 6, 65],
+		[100, -450, 4, 60],
+		[100, -250, 5, 50],
+		[420, -250, 8, 55],
+		[420, -520, 10, 65],
+		[760, -520, 8, 100],
+		[760, 60, 3, 110],
+		[395, 60, 2, 65],
+		[395, 330, 1, 70],
+		[120, 330, 1, 300],
+		[-60, 260, 1, 300]
+	],
+	"jumps": [
+		{"at": 3.3, "height": 3.8, "gap": 42, "piece": "filmset", "name": "HOLLYWOOD", "film": [21, 4, 3]}
+	],
+	"tunnelName": "SUNSET TUNNEL",
+	"tunnels": [
+		{"from": 0.25, "to": 0.7}
+	],
+	"boards": [[-124, -347], [626, -360], [578, 307], [304, -573], [659, -681], [275, 65], [59, 177], [-640, 183], [157, -260], [492, -510], [770, -134], [194, 320]],
+	"targets": [{"at": [119, -248], "name": "NEON CORNER"}, {"at": [-424, -149], "name": "STARLET BEND"}, {"at": [417, 63], "name": "MOGUL TURN"}],
+	"shortcuts": [
+		{"style": "market", "from": 2.45, "to": 4.45, "via": [[-290, -345], [-40, -340]], "covered": true},
+		{"style": "workshop", "from": 6.4, "to": 8.5, "via": [[530, -405], [670, -330]], "covered": true},
+		{"style": "stairs", "from": 8.95, "to": 11.35, "via": [[735, 180], [600, 300]]}
+	],
+	"roads": [
+		{"from": 3.81, "to": 8.179, "via": [[202, -521], [382, -632], [573, -722], [734, -625]], "radius": 120},
+		{"from": 5.694, "via": [[436, -250], [538, -250], [652, -250]], "radius": 120},
+		{"from": 13.878, "via": [[-692, 260], [-794, 260], [-908, 260]], "radius": 120},
+		{"from": 9.773, "to": 13.102, "via": [[314, 67], [153, 99], [21, 192]], "radius": 120}
+	],
+	"routes": [
+		{"name": "Uptown", "roads": [0]},
+		{"name": "Studio Lot", "roads": [3]}
+	],
+	"zones": [
+		{"from": 1.0, "to": 2.6, "kind": "park", "side": "right"},
+		{"from": 12.2, "to": 13.9, "kind": "plaza", "side": "both"},
+		{"from": 3.0, "to": 4.0, "kind": "dense", "side": "both"},
+		{"from": 9, "to": 10, "kind": "open", "side": "left"},
+		{"from": 13, "to": 14, "kind": "park", "side": "right"},
+		{"from": 6, "to": 8, "kind": "dense", "side": "both"}
+	],
+	"water": [
+		{"points": [[-222, -1900], [-222, -450], [-208, -120], [-230, 60], [-230, 260], [-200, 1900]], "level": -5.5, "width": 38, "bank": 9, "depth": 0.7, "wet": false}
+	],
+	"landmarks": [
+		{"kind": "ferris", "at": [-420, 40], "size": 1.0},
+		{"kind": "obelisk", "at": [-60, 20], "size": 1.2},
+		{"kind": "tower", "at": [560, -120], "size": 1.0},
+		{"kind": "blimp", "path": [[-700, -500, 150], [600, -600, 170], [800, 300, 150], [-600, 500, 160]], "speed": 9},
+		{"kind": "train", "path": [[-900, -280, 11], [-520, -280, 11], [-250, -265, 11], [0, -150, 11], [260, -150, 11], [620, -150, 11], [1100, -200, 11]], "speed": 22},
+		{"kind": "helicopter", "path": [[-300, -300, 95], [300, -350, 110], [500, 100, 95], [-200, 200, 100]], "speed": 26}
+	],
+	"relief": {"rough": 2.4, "rise": 26, "from": 45, "to": 380, "horizon": 70, "sharp": 0.3},
+	"photo": 4267
+}

@@ -115,63 +115,6 @@ namespace Game::Racing
 			return pixels;
 		}
 
-		// Licking flames, FlameFrameCount frames stacked top to bottom (premultiplied RGBA). The
-		// phase loops, so cycling the frames gives an endless burn.
-		std::vector<std::uint8_t> FlamePixels(int w, int frameHeight)
-		{
-			const int h = frameHeight * FlameFrameCount;
-			std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w * h * 4), 0);
-			constexpr float Tau = 6.2831853f;
-
-			// Tongues of flame rising off the bar's top edge: each column's height is a few
-			// travelling waves (whole cycles across the width and the frames, so it loops),
-			// the tongues sway as they rise, and the gaps between them are clear.
-			for (int f = 0; f < FlameFrameCount; ++f)
-			{
-				const float t = static_cast<float>(f) / FlameFrameCount * Tau;
-
-				for (int yy = 0; yy < frameHeight; ++yy)
-				{
-					const float up = 1.0f - static_cast<float>(yy) / static_cast<float>(frameHeight - 1); // 0 at the base.
-
-					for (int x = 0; x < w; ++x)
-					{
-						const float u = (static_cast<float>(x) + 5.0f * std::sin(up * 5.0f - 2.0f * t)) / static_cast<float>(w);
-						const float height = std::clamp(0.42f + 0.3f * std::sin(Tau * 7.0f * u + t) + 0.22f * std::sin(Tau * 13.0f * u - 2.0f * t + 1.3f) +
-								0.14f * std::sin(Tau * 23.0f * u + 3.0f * t) + (Hash(x, yy + f * 977) - 0.5f) * 0.05f,
-							0.1f, 1.0f);
-						const float i = std::pow(std::clamp(1.0f - up / height, 0.0f, 1.0f), 0.8f);
-						float r, g, b;
-
-						if (i > 0.75f)
-						{
-							const float k = (i - 0.75f) / 0.25f;
-							r = 1.0f, g = 0.78f + 0.17f * k, b = 0.25f + 0.35f * k;
-						}
-						else if (i > 0.4f)
-						{
-							const float k = (i - 0.4f) / 0.35f;
-							r = 1.0f, g = 0.38f + 0.4f * k, b = 0.04f + 0.21f * k;
-						}
-						else
-						{
-							const float k = i / 0.4f;
-							r = 0.7f + 0.3f * k, g = 0.1f + 0.28f * k, b = 0.02f * k;
-						}
-
-						const float alpha = std::clamp(i / 0.3f, 0.0f, 1.0f) * (0.88f + 0.12f * Hash(x * 3 + 1, yy + f * 131));
-						auto* p = &pixels[static_cast<std::size_t>(((f * frameHeight + yy) * w + x) * 4)];
-						p[0] = static_cast<std::uint8_t>(r * alpha * 255.0f);
-						p[1] = static_cast<std::uint8_t>(g * alpha * 255.0f);
-						p[2] = static_cast<std::uint8_t>(b * alpha * 255.0f);
-						p[3] = static_cast<std::uint8_t>(alpha * 255.0f);
-					}
-				}
-			}
-
-			return pixels;
-		}
-
 		// Diagonal yellow and black hazard stripes, worn at the edges (premultiplied RGBA).
 		std::vector<std::uint8_t> HazardPixels(int w, int h)
 		{
@@ -310,11 +253,6 @@ namespace Game::Racing
 		if (!meshes.FindTexture(GrungeTextureName))
 		{
 			meshes.RegisterTexture(GrungeTextureName, 256, 64, GrungePixels(256, 64), true, false);
-		}
-
-		if (!meshes.FindTexture(FlameTextureName))
-		{
-			meshes.RegisterTexture(FlameTextureName, 256, 64 * FlameFrameCount, FlamePixels(256, 64), true, false);
 		}
 
 		if (!meshes.FindTexture(HazardTextureName))

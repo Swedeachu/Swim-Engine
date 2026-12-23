@@ -2,8 +2,10 @@
 // pass. Nothing is stored per particle: instance i is a hash of its world column cell and
 // its index in it (see Weather.h), carried by the wind's summed drift, so the field is stable
 // in the world as the camera moves.
-// Instances [0, Grid.x) are falling particles, [Grid.x, Grid.x + Grid.w) splashes.
+// Instances [0, Grid.x) are falling particles, [Grid.x, Grid.x + Grid.w) splashes, the rest sheets
+// of distant rain.
 
+#define FORWARD_SCATTER
 #include "Resources/DrawIndex.slang"
 #include "Features/FeatureCommon.slang"
 #include "ForwardPlus/ForwardFrame.slang"
@@ -12,12 +14,12 @@ struct WeatherConstants
 {
 	float4 CameraTime; // Camera xyz, time.
 	float4 Fall;	   // Rain speed, snow speed, band height, radius.
-	float4 Shape;	   // Drop length, drop width, flake size, radians per pixel.
+	float4 Shape;	   // Drop length (negative: ClearDrops), drop width (negative: LensFade), flake size, radians per pixel.
 	float4 Motion;	   // Wind velocity x, z; snow fraction; opacity.
 	float4 Color;	   // Lit colour scale rgb; intensity.
 	float4 Occlusion;  // Origin x, z; cell size; size (0: none).
 	uint4 Grid;		   // Particles drawn, columns per side, wind drift z (float bits), splashes drawn.
-	float4 Splash;	   // Splash radius, size, cells per side, wind drift x.
+	float4 Splash;	   // Splash radius, size (negative: MistSheets), cells per side, wind drift x.
 };
 
 [[vk::push_constant]] ConstantBuffer<WeatherConstants> Constants;
@@ -64,8 +66,8 @@ struct VertexOutput
 	float3 WorldPosition : WORLD_POSITION;
 	float2 Uv : WEATHER_UV;
 	float Alpha : WEATHER_ALPHA;
-	nointerpolation uint Kind : WEATHER_KIND; // 0 drop, 1 flake, 2 splash.
-	nointerpolation float Seed : WEATHER_SEED; // A flake's shape, 0 to 1.
+	nointerpolation uint Kind : WEATHER_KIND; // 0 drop, 1 flake, 2 splash, 3 veil (many far drops), 4 sheet of mist.
+	nointerpolation float Seed : WEATHER_SEED; // A flake's shape, 0 to 1; a clear splash: its seed + age; a veil: its seed.
 };
 
 static const float2 QuadCorners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
@@ -107,6 +109,34 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 	const float pixelAngle = Constants.Shape.w;
 	const float intensity = Constants.Color.w;
 
+	const bool misty = Constants.Splash.y < 0.0;
+
+	if (instance >= Constants.Grid.x + Constants.Grid.w)
+	{
+		// A sheet of rain some way off: it stands in the world, sways a little, and comes and goes.
+		const uint index = instance - Constants.Grid.x - Constants.Grid.w;
+		const uint slot = (index * 101u) % 225u;
+		const float cellSize = 14.0;
+		const int2 cell = int2(floor(camera.xz / cellSize)) + int2(int(slot % 15u), int(slot / 15u)) - 7;
+		const float4 r = WeatherRandom(cell, 7001u);
+		float3 position;
+		position.xz = (float2(cell) + r.xy) * cellSize + Constants.Motion.xy * sin(time * 0.11 + r.w * 6.2832) * 1.5;
+		position.y = camera.y + (r.z - 0.45) * 16.0;
+		const float3 away = position - camera;
+		const float distance = length(away.xz);
+		const float breath = 0.55 + 0.45 * sin(time * (0.2 + 0.2 * r.z) + r.x * 6.2832);
+		const float alpha = smoothstep(9.0, 30.0, distance) * (1.0 - smoothstep(75.0, 98.0, distance)) * breath * Constants.Motion.w;
+
+		if (alpha <= 0.004)
+		{
+			return Hidden();
+		}
+
+		const float3 axis = normalize(float3(Constants.Motion.x, -Constants.Fall.x, Constants.Motion.y));
+		const float3 across = normalize(cross(axis, away));
+		return Emit(position, axis * 15.0, across * (6.0 + 5.0 * r.w), corner, alpha, 4u, floor(r.y * 509.0));
+	}
+
 	if (instance >= Constants.Grid.x)
 	{
 		// A splash: a short-lived crown on the occluding surface.
@@ -131,11 +161,12 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 
 		const float3 toCamera = normalize(camera - float3(xz.x, surface, xz.y));
 		const float3 right = normalize(cross(float3(0.0, 1.0, 0.0), toCamera));
-		const float size = Constants.Splash.y * (0.5 + age);
+		const float size = abs(Constants.Splash.y) * (0.5 + age);
 		const float width = max(size, distance * pixelAngle);
 		const float fade = (1.0 - age) * saturate((Constants.Splash.x - distance) / (Constants.Splash.x * 0.3)) * size / width;
 		const float3 center = float3(xz.x, surface + size * 0.5, xz.y);
-		return Emit(center, float3(0.0, size * 0.5, 0.0), right * width, corner, fade * (1.0 - Constants.Motion.z) * 0.6, 2u);
+		return Emit(center, float3(0.0, size * 0.5, 0.0), right * width, corner, fade * (1.0 - Constants.Motion.z) * 0.6, 2u,
+			floor(r.x * 251.0) + min(age, 0.99));
 	}
 
 	const uint side = Constants.Grid.y;
@@ -201,9 +232,24 @@ VertexOutput vertexMain(uint vertexIdInput : SWIM_VERTEX_INDEX, uint instanceInp
 	const float3 velocity = float3(wind.x, -speed, wind.y);
 	const float3 axis = normalize(velocity);
 	const float3 across = normalize(cross(axis, toCamera));
-	const float streak = Constants.Shape.x * speed / Constants.Fall.x;
-	const float width = max(Constants.Shape.y, distance * pixelAngle * 1.2);
-	const float alpha = edge * Constants.Motion.w * Constants.Shape.y / width;
+	const bool clearDrops = Constants.Shape.x < 0.0;
+	// Clear drops come in every size: the big ones fall faster, so they smear longer.
+	const float bulk = clearDrops ? 0.55 + 0.9 * r2.w * r2.w : 1.0;
+	const float streak = abs(Constants.Shape.x) * speed / Constants.Fall.x * bulk;
+	const float dropWidth = abs(Constants.Shape.y) * bulk;
+
+	if (clearDrops && r2.z < 0.08 && distance > 6.0)
+	{
+		// Too far for a drop to cover a pixel: a few cells carry a veil of them instead.
+		const float veil = edge * saturate((distance - 6.0) / 5.0) * Constants.Motion.w;
+		return Emit(position, axis * 1.5, across * 0.6, corner, veil, 3u, floor(r2.w * 997.0));
+	}
+	const float width = max(dropWidth, distance * pixelAngle * 1.2);
+	// A drop close to the lens would cross the picture as a bar: clear ones fade in further out.
+	const float lensFade = Constants.Shape.y >= 0.0 ? 1.0 : (clearDrops ? 0.12 * saturate(distance - 0.8) + 0.88 * smoothstep(1.5, 5.0, distance) : saturate(distance * 0.6 - 0.45));
+	// In a mist of rain the near drops are only glimpsed, and never the brightest thing in view.
+	const float glimpse = misty ? 0.1 + 0.9 * smoothstep(3.0, 13.0, distance) : 1.0;
+	const float alpha = edge * lensFade * glimpse * Constants.Motion.w * dropWidth / width;
 	return Emit(position, axis * (streak * 0.5), across * (width * 0.5), corner, alpha, 0u);
 }
 
@@ -252,12 +298,79 @@ float FlakeDistance(float2 uv, float seed)
 	return distance;
 }
 
+// Smooth noise, 0 to 1.
+float WeatherNoise(float2 p, uint seed)
+{
+	const float2 whole = floor(p);
+	float2 part = p - whole;
+	part = part * part * (3.0 - 2.0 * part);
+	float corners[4];
+	[unroll]
+	for (uint i = 0u; i < 4u; ++i)
+	{
+		const int2 at = int2(whole) + int2(int(i & 1u), int(i >> 1u));
+		corners[i] = float(FeatureHash(uint(at.x) * 73856093u ^ uint(at.y) * 19349663u ^ seed * 83492791u) & 0xFFFFu) / 65535.0;
+	}
+	return lerp(lerp(corners[0], corners[1], part.x), lerp(corners[2], corners[3], part.x), part.y);
+}
+
 [shader("fragment")]
 ForwardTransparentTargets fragmentMain(VertexOutput input)
 {
 	float coverage;
+	const bool clearDrops = Constants.Shape.x < 0.0;
 
-	if (input.Kind == 0u)
+	if (input.Kind == 4u)
+	{
+		// Strands that run down the sheet at their own speeds, soft at every edge.
+		const float time = Constants.CameraTime.w;
+		const float2 uv = input.Uv;
+		coverage = 0.0;
+		[unroll]
+		for (uint i = 0u; i < 3u; ++i)
+		{
+			const float across = (uv.x + 1.0) * (9.0 + 13.0 * float(i));
+			const float down = (uv.y + 1.0) * (1.1 + 0.8 * float(i)) - time * (0.75 + 0.3 * float(i));
+			coverage += WeatherNoise(float2(across, down), uint(input.Seed) + i * 977u) * (0.5 - 0.12 * float(i));
+		}
+		coverage = smoothstep(0.15, 1.25, coverage); // More air than strands.
+		const float2 rim = saturate(1.0 - uv * uv);
+		coverage *= rim.x * rim.x * rim.y * 0.32;
+	}
+	else if (input.Kind == 3u)
+	{
+		// The veil's drops: hair thin streaks at hashed places, never under a pixel wide.
+		const float2 pixel = max(abs(float2(ddx(input.Uv.x), ddy(input.Uv.y))), 1.0e-4);
+		coverage = 0.0;
+		[unroll]
+		for (uint i = 0u; i < 9u; ++i)
+		{
+			const uint h = FeatureHash(uint(input.Seed) * 31u + i);
+			const float2 at = float2(float(h & 0xFFFFu), float(h >> 16)) / 65535.0;
+			const float halfWidth = max(0.004, pixel.x * 0.6);
+			const float x = (input.Uv.x - (at.x * 1.9 - 0.95)) / halfWidth;
+			const float y = (input.Uv.y - (at.y * 1.6 - 0.8)) / 0.19;
+			coverage += saturate(1.0 - x * x) * saturate(1.0 - y * y) * min(1.0, 0.004 / halfWidth + 0.25);
+		}
+	}
+	else if (input.Kind == 2u && clearDrops)
+	{
+		// Beads thrown up by the impact, each on its own arc.
+		const float age = frac(input.Seed);
+		const float2 p = float2(input.Uv.x, input.Uv.y * 0.5 + 0.5);
+		const float bead = max(0.055, fwidth(input.Uv.x) * 0.7);
+		coverage = 0.0;
+		[unroll]
+		for (uint i = 0u; i < 6u; ++i)
+		{
+			const uint h = FeatureHash(uint(input.Seed) * 57u + i);
+			const float2 launch = float2(float(h & 0xFFFFu), float(h >> 16)) / 65535.0;
+			const float2 at = float2((launch.x * 2.0 - 1.0) * (0.15 + 0.8 * age), (1.4 + 2.2 * launch.y) * age * (1.0 - age));
+			const float2 d = (p - at) / float2(bead, bead * 0.8);
+			coverage += saturate(1.0 - dot(d, d)) * min(1.0, 0.055 / bead);
+		}
+	}
+	else if (input.Kind == 0u)
 	{
 		// A streak: soft across, tapering toward its tail.
 		coverage = (1.0 - input.Uv.x * input.Uv.x) * saturate(1.0 - abs(input.Uv.y)) * saturate(input.Uv.y * 0.5 + 0.8);
@@ -288,8 +401,10 @@ ForwardTransparentTargets fragmentMain(VertexOutput input)
 
 	StandardPbrSurface surface;
 	const float3 toCamera = normalize(Views[0].CameraPosition - input.WorldPosition);
-	surface.Normal = input.Kind == 2u ? float3(0.0, 1.0, 0.0) : toCamera;
-	surface.BaseColor = input.Kind == 1u ? float3(0.9, 0.92, 0.95) : float3(0.8, 0.84, 0.9);
+	const bool water = clearDrops && input.Kind != 1u;
+	ForwardScatter = water; // Bright only with a lamp behind it; elsewhere little more than the air.
+	surface.Normal = input.Kind == 2u && !water ? float3(0.0, 1.0, 0.0) : toCamera;
+	surface.BaseColor = input.Kind == 1u ? float3(0.9, 0.92, 0.95) : (water ? float3(0.42, 0.44, 0.46) : float3(0.8, 0.84, 0.9));
 	surface.Metallic = 0.0;
 	surface.PerceptualRoughness = input.Kind == 1u ? 0.9 : 0.35;
 	surface.Occlusion = 1.0;
@@ -298,6 +413,18 @@ ForwardTransparentTargets fragmentMain(VertexOutput input)
 	surface.Discard = false;
 	surface.Thin = false;
 	ForwardLighting lit = ForwardLightSurface(surface, input.WorldPosition, input.Position.xy);
+
+	if (input.Kind == 4u)
+	{
+		// Grey night air with a hint of the lamps near it: a sheet is far too big for a sign to
+		// light it all up.
+		const float3 weights = float3(0.2126, 0.7152, 0.0722);
+		const float3 lamps = max(lit.Radiance - lit.Indirect, 0.0);
+		const float strength = dot(lamps, weights) + 1.0e-6;
+		const float limit = dot(lit.Indirect, weights) * 3.5;
+		lit.Radiance = lit.Indirect * 2.3 + lerp(float3(1.0, 1.0, 1.0), lamps / strength, 0.45) * (limit * strength / (strength + limit * 2.0));
+	}
+
 	lit.Radiance *= Constants.Color.rgb;
 	return ForwardTransparentWrite(lit, alpha);
 }

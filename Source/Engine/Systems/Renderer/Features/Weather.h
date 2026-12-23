@@ -45,6 +45,12 @@ namespace Engine
 			float SnowSpeed = 1.1f;
 			float DropLength = 0.55f;
 			float DropWidth = 0.01f;
+			bool ClearDrops = false; // Drops as clear water: light passes through them (bright only against a lamp), sizes vary, far ones merge into thin veils and splashes throw beads. Off: milky streaks.
+		bool LensFade = false; // Drops within two metres of the camera fade out instead of crossing it as bars.
+			// Rain seen as it is at night: next to nothing right at the camera, and further off sheets of
+			// it hanging in the air like drifting mist. How many sheets (up to 225, out to about 100 m);
+			// 0 none. With ClearDrops.
+			std::uint32_t MistSheets = 0;
 			float FlakeSize = 0.035f;
 			float Opacity = 0.5f;	 // Of a drop at full intensity; flakes are denser.
 			float Brightness = 1.0f; // Scales the lit colour.
@@ -101,6 +107,7 @@ namespace Engine
 		std::uint32_t columns = 0;
 		std::uint32_t perColumn = 0;
 		std::uint32_t splashes = 0;
+		std::uint32_t sheets = 0;
 		float wetness = 0.0f;
 		std::array<float, 2> drift{};	// The wind's summed drift (x, z), wrapped (Weather.cpp).
 		float driftTime = 0.0f;

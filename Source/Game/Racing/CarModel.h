@@ -9,8 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-// The procedural car models: bodies lofted from a side profile with wheel arches, a cabin
-// with framed glass, lights, bumpers and each style's character parts, plus wheels, wrecked
+// The procedural car models: the bodywork (CarBody.h), plus wheels, wrecked
 // (crumpled) bodies, debris panels and trophies. Local space: -Z forward, +X right, +Y up,
 // the origin at the centre of the collision box (BodyHalfExtents).
 namespace Game::Racing
@@ -41,8 +40,17 @@ namespace Game::Racing
 	FlatMesh BuildTrophy(int swatch);
 
 	// The car palette atlas (PaletteSize square): grimy swatches of paint, glass, chrome,
-	// rubber and lights; `stripe` colours the stripes and decals; `brake` lights the tail lamps.
-	PaletteImages MakeCarPalette(const glm::vec3& paint, const glm::vec3& stripe, bool brake);
+	// rubber and lights; `stripe` colours the stripes and decals; `brake` lights the tail lamps;
+	// `dirt` 0..1 is how much road grime, dust and chips they carry.
+	PaletteImages MakeCarPalette(const CarLook& look, bool brake);
+
+	// What the paint shader adds to a look: the colour at the edges (linear) and the flake.
+	glm::vec4 PaintEffectOf(const CarLook& look);
+
+	// A shell the fire has been through: soot, bare scaled steel, glass gone, embers inside.
+	PaletteImages MakeBurntPalette();
+
+	PaletteImages MakeCarPalette(const glm::vec3& paint, const glm::vec3& stripe, bool brake, float dirt = 0.12f);
 	inline constexpr int PaletteSize = 512;
 
 } // namespace Game::Racing

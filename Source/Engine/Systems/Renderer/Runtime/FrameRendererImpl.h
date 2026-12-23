@@ -207,10 +207,11 @@ namespace Engine
 		// Shared resources.
 		std::unique_ptr<S::Texture> whiteTexture;
 		std::unique_ptr<S::TextureView> whiteView;
-		std::unique_ptr<S::Sampler> linearRepeat, pointRepeat, linearClamp, presentSampler, pixelArtMinified;
+		std::unique_ptr<S::Sampler> linearRepeat, atlasRepeat, pointRepeat, linearClamp, presentSampler, pixelArtMinified;
 		std::unique_ptr<R::BindlessResourceTable> bindless;
 		std::uint32_t materialSampler = 0;
 		std::uint32_t pointMaterialSampler = 0;
+		std::uint32_t atlasMaterialSampler = 0;
 		std::uint32_t pixelArtMinifiedSampler = 0;
 		bool whiteUploaded = false;
 		std::optional<R::BindlessTextureHandle> glintTexture;
@@ -396,6 +397,8 @@ namespace Engine
 			bool HistoryValid = false;
 			std::uint32_t Frame = 0;
 			std::optional<std::array<float, 16>> PreviousViewProjection;
+			std::optional<std::array<float, 3>> PreviousCamera;
+			std::vector<std::uint64_t> LightOwners; // The last frame's local lights, row by row.
 			std::string Error; // Set once path tracing failed; it stays off.
 			// This frame's ray reconstruction guides (the upscale pass reads them); Graph is the
 			// graph they belong to, so a stale set is never used.
@@ -406,6 +409,7 @@ namespace Engine
 				R::GraphTexture SpecularAlbedo;
 				R::GraphTexture NormalRoughness;
 				R::GraphTexture SpecularHitDistance;
+				R::GraphTexture BeforeTransparency;
 			};
 			std::optional<Guides> FrameGuides;
 			// This frame's scene for the texel detail pass after the upscaler.
@@ -692,7 +696,8 @@ namespace Engine
 		// The BRDF LUT and the environment maps (rebuilt when the sky or its feature overlays change).
 		void RecordEnvironment(const EnvironmentInputs& in, const EnvironmentOutputs& out);
 
-		R::GraphTexture RunFeatures(const SceneInputs& in, RenderFeatureStage stage, R::GraphTexture color);
+		// screenView: the window, when it is not the scene's view.
+		R::GraphTexture RunFeatures(const SceneInputs& in, RenderFeatureStage stage, R::GraphTexture color, const RenderFeatureView* screenView = nullptr);
 
 		// in is the scene at its render size; display the frame after the upscaler (in itself
 		// when nothing upscales), for every pass after the temporal resolve.
@@ -933,7 +938,7 @@ namespace Engine
 			R::GpuLightGraphResources Lights;
 		};
 
-		FrameImports ImportFrame(R::RenderGraph& graph, FramePending& pending);
+		FrameImports ImportFrame(R::RenderGraph& graph, FramePending& pending, const RenderSettings& settings);
 
 		// The view render features see this frame (advances the feature clock by the frame's delta).
 		RenderFeatureView BuildFeatureView(const RenderFrameInput& input, const RenderSettings& settings,

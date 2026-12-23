@@ -1,4 +1,5 @@
 #include "Game/Racing/Track.h"
+#include "Game/Racing/CourseFile.h"
 
 #include <glm/gtc/constants.hpp>
 
@@ -15,142 +16,93 @@ namespace Game::Racing
 		constexpr float Spacing = 2.0f;
 		constexpr float TwoPi = glm::two_pi<float>();
 
-		// A small repeatable generator (the track must come out the same everywhere).
-		struct Rng
-		{
-			std::uint32_t State;
-
-			explicit Rng(std::uint32_t seed) : State(seed * 2654435761u + 0x9e3779b9u) {}
-
-			std::uint32_t Next()
-			{
-				State = State * 747796405u + 2891336453u;
-				const std::uint32_t word = ((State >> ((State >> 28u) + 4u)) ^ State) * 277803737u;
-				return (word >> 22u) ^ word;
-			}
-
-			float Unit() { return static_cast<float>(Next() & 0xffffffu) / 16777215.0f; }
-
-			float Range(float a, float b) { return a + (b - a) * Unit(); }
-
-			float Signed() { return Unit() * 2.0f - 1.0f; }
-
-			int Int(int n) { return n <= 0 ? 0 : static_cast<int>(Next() % static_cast<std::uint32_t>(n)); }
-		};
-
 		float Cross2(const glm::vec2& a, const glm::vec2& b)
 		{
 			return a.x * b.y - a.y * b.x;
 		}
 
-		// Centripetal Catmull-Rom through a closed list of points, densely.
-		std::vector<glm::vec2> CatmullRomClosed(const std::vector<glm::vec2>& points, float step)
+		// A polyline with its corners rounded, each to its own radius (as far as the straights
+		// beside it have room).
+		std::vector<glm::vec2> Fillet(const std::vector<glm::vec2>& points, const std::vector<float>& radii, bool closed, float step)
 		{
-			std::vector<glm::vec2> out;
-			const std::size_t n = points.size();
+			const int n = static_cast<int>(points.size());
+			const auto at = [&](int i) { return points[static_cast<std::size_t>((i % n + n) % n)]; };
+			std::vector<float> cut(points.size(), 0.0f);
+			std::vector<float> half(points.size(), 0.0f); // Half the angle inside the corner.
 
-			for (std::size_t i = 0; i < n; ++i)
+			for (int i = closed ? 0 : 1; i < (closed ? n : n - 1); ++i)
 			{
-				const glm::vec2 p0 = points[(i + n - 1) % n];
-				const glm::vec2 p1 = points[i];
-				const glm::vec2 p2 = points[(i + 1) % n];
-				const glm::vec2 p3 = points[(i + 2) % n];
-				const auto knot = [](const glm::vec2& a, const glm::vec2& b, float t)
-				{
-					return t + std::sqrt(std::max(glm::length(b - a), 0.01f));
-				};
-				const float t0 = 0.0f;
-				const float t1 = knot(p0, p1, t0);
-				const float t2 = knot(p1, p2, t1);
-				const float t3 = knot(p2, p3, t2);
-				const int steps = std::max(2, static_cast<int>(glm::length(p2 - p1) / step));
+				const glm::vec2 a = glm::normalize(at(i - 1) - at(i));
+				const glm::vec2 b = glm::normalize(at(i + 1) - at(i));
+				const float angle = std::acos(std::clamp(glm::dot(a, b), -1.0f, 1.0f));
+				half[static_cast<std::size_t>(i)] = angle * 0.5f;
+				cut[static_cast<std::size_t>(i)] = angle > glm::pi<float>() - 0.02f ? 0.0f : radii[static_cast<std::size_t>(i)] / std::tan(std::max(angle * 0.5f, 0.1f));
+			}
 
-				for (int s = 0; s < steps; ++s)
+			const std::vector<float> wanted = cut;
+
+			for (int i = 0; i < (closed ? n : n - 1); ++i)
+			{
+				const auto j = static_cast<std::size_t>((i + 1) % n);
+				const float room = glm::length(at(i + 1) - at(i)) * 0.97f;
+				const float both = wanted[static_cast<std::size_t>(i)] + wanted[j];
+
+				if (both > room)
 				{
-					const float t = t1 + (t2 - t1) * static_cast<float>(s) / static_cast<float>(steps);
-					const glm::vec2 a1 = (t1 - t) / (t1 - t0) * p0 + (t - t0) / (t1 - t0) * p1;
-					const glm::vec2 a2 = (t2 - t) / (t2 - t1) * p1 + (t - t1) / (t2 - t1) * p2;
-					const glm::vec2 a3 = (t3 - t) / (t3 - t2) * p2 + (t - t2) / (t3 - t2) * p3;
-					const glm::vec2 b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2;
-					const glm::vec2 b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3;
-					out.push_back((t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2);
+					cut[static_cast<std::size_t>(i)] = std::min(cut[static_cast<std::size_t>(i)], wanted[static_cast<std::size_t>(i)] * room / both);
+					cut[j] = std::min(cut[j], wanted[j] * room / both);
+				}
+			}
+
+			std::vector<glm::vec2> out;
+
+			for (int i = 0; i < n; ++i)
+			{
+				const float c = cut[static_cast<std::size_t>(i)];
+
+				if (c < 0.5f)
+				{
+					out.push_back(at(i));
+					continue;
+				}
+
+				const glm::vec2 a = glm::normalize(at(i - 1) - at(i));
+				const glm::vec2 b = glm::normalize(at(i + 1) - at(i));
+				const float h = half[static_cast<std::size_t>(i)];
+				const float r = c * std::tan(h);
+				const glm::vec2 centre = at(i) + glm::normalize(a + b) * (r / std::sin(h));
+				const glm::vec2 from = at(i) + a * c - centre;
+				const glm::vec2 to = at(i) + b * c - centre;
+				const float sweep = std::atan2(Cross2(from, to), glm::dot(from, to));
+				const int steps = std::max(2, static_cast<int>(std::abs(sweep) * r / step));
+
+				for (int k = 0; k <= steps; ++k)
+				{
+					const float t = sweep * static_cast<float>(k) / static_cast<float>(steps);
+					out.push_back(centre + glm::vec2(from.x * std::cos(t) - from.y * std::sin(t), from.x * std::sin(t) + from.y * std::cos(t)));
 				}
 			}
 
 			return out;
 		}
 
-		// A closed polygon with its corners rounded to arcs (city blocks).
-		std::vector<glm::vec2> FilletClosed(const std::vector<glm::vec2>& points, float radius, float step)
+		// Eases straights into arcs: the wheel is turned, not switched.
+		void Soften(std::vector<glm::vec2>& points, bool closed, int passes)
 		{
-			std::vector<glm::vec2> out;
-			const std::size_t n = points.size();
+			const int n = static_cast<int>(points.size());
 
-			for (std::size_t i = 0; i < n; ++i)
+			for (int pass = 0; pass < passes; ++pass)
 			{
-				const glm::vec2 prev = points[(i + n - 1) % n];
-				const glm::vec2 corner = points[i];
-				const glm::vec2 next = points[(i + 1) % n];
-				const glm::vec2 a = glm::normalize(prev - corner);
-				const glm::vec2 b = glm::normalize(next - corner);
-				const float angle = std::acos(std::clamp(glm::dot(a, b), -1.0f, 1.0f));
+				std::vector<glm::vec2> next = points;
 
-				if (angle < 0.08f || angle > glm::pi<float>() - 0.08f)
+				for (int i = closed ? 0 : 1; i < (closed ? n : n - 1); ++i)
 				{
-					out.push_back(corner);
-					continue;
+					next[static_cast<std::size_t>(i)] =
+						points[static_cast<std::size_t>(i)] * 0.5f + (points[static_cast<std::size_t>((i + n - 1) % n)] + points[static_cast<std::size_t>((i + 1) % n)]) * 0.25f;
 				}
 
-				const float maxRadius =
-					std::min(glm::length(prev - corner), glm::length(next - corner)) * 0.45f * std::tan(angle * 0.5f);
-				const float r = std::min(radius, maxRadius);
-				const float cut = r / std::tan(angle * 0.5f);
-				const glm::vec2 start = corner + a * cut;
-				const glm::vec2 end = corner + b * cut;
-				const glm::vec2 bisector = glm::normalize(a + b);
-				const glm::vec2 centre = corner + bisector * (r / std::sin(angle * 0.5f));
-				float a0 = std::atan2(start.y - centre.y, start.x - centre.x);
-				float a1 = std::atan2(end.y - centre.y, end.x - centre.x);
-				float sweep = a1 - a0;
-
-				while (sweep > glm::pi<float>())
-				{
-					sweep -= TwoPi;
-				}
-
-				while (sweep < -glm::pi<float>())
-				{
-					sweep += TwoPi;
-				}
-
-				const int arcSteps = std::max(2, static_cast<int>(std::abs(sweep) * r / step));
-
-				for (int s = 0; s <= arcSteps; ++s)
-				{
-					const float t = a0 + sweep * static_cast<float>(s) / static_cast<float>(arcSteps);
-					out.push_back(centre + glm::vec2(std::cos(t), std::sin(t)) * r);
-				}
-
-				// The straight to the next corner.
-				const glm::vec2 nextCorner = points[(i + 1) % n];
-				const glm::vec2 following = points[(i + 2) % n];
-				const glm::vec2 na = glm::normalize(corner - nextCorner);
-				const glm::vec2 nb = glm::normalize(following - nextCorner);
-				const float nextAngle = std::clamp(std::acos(std::clamp(glm::dot(na, nb), -1.0f, 1.0f)), 0.08f, glm::pi<float>() - 0.08f);
-				const float nextMax =
-					std::min(glm::length(corner - nextCorner), glm::length(following - nextCorner)) * 0.45f * std::tan(nextAngle * 0.5f);
-				const float nextCut = std::min(radius, nextMax) / std::tan(nextAngle * 0.5f);
-				const glm::vec2 lineEnd = nextCorner + na * nextCut;
-				const float length = glm::length(lineEnd - end);
-				const int lineSteps = std::max(1, static_cast<int>(length / step));
-
-				for (int s = 1; s < lineSteps; ++s)
-				{
-					out.push_back(glm::mix(end, lineEnd, static_cast<float>(s) / static_cast<float>(lineSteps)));
-				}
+				points = std::move(next);
 			}
-
-			return out;
 		}
 
 		// Even spacing along a closed or open polyline.
@@ -306,302 +258,104 @@ namespace Game::Racing
 		return (static_cast<float>(lane) + 0.5f) * laneWidth;
 	}
 
-	void Track::BuildMainCenterline(std::uint32_t attemptSeed, std::vector<glm::vec2>& outline) const
+	void Track::Generate(const CourseDesign& course)
 	{
-		Rng rng(attemptSeed);
-		const int count = std::max(6, theme->ControlPoints);
-		const float radius = theme->Radius;
-		std::vector<glm::vec2> control;
-		std::vector<float> noise(static_cast<std::size_t>(count));
-
-		for (auto& value : noise)
-		{
-			value = rng.Signed();
-		}
-
-		// Neighbouring points wander together: smoother outlines with a few bold features.
-		std::vector<float> smooth(noise.size());
-
-		for (int i = 0; i < count; ++i)
-		{
-			smooth[static_cast<std::size_t>(i)] = noise[static_cast<std::size_t>(i)] * 0.6f +
-				0.2f * (noise[static_cast<std::size_t>((i + 1) % count)] + noise[static_cast<std::size_t>((i + count - 1) % count)]);
-		}
-
-		const float stretch = rng.Range(0.75f, 1.3f); // Not every loop is round.
-		// Features: deep pokes inward make hairpins (and the shortcuts across their mouths),
-		// bulges outward make long sweepers.
-		std::vector<float> feature(static_cast<std::size_t>(count), 1.0f);
-
-		if (theme->Shape == Layout::Flowing)
-		{
-			const int pokes = 1 + rng.Int(3);
-
-			for (int k = 0; k < pokes; ++k)
-			{
-				feature[static_cast<std::size_t>(rng.Int(count))] = rng.Range(0.42f, 0.62f);
-			}
-
-			const int bulges = rng.Int(3);
-
-			for (int k = 0; k < bulges; ++k)
-			{
-				auto& f = feature[static_cast<std::size_t>(rng.Int(count))];
-				f = f < 1.0f ? f : rng.Range(1.18f, 1.32f);
-			}
-		}
-
-		for (int i = 0; i < count; ++i)
-		{
-			const float angle = TwoPi * (static_cast<float>(i) + rng.Signed() * 0.3f) / static_cast<float>(count);
-			float r = radius * (1.0f + theme->Roughness * (0.55f * smooth[static_cast<std::size_t>(i)] + 0.25f * rng.Signed()));
-			r *= feature[static_cast<std::size_t>(i)];
-
-			if (theme->Shape == Layout::Switchback)
-			{
-				// Most odd points dive in for a hairpin, by a different depth each time.
-				r = (i % 2 == 0 || rng.Unit() < 0.25f) ? radius * rng.Range(0.92f, 1.22f) : radius * rng.Range(0.4f, 0.7f);
-			}
-
-			r = std::max(r, radius * 0.38f);
-			control.emplace_back(std::cos(angle) * r * stretch, std::sin(angle) * r / stretch);
-		}
-
-		if (theme->Shape == Layout::Blocks)
-		{
-			// Snap to a street grid and join neighbours with right angles.
-			const float grid = std::max(60.0f, radius / 3.5f);
-			std::vector<glm::vec2> blocks;
-
-			for (auto& point : control)
-			{
-				point = glm::round(point / grid) * grid;
-			}
-
-			for (int i = 0; i < count; ++i)
-			{
-				const glm::vec2 a = control[static_cast<std::size_t>(i)];
-				const glm::vec2 b = control[static_cast<std::size_t>((i + 1) % count)];
-
-				if (blocks.empty() || glm::length(blocks.back() - a) > 1.0f)
-				{
-					blocks.push_back(a);
-				}
-
-				if (std::abs(a.x - b.x) > 1.0f && std::abs(a.y - b.y) > 1.0f)
-				{
-					// The corner farther out keeps the loop from folding into itself.
-					const glm::vec2 c1(b.x, a.y);
-					const glm::vec2 c2(a.x, b.y);
-					blocks.push_back(glm::length(c1) > glm::length(c2) ? c1 : c2);
-				}
-			}
-
-			// Drop repeats and points in the middle of a straight.
-			std::vector<glm::vec2> cleaned;
-
-			for (std::size_t i = 0; i < blocks.size(); ++i)
-			{
-				const glm::vec2 prev = blocks[(i + blocks.size() - 1) % blocks.size()];
-				const glm::vec2 point = blocks[i];
-				const glm::vec2 next = blocks[(i + 1) % blocks.size()];
-
-				if (glm::length(point - prev) < 1.0f)
-				{
-					continue;
-				}
-
-				if (std::abs(Cross2(glm::normalize(point - prev), glm::normalize(next - point))) < 0.05f &&
-					glm::dot(point - prev, next - point) > 0.0f)
-				{
-					continue;
-				}
-
-				cleaned.push_back(point);
-			}
-
-			if (cleaned.size() < 4)
-			{
-				cleaned = control;
-			}
-
-			outline = FilletClosed(cleaned, 42.0f, 1.0f);
-		}
-		else
-		{
-			outline = CatmullRomClosed(control, 1.0f);
-		}
-
-		// Coarse first (smoothing spreads a bend over few points per pass), then fine.
-		const float minRadius = theme->Shape == Layout::Switchback ? 38.0f : 46.0f;
-		outline = Resample(outline, 8.0f, true);
-		EnforceRadius(outline, minRadius * 1.1f, true, 8.0f);
-		outline = Resample(outline, Spacing, true);
-		EnforceRadius(outline, minRadius, true);
-		// Gentle smoothing removes the small kinks the fillets and pulls left.
-		for (int pass = 0; pass < 6; ++pass)
-		{
-			std::vector<glm::vec2> next = outline;
-			const std::size_t n = outline.size();
-
-			for (std::size_t i = 0; i < n; ++i)
-			{
-				next[i] = outline[i] * 0.5f + (outline[(i + n - 1) % n] + outline[(i + 1) % n]) * 0.25f;
-			}
-
-			outline = std::move(next);
-		}
-
-		outline = Resample(outline, Spacing, true);
-	}
-
-	void Track::Generate(const TrackTheme& value)
-	{
-		theme = &value;
-		lanesPerSide = std::max(1, value.LanesPerSide);
-		laneWidth = value.LaneWidth;
-		attempts = 0;
-		failures = {};
-
-		for (std::uint32_t attempt = 0; attempt < 80; ++attempt)
-		{
-			++attempts;
-
-			// Wide roads sometimes find no room for a shortcut: after a while, do without.
-			requireShortcuts = attempt < 30;
-
-			if (TryGenerate(value.Seed * 7919u + attempt * 104729u))
-			{
-				return;
-			}
-		}
-
-		// Last resort: a plain oval always works.
-		TrackTheme oval = value;
-		oval.Roughness = 0.0f;
-		oval.Shape = Layout::Flowing;
-		oval.Shortcuts = 0;
-		const TrackTheme* saved = theme;
-		theme = &oval;
-		TryGenerate(1u);
-		theme = saved;
-	}
-
-	bool Track::TryGenerate(std::uint32_t attemptSeed)
-	{
-		seed = attemptSeed;
+		design = &course;
+		theme = &course.Theme;
+		lanesPerSide = std::max(1, theme->LanesPerSide);
+		laneWidth = theme->LaneWidth;
+		seed = theme->Seed;
 		paths.clear();
 		paths.reserve(16); // BuildBranches keeps a reference to the main loop while it adds.
 		grid.clear();
-		std::vector<glm::vec2> outline;
-		BuildMainCenterline(attemptSeed, outline);
 		// Wide shoulders: room to swing out round traffic and keep clear of the barriers.
 		const float halfWidth = static_cast<float>(lanesPerSide) * laneWidth + 3.6f;
+		std::vector<glm::vec2> corners;
+		std::vector<float> radii;
+
+		for (const CourseCorner& corner : course.Corners)
+		{
+			corners.push_back(corner.At);
+			radii.push_back(corner.Radius);
+		}
+
+		std::vector<glm::vec2> outline = Resample(Fillet(corners, radii, true, 1.0f), Spacing, true);
+		Soften(outline, true, 30);
+		EnforceRadius(outline, 38.0f, true);
+		outline = Resample(outline, Spacing, true);
 		const int n = static_cast<int>(outline.size());
 
-		if (n < 200)
+		// Where each corner came to lie. In order: a loop that comes near itself must not send a
+		// corner to the other side.
+		const auto findCorners = [&]
 		{
-			++failures.TooShort;
-			return false;
-		}
+			cornerSamples.assign(corners.size(), 0);
 
-		// The loop may not come near itself (two roads side by side need a wall between).
-		{
-			std::unordered_map<std::uint64_t, std::vector<int>> cells;
-			const float cell = 40.0f;
-
-			for (int i = 0; i < n; ++i)
+			for (std::size_t c = 0; c < corners.size(); ++c)
 			{
-				const glm::vec2 p = outline[static_cast<std::size_t>(i)];
-				cells[CellKey(static_cast<int>(std::floor(p.x / cell)), static_cast<int>(std::floor(p.y / cell)))].push_back(i);
-			}
+				float best = 1e9f;
 
-			const float minimum = halfWidth * 2.0f + 22.0f;
-			const int skip = static_cast<int>((minimum * 2.2f) / Spacing);
-
-			for (int i = 0; i < n; ++i)
-			{
-				const glm::vec2 p = outline[static_cast<std::size_t>(i)];
-				const int cx = static_cast<int>(std::floor(p.x / cell));
-				const int cz = static_cast<int>(std::floor(p.y / cell));
-
-				for (int dx = -1; dx <= 1; ++dx)
+				for (int i = 0; i < n; ++i)
 				{
-					for (int dz = -1; dz <= 1; ++dz)
+					const float d = glm::length(outline[static_cast<std::size_t>(i)] - corners[c]);
+
+					if (d < best)
 					{
-						const auto found = cells.find(CellKey(cx + dx, cz + dz));
-
-						if (found == cells.end())
-						{
-							continue;
-						}
-
-						for (const int j : found->second)
-						{
-							const int gap = std::min(std::abs(i - j), n - std::abs(i - j));
-
-							if (gap > skip && glm::length(outline[static_cast<std::size_t>(j)] - p) < minimum)
-							{
-								++failures.SelfClose;
-								return false;
-							}
-						}
+						best = d;
+						cornerSamples[c] = i;
 					}
 				}
 			}
-		}
+		};
+		findCorners();
+		std::rotate(outline.begin(), outline.begin() + SampleOf(course.Start, n), outline.end());
+		findCorners();
 
-		// Start on the middle of the longest straight.
-		{
-			const auto k = Curvatures(outline, true, 4);
-			int bestStart = 0;
-			int bestLength = 0;
-			int run = 0;
-
-			for (int i = 0; i < n * 2; ++i)
-			{
-				if (std::abs(k[static_cast<std::size_t>(i % n)]) < 1.0f / 400.0f)
-				{
-					++run;
-
-					if (run > bestLength && run < n)
-					{
-						bestLength = run;
-						bestStart = i - run + 1;
-					}
-				}
-				else
-				{
-					run = 0;
-				}
-			}
-
-			const int start = ((bestStart + bestLength / 2) % n + n) % n;
-			std::rotate(outline.begin(), outline.begin() + start, outline.end());
-		}
-
-		// Run clockwise or not, the start straight is driven toward -z or wherever it points;
-		// nothing depends on the direction.
 		TrackPath main;
 		main.Closed = true;
 		main.Samples.resize(static_cast<std::size_t>(n));
-		const float length = static_cast<float>(n) * Spacing;
-		main.Length = length;
+		main.Length = static_cast<float>(n) * Spacing;
 		main.Spacing = Spacing;
-		Rng rng(attemptSeed ^ 0xA5A5u);
-		const float phase1 = rng.Range(0.0f, TwoPi);
-		const float phase2 = rng.Range(0.0f, TwoPi);
-		const float phase3 = rng.Range(0.0f, TwoPi);
+
+		// The corners' heights, joined without overshooting (a climb never dips first).
+		{
+			const int m = static_cast<int>(corners.size());
+			const auto height = [&](int c) { return course.Corners[static_cast<std::size_t>((c % m + m) % m)].Height; };
+			const auto gap = [&](int c)
+			{
+				const int a = cornerSamples[static_cast<std::size_t>((c % m + m) % m)];
+				const int b = cornerSamples[static_cast<std::size_t>(((c + 1) % m + m) % m)];
+				return static_cast<float>(std::max(((b - a) % n + n) % n, 1)) * Spacing;
+			};
+			const auto slope = [&](int c)
+			{
+				const float before = (height(c) - height(c - 1)) / gap(c - 1);
+				const float after = (height(c + 1) - height(c)) / gap(c);
+				return before * after <= 0.0f ? 0.0f : 2.0f * before * after / (before + after);
+			};
+
+			for (int c = 0; c < m; ++c)
+			{
+				const float length = gap(c);
+				const int count = static_cast<int>(length / Spacing);
+
+				for (int k = 0; k < count; ++k)
+				{
+					const float t = static_cast<float>(k) / static_cast<float>(count);
+					const float t2 = t * t;
+					const float t3 = t2 * t;
+					main.Samples[static_cast<std::size_t>((cornerSamples[static_cast<std::size_t>(c)] + k) % n)].Position.y = (2.0f * t3 - 3.0f * t2 + 1.0f) * height(c) +
+						(t3 - 2.0f * t2 + t) * length * slope(c) + (-2.0f * t3 + 3.0f * t2) * height(c + 1) + (t3 - t2) * length * slope(c + 1);
+				}
+			}
+		}
 
 		for (int i = 0; i < n; ++i)
 		{
 			auto& sample = main.Samples[static_cast<std::size_t>(i)];
-			const float d = static_cast<float>(i) * Spacing;
-			const float u = d / length * TwoPi;
-			const float h = theme->HillHeight * (0.55f * std::sin(2.0f * u + phase1) + 0.3f * std::sin(3.0f * u + phase2) +
-								0.15f * std::sin(5.0f * u + phase3));
-			sample.Position = { outline[static_cast<std::size_t>(i)].x, h, outline[static_cast<std::size_t>(i)].y };
-			sample.Distance = d;
+			sample.Position.x = outline[static_cast<std::size_t>(i)].x;
+			sample.Position.z = outline[static_cast<std::size_t>(i)].y;
+			sample.Distance = static_cast<float>(i) * Spacing;
 			sample.HalfWidth = halfWidth;
 		}
 
@@ -615,236 +369,72 @@ namespace Game::Racing
 
 		main.Samples[0].Flags |= TrackStart;
 		paths.push_back(std::move(main));
-
-		if (!BuildBranches(attemptSeed))
-		{
-			++failures.NoShortcut;
-			return false;
-		}
-
-		// Jumps and tunnels on the main loop, away from the start and the junctions.
+		BuildBranches();
 		auto& mainPath = paths[0];
-		std::vector<std::uint8_t> busy(static_cast<std::size_t>(n), 0);
 
-		const auto markBusy = [&](int from, int to, int margin)
+		for (const CourseJump& jump : course.Jumps)
 		{
-			for (int i = from - margin; i <= to + margin; ++i)
+			if (jump.Gap > 0.0f)
 			{
-				busy[static_cast<std::size_t>((i % n + n) % n)] = 1;
-			}
-		};
-		markBusy(-50, 50, 0);
+				// A stunt: the ramp climbs to its lip, the road is gone for the length of the gap, and
+				// the far side catches the cars lower down and lets them roll out.
+				const int start = SampleOf(jump.At, n) - 24;
+				const int gap = static_cast<int>(jump.Gap / Spacing);
 
-		for (std::size_t b = 1; b < paths.size(); ++b)
-		{
-			markBusy(paths[b].EntryIndex, paths[b].EntryIndex, 40);
-			markBusy(paths[b].ExitIndex, paths[b].ExitIndex, 40);
-		}
-
-		const auto k = Curvatures(
-			[&]
-			{
-				std::vector<glm::vec2> flat(static_cast<std::size_t>(n));
-
-				for (int i = 0; i < n; ++i)
+				for (int i = 0; i < 24 + gap + 40; ++i)
 				{
-					flat[static_cast<std::size_t>(i)] = { mainPath.Samples[static_cast<std::size_t>(i)].Position.x,
-						mainPath.Samples[static_cast<std::size_t>(i)].Position.z };
+					auto& sample = mainPath.Samples[static_cast<std::size_t>(((start + i) % n + n) % n)];
+					const float t = static_cast<float>(i) / 23.0f;
+					const float landing = 0.5f * (1.0f - SmoothStep(0.0f, 40.0f, static_cast<float>(i - 24 - gap)));
+					sample.Position.y += jump.Height * (i < 24 ? std::pow(t, 1.7f) : i < 24 + gap ? glm::mix(1.0f, 0.5f, static_cast<float>(i - 23) / static_cast<float>(gap + 1)) : landing);
+
+					if (i == 22 || i == 23)
+					{
+						sample.Flags |= TrackJump;
+					}
+					else if (i > 23 && i < 24 + gap)
+					{
+						sample.Flags |= TrackGap;
+					}
 				}
 
-				return flat;
-			}(),
-			true, 4);
-
-		const auto findStraight = [&](int span, float maxCurvature) -> int
-		{
-			for (int tries = 0; tries < 200; ++tries)
-			{
-				const int start = rng.Int(n);
-				bool ok = true;
-
-				for (int i = 0; i < span && ok; ++i)
-				{
-					const int index = (start + i) % n;
-					ok = !busy[static_cast<std::size_t>(index)] && std::abs(k[static_cast<std::size_t>(index)]) < maxCurvature;
-				}
-
-				if (ok)
-				{
-					return start;
-				}
+				continue;
 			}
 
-			return -1;
-		};
-
-		for (int j = 0; j < theme->Jumps; ++j)
-		{
-			// Ramp up 44 m, lip, then a steep drop of 14 m, then 40 m of landing.
-			const int start = findStraight(52, 1.0f / 300.0f);
-
-			if (start < 0)
-			{
-				break;
-			}
-
-			const float height = 3.4f;
+			// Ramp up 44 m, lip, then a steep drop of 14 m.
+			const int start = SampleOf(jump.At, n) - 22;
 
 			for (int i = 0; i < 52; ++i)
 			{
 				const float d = static_cast<float>(i) * Spacing;
-				float bump = 0.0f;
-
-				if (d < 44.0f)
-				{
-					bump = height * SmoothStep(0.0f, 44.0f, d);
-				}
-				else
-				{
-					bump = height * (1.0f - SmoothStep(44.0f, 58.0f, d));
-				}
-
-				auto& sample = mainPath.Samples[static_cast<std::size_t>((start + i) % n)];
-				sample.Position.y += bump;
+				const float bump = d < 44.0f ? SmoothStep(0.0f, 44.0f, d) : 1.0f - SmoothStep(44.0f, 58.0f, d);
+				auto& sample = mainPath.Samples[static_cast<std::size_t>(((start + i) % n + n) % n)];
+				sample.Position.y += jump.Height * bump;
 
 				if (i == 21 || i == 22)
 				{
 					sample.Flags |= TrackJump;
 				}
 			}
-
-			markBusy(start, start + 52, 30);
 		}
 
-		for (int t = 0; t < theme->Tunnels; ++t)
+		for (const CourseTunnel& tunnel : course.Tunnels)
 		{
-			const int span = 70 + rng.Int(60);
-			const int start = findStraight(span, 1.0f / 60.0f);
+			const int from = SampleOf(tunnel.From, n);
+			const int count = ((SampleOf(tunnel.To, n) - from) % n + n) % n;
 
-			if (start < 0)
+			for (int i = 0; i < count; ++i)
 			{
-				break;
+				mainPath.Samples[static_cast<std::size_t>((from + i) % n)].Flags |= TrackTunnel;
 			}
-
-			for (int i = 0; i < span; ++i)
-			{
-				mainPath.Samples[static_cast<std::size_t>((start + i) % n)].Flags |= TrackTunnel;
-			}
-
-			markBusy(start, start + span, 20);
 		}
 
 		FinishPath(paths[0], halfWidth);
-		const float branchHalfWidth = laneWidth * 1.45f + 2.0f; // Shortcuts wide enough to take at speed.
-
-		// While a branch still overlaps the main road it keeps to the main road's (banked) surface,
-		// and only climbs or drops once it is clear. A straight blend between its ends ignored the
-		// main road's hills and banking, so a shortcut stood up to 1.6 m off the lanes it shared
-		// (a wall across them on Sunset Boulevard) or dipped under the main road's edge where it
-		// rejoined (a kerb on Red Rock Canyon).
-		std::vector<std::vector<std::pair<float, int>>> surfaceWeights(paths.size());
+		BuildGrid();
 
 		for (std::size_t b = 1; b < paths.size(); ++b)
 		{
-			auto& branch = paths[b];
-			const auto& main = paths[0].Samples;
-			const int n = static_cast<int>(main.size());
-			const int m = static_cast<int>(branch.Samples.size());
-			const float overlap = halfWidth + branchHalfWidth;
-
-			for (int k = 0; k < m; ++k)
-			{
-				auto& sample = branch.Samples[static_cast<std::size_t>(k)];
-				const glm::vec2 p(sample.Position.x, sample.Position.z);
-				const int around = k < m / 2 ? branch.EntryIndex : branch.ExitIndex;
-				float best = 1e9f;
-				int nearest = around;
-
-				for (int i = around - 40; i <= around + 40; ++i)
-				{
-					const int wrapped = (i % n + n) % n;
-					const auto& q = main[static_cast<std::size_t>(wrapped)].Position;
-					const float d = glm::length(glm::vec2(q.x, q.z) - p);
-
-					if (d < best)
-					{
-						best = d;
-						nearest = wrapped;
-					}
-				}
-
-				const TrackSample& q = main[static_cast<std::size_t>(nearest)];
-				// The main surface under this point: its banked plane, held level past the road's edge.
-				glm::vec3 offset(p.x - q.Position.x, 0.0f, p.y - q.Position.z);
-				const glm::vec3 flatRight = glm::normalize(glm::vec3(q.Right.x, 0.0f, q.Right.z));
-				const float across = glm::dot(offset, flatRight);
-				offset -= flatRight * (across - std::clamp(across, -q.HalfWidth, q.HalfWidth));
-				const float surface = q.Position.y - (q.Up.x * offset.x + q.Up.z * offset.z) / std::max(q.Up.y, 0.2f) - 0.04f;
-				// Only near its own junction (a hairpin's shortcut passes close to the road on the
-				// far side of the bend too), and eased over a longer stretch than the 30 m that
-				// kinked the hilly tracks' shortcuts 17% in grade.
-				const float fromEnd = static_cast<float>(std::min(k, m - 1 - k)) * Spacing;
-				const float w = SmoothStep(overlap + 40.0f, overlap, best) * SmoothStep(58.0f, 30.0f, fromEnd);
-				sample.Position.y = glm::mix(sample.Position.y, surface, w);
-				surfaceWeights[b].push_back({ w, nearest });
-			}
-		}
-
-		for (std::size_t b = 1; b < paths.size(); ++b)
-		{
-			// Smooth the climb away from the main road's surface: the junction stays locked to
-			// it (by its weight), the rest relaxes, so the grade bends instead of kinking.
-			auto& heights = paths[b].Samples;
-			const int count = static_cast<int>(heights.size());
-
-			for (int pass = 0; pass < 40 && count > 4; ++pass)
-			{
-				std::vector<float> next(static_cast<std::size_t>(count));
-
-				for (int k = 0; k < count; ++k)
-				{
-					const float y = heights[static_cast<std::size_t>(k)].Position.y;
-
-					if (k == 0 || k == count - 1)
-					{
-						next[static_cast<std::size_t>(k)] = y;
-						continue;
-					}
-
-					const float smoothed = (heights[static_cast<std::size_t>(k - 1)].Position.y + 2.0f * y + heights[static_cast<std::size_t>(k + 1)].Position.y) * 0.25f;
-					const float lock = k < static_cast<int>(surfaceWeights[b].size()) ? surfaceWeights[b][static_cast<std::size_t>(k)].first : 0.0f;
-					next[static_cast<std::size_t>(k)] = glm::mix(smoothed, y, lock);
-				}
-
-				for (int k = 0; k < count; ++k)
-				{
-					heights[static_cast<std::size_t>(k)].Position.y = next[static_cast<std::size_t>(k)];
-				}
-			}
-
-			FinishPath(paths[b], branchHalfWidth);
-
-			// Where it still overlaps the main road it takes on that road's cross-slope (its own
-			// banking stood its edges up to a metre off the shared lanes).
-			auto& branch = paths[b];
-
-			for (std::size_t k = 0; k < branch.Samples.size() && k < surfaceWeights[b].size(); ++k)
-			{
-				const auto [w, nearest] = surfaceWeights[b][k];
-
-				if (w <= 0.0f)
-				{
-					continue;
-				}
-
-				auto& sample = branch.Samples[k];
-				const glm::vec3 mainUp = paths[0].Samples[static_cast<std::size_t>(nearest)].Up;
-				glm::vec3 flatRight = glm::normalize(glm::cross(sample.Forward, glm::vec3(0.0f, 1.0f, 0.0f)));
-				glm::vec3 onMain = flatRight - mainUp * glm::dot(flatRight, mainUp);
-				onMain = glm::length(onMain) > 1e-4f ? glm::normalize(onMain) : sample.Right;
-				sample.Right = glm::normalize(glm::mix(sample.Right, onMain, w));
-				sample.Up = glm::normalize(glm::cross(sample.Right, sample.Forward));
-			}
+			JoinBranch(static_cast<int>(b));
 		}
 
 		BuildGrid();
@@ -852,7 +442,7 @@ namespace Game::Racing
 		// Walls give way where a branch meets the main loop, on both roads.
 		const auto insideRoad = [&](int path, const glm::vec3& point, float margin)
 		{
-			const auto location = LocateOnPath(path, point, 0, static_cast<int>(paths[static_cast<std::size_t>(path)].Samples.size()));
+			const auto location = LocateNear(path, point);
 			return location.Valid &&
 				std::abs(location.Lateral) < paths[static_cast<std::size_t>(path)].Samples[static_cast<std::size_t>(location.Index)].HalfWidth + margin;
 		};
@@ -860,10 +450,11 @@ namespace Game::Racing
 		for (std::size_t b = 1; b < paths.size(); ++b)
 		{
 			auto& branch = paths[b];
+			const float branchHalfWidth = branch.Samples.front().HalfWidth;
 
 			for (auto& sample : branch.Samples)
 			{
-				const auto near = LocateOnPath(0, sample.Position, 0, n);
+				const auto near = LocateNear(0, sample.Position);
 
 				// No barrier anywhere its collider (0.4 .. 2 m past the edge) or the strip just behind
 				// it reaches the other road: a barrier's outer half or blunt end left in the other
@@ -887,19 +478,21 @@ namespace Game::Racing
 				// No roof (or the hill over it) while the branch still runs beside the main road.
 				if (near.Valid && std::abs(near.Lateral) < halfWidth + branchHalfWidth + 16.0f)
 				{
-					sample.Flags &= static_cast<std::uint8_t>(~TrackTunnel);
+					sample.Flags &= static_cast<std::uint16_t>(~TrackTunnel);
 				}
 			}
 
+			// A shut road's mouth is closed: the barrier stays, and shows as arrows.
+			const std::uint16_t leftFlag = branch.Shut ? TrackArrowsLeft : TrackNoWallLeft;
+			const std::uint16_t rightFlag = branch.Shut ? TrackArrowsRight : TrackNoWallRight;
 			const auto window = [&](int centre)
 			{
-				for (int i = centre - 60; i <= centre + 60; ++i)
+				for (int i = centre - 80; i <= centre + 80; ++i)
 				{
 					auto& sample = mainPath.Samples[static_cast<std::size_t>((i % n + n) % n)];
-					const int count = static_cast<int>(branch.Samples.size());
 					const auto inBranch = [&](const glm::vec3& point)
 					{
-						const auto location = LocateOnPath(static_cast<int>(b), point, 0, count);
+						const auto location = LocateNear(static_cast<int>(b), point);
 						return location.Valid && location.Along > 0.5f && location.Along < branch.Length - 0.5f &&
 							std::abs(location.Lateral) < branch.Samples[static_cast<std::size_t>(location.Index)].HalfWidth + 2.0f;
 					};
@@ -908,18 +501,22 @@ namespace Game::Racing
 					{
 						if (inBranch(sample.Position - sample.Right * (sample.HalfWidth + out)))
 						{
-							sample.Flags |= TrackNoWallLeft;
+							sample.Flags |= leftFlag;
 						}
 
 						if (inBranch(sample.Position + sample.Right * (sample.HalfWidth + out)))
 						{
-							sample.Flags |= TrackNoWallRight;
+							sample.Flags |= rightFlag;
 						}
 					}
 				}
 			};
 			window(branch.EntryIndex);
-			window(branch.ExitIndex);
+
+			if (branch.Joins)
+			{
+				window(branch.ExitIndex);
+			}
 		}
 
 		// The gaps above reach up to ~6 m past the other road's edge, so between two roads that
@@ -935,12 +532,42 @@ namespace Game::Racing
 			{
 				for (const float side : { -1.0f, 1.0f })
 				{
-					const std::uint8_t flag = side > 0.0f ? TrackNoWallRight : TrackNoWallLeft;
+					const std::uint16_t flag = side > 0.0f ? TrackNoWallRight : TrackNoWallLeft;
 
 					if ((path.Samples[i].Flags & flag) && OpenEdge(static_cast<int>(p), static_cast<int>(i), side))
 					{
-						path.Samples[i].Flags &= static_cast<std::uint8_t>(~flag);
+						path.Samples[i].Flags &= static_cast<std::uint16_t>(~flag);
 						++restoredWalls;
+					}
+				}
+			}
+		}
+
+		// And no barrier whose own line runs inside another road, wherever along the course.
+		for (int p = 0; p < static_cast<int>(paths.size()); ++p)
+		{
+			for (TrackSample& sample : paths[static_cast<std::size_t>(p)].Samples)
+			{
+				for (const float side : { -1.0f, 1.0f })
+				{
+					const glm::vec3 point = sample.Position + sample.Right * side * (sample.HalfWidth + 0.5f);
+
+					for (int q = 0; q < static_cast<int>(paths.size()); ++q)
+					{
+						// (The main road's barrier is what closes a shut one.)
+						if (q == p || (p == 0 && paths[static_cast<std::size_t>(q)].Shut))
+						{
+							continue;
+						}
+
+						const TrackPath& other = paths[static_cast<std::size_t>(q)];
+						const TrackLocation on = LocateNear(q, point);
+
+						if (on.Valid && std::abs(on.Height) < 3.0f && std::abs(on.Lateral) < other.Samples[static_cast<std::size_t>(on.Index)].HalfWidth - 0.3f &&
+							(other.Closed || (on.Along > 0.5f && on.Along < other.Length - 0.5f)))
+						{
+							sample.Flags |= side > 0.0f ? TrackNoWallRight : TrackNoWallLeft;
+						}
 					}
 				}
 			}
@@ -952,172 +579,505 @@ namespace Game::Racing
 			ComputeSpeeds(path);
 		}
 
-		return true;
-	}
-
-	bool Track::BuildBranches(std::uint32_t attemptSeed)
-	{
-		Rng rng(attemptSeed ^ 0x5bd1e995u);
-		auto& main = paths[0];
-		const int n = static_cast<int>(main.Samples.size());
-		const float halfWidth = main.Samples[0].HalfWidth;
-		const float branchHalfWidth = laneWidth * 1.45f + 2.0f;
-		// The shoulders are already a margin: a barrier's width of gap between the roads is enough.
-		const float clearance = halfWidth + branchHalfWidth + 3.0f;
-		std::vector<std::pair<int, int>> used;
-
-		for (int tries = 0; tries < 1400 && static_cast<int>(paths.size()) - 1 < WantedShortcuts(); ++tries)
+		// Over water the road stands on a bridge.
+		for (auto& path : paths)
 		{
-			// Strict first; smoother loops get gentler shortcuts later.
-			const float maxRatio = tries < 250 ? 0.74f : (tries < 700 ? 0.84f : 0.9f);
-			const int span = 110 + rng.Int(170);
-			const int entry = 70 + rng.Int(std::max(1, n - 140 - span));
-			const int exit = entry + span;
-
-			if (exit >= n - 70)
+			for (auto& sample : path.Samples)
 			{
-				continue;
-			}
+				float level = 0.0f;
 
-			bool overlaps = false;
+				int which = -1;
+				const float off = WaterDistance(course, sample.Position.x, sample.Position.z, &level, &which);
+				// And over the banks, while the ground is still well below.
+				const float bank = which >= 0 ? course.Waters[static_cast<std::size_t>(which)].Bank : 1.0f;
+				const float ground = glm::mix(level, sample.Position.y, glm::smoothstep(0.0f, 1.0f, off / (std::max(bank, 1.0f) + 8.0f)));
 
-			for (const auto& [from, to] : used)
-			{
-				overlaps = overlaps || !(exit + 50 < from || entry > to + 50);
-			}
-
-			if (overlaps)
-			{
-				continue;
-			}
-
-			const auto& a = main.Samples[static_cast<std::size_t>(entry)];
-			const auto& b = main.Samples[static_cast<std::size_t>(exit)];
-			const glm::vec2 p0(a.Position.x, a.Position.z);
-			const glm::vec2 p3(b.Position.x, b.Position.z);
-			const float chord = glm::length(p3 - p0);
-			const float spanLength = static_cast<float>(span) * Spacing;
-
-			if (chord > spanLength * maxRatio || chord < 110.0f)
-			{
-				continue;
-			}
-
-			// Forward directions at both ends.
-			const auto forward = [&](int index)
-			{
-				const auto& p = main.Samples[static_cast<std::size_t>((index + 2) % n)].Position;
-				const auto& q = main.Samples[static_cast<std::size_t>((index - 2 + n) % n)].Position;
-				return glm::normalize(glm::vec2(p.x - q.x, p.z - q.z));
-			};
-			const glm::vec2 chordDir = (p3 - p0) / chord;
-			const glm::vec2 t0 = glm::normalize(glm::mix(forward(entry), chordDir, 0.45f));
-			const glm::vec2 t1 = glm::normalize(glm::mix(forward(exit), chordDir, 0.45f));
-			const glm::vec2 p1 = p0 + t0 * chord * 0.36f;
-			const glm::vec2 p2 = p3 - t1 * chord * 0.36f;
-			std::vector<glm::vec2> curve;
-
-			for (int s = 0; s <= 400; ++s)
-			{
-				const float t = static_cast<float>(s) / 400.0f;
-				const float u = 1.0f - t;
-				curve.push_back(u * u * u * p0 + 3.0f * u * u * t * p1 + 3.0f * u * t * t * p2 + t * t * t * p3);
-			}
-
-			curve = Resample(curve, 6.0f, false);
-			EnforceRadius(curve, 40.0f, false, 6.0f);
-			curve = Resample(curve, Spacing, false);
-			EnforceRadius(curve, 36.0f, false);
-			curve = Resample(curve, Spacing, false);
-			const int m = static_cast<int>(curve.size());
-			const float branchLength = static_cast<float>(m - 1) * Spacing;
-
-			if (branchLength > spanLength * (maxRatio + 0.06f))
-			{
-				continue;
-			}
-
-			// Clear of the main loop except near its ends, and of other branches.
-			bool clear = true;
-
-			for (int k = 0; k < m && clear; ++k)
-			{
-				const float fromEnds = std::min(static_cast<float>(k), static_cast<float>(m - 1 - k)) * Spacing;
-				const glm::vec2 p = curve[static_cast<std::size_t>(k)];
-
-				for (int i = 0; i < n && clear; i += 2)
+				if (sample.Position.y > level + 1.5f && (off < 3.0f || sample.Position.y - ground > 3.5f))
 				{
-					const auto& q = main.Samples[static_cast<std::size_t>(i)].Position;
-					const float d = glm::length(glm::vec2(q.x, q.z) - p);
-					const bool nearEntry = std::min(std::abs(i - entry), n - std::abs(i - entry)) * Spacing < 60.0f;
-					const bool nearExit = std::min(std::abs(i - exit), n - std::abs(i - exit)) * Spacing < 60.0f;
-
-					if (fromEnds > 36.0f && d < clearance)
-					{
-						clear = false;
-					}
-					else if (fromEnds <= 36.0f && !nearEntry && !nearExit && d < clearance)
-					{
-						clear = false;
-					}
-				}
-
-				for (std::size_t other = 1; other < paths.size() && clear; ++other)
-				{
-					for (const auto& sample : paths[other].Samples)
-					{
-						if (glm::length(glm::vec2(sample.Position.x, sample.Position.z) - p) < branchHalfWidth * 2.0f + 6.0f)
-						{
-							clear = false;
-							break;
-						}
-					}
+					sample.Flags |= TrackBridge;
 				}
 			}
-
-			if (!clear)
-			{
-				continue;
-			}
-
-			TrackPath branch;
-			branch.Closed = false;
-			branch.Spacing = Spacing;
-			branch.Length = branchLength;
-			branch.EntryIndex = entry;
-			branch.ExitIndex = exit;
-			branch.MainSpan = spanLength;
-			branch.Side = Cross2(forward(entry), chordDir) > 0.0f ? 1 : -1;
-			const Scenery kind = theme->Kind;
-			branch.Covered = (kind == Scenery::City || kind == Scenery::Eastern || kind == Scenery::Refinery || kind == Scenery::Alpine) &&
-				rng.Unit() < 0.5f;
-			branch.Samples.resize(static_cast<std::size_t>(m));
-			const float h0 = a.Position.y - 0.04f;
-			const float h1 = b.Position.y - 0.04f;
-			const float hump = rng.Range(-1.0f, 3.0f);
-
-			for (int k = 0; k < m; ++k)
-			{
-				const float t = static_cast<float>(k) / static_cast<float>(m - 1);
-				auto& sample = branch.Samples[static_cast<std::size_t>(k)];
-				const float s = SmoothStep(0.0f, 1.0f, t);
-				sample.Position = { curve[static_cast<std::size_t>(k)].x, glm::mix(h0, h1, s) + hump * std::sin(t * glm::pi<float>()),
-					curve[static_cast<std::size_t>(k)].y };
-				sample.Distance = static_cast<float>(k) * Spacing;
-				sample.HalfWidth = branchHalfWidth;
-
-				if (branch.Covered && t > 0.12f && t < 0.88f)
-				{
-					sample.Flags |= TrackTunnel;
-				}
-			}
-
-			used.emplace_back(entry, exit);
-			paths.push_back(std::move(branch));
 		}
 
-		// A track asked to have shortcuts must get at least one.
-		return WantedShortcuts() == 0 || paths.size() > 1 || !requireShortcuts;
+		FindSplits();
+		FindStunts();
+		FindFlights();
+	}
+
+	void Track::FindStunts()
+	{
+		stunts.clear();
+		const TrackPath& road = paths[0];
+		const int n = static_cast<int>(road.Samples.size());
+
+		for (const CourseJump& jump : design->Jumps)
+		{
+			if (jump.Gap <= 0.0f)
+			{
+				continue;
+			}
+
+			TrackStunt stunt;
+			stunt.Lip = static_cast<float>((SampleOf(jump.At, n) - 1 + n) % n) * road.Spacing;
+			stunt.Gap = jump.Gap;
+			const TrackFrame middle = Sample(0, std::fmod(stunt.Lip + jump.Gap * 0.5f, road.Length));
+			stunt.HalfWidth = middle.HalfWidth;
+			stunt.Centre = middle.Position;
+			stunt.Forward = glm::normalize(glm::vec3(middle.Forward.x, 0.0f, middle.Forward.z));
+			stunt.Right = glm::normalize(glm::vec3(middle.Right.x, 0.0f, middle.Right.z));
+			stunt.Piece = jump.Piece;
+			stunt.Name = jump.Name;
+			stunt.Camera = jump.Camera;
+			stunt.Film = jump.Film;
+			stunts.push_back(std::move(stunt));
+		}
+	}
+
+	void Track::FindSplits()
+	{
+		splits.clear();
+
+		for (int p = 1; p < open; ++p)
+		{
+			const TrackPath& branch = paths[static_cast<std::size_t>(p)];
+			const float side = static_cast<float>(branch.Side);
+
+			for (const TrackSample& s : branch.Samples)
+			{
+				const glm::vec3 inner = s.Position - s.Right * side * s.HalfWidth;
+				const TrackLocation on = LocateNear(0, inner);
+
+				if (!on.Valid)
+				{
+					break;
+				}
+
+				const TrackFrame main = Sample(0, on.Along);
+				const float gap = on.Lateral * side - main.HalfWidth;
+
+				if (gap >= 2.4f)
+				{
+					TrackSplit split;
+					split.Path = p;
+					split.Side = branch.Side;
+					split.MainDistance = on.MainDistance;
+					split.Position = (inner + main.Position + main.Right * side * main.HalfWidth) * 0.5f;
+					const glm::vec3 way = main.Forward + s.Forward;
+					split.Forward = glm::normalize(glm::vec3(way.x, 0.0f, way.z));
+					split.HalfGap = gap * 0.5f;
+					splits.push_back(split);
+					break;
+				}
+			}
+		}
+	}
+
+	bool Track::NearFork(const TrackLocation& on) const
+	{
+		if (!on.Valid)
+		{
+			return false;
+		}
+
+		constexpr float Before = 130.0f; // Two seconds and more to make up one's mind.
+		constexpr float After = 70.0f;
+
+		if (on.Path > 0)
+		{
+			const float length = paths[static_cast<std::size_t>(on.Path)].Length;
+			return on.Along < After + 40.0f || length - on.Along < After;
+		}
+
+		const float length = GetLength();
+
+		for (int p = 1; p < open; ++p)
+		{
+			const TrackPath& branch = paths[static_cast<std::size_t>(p)];
+
+			for (const int index : { branch.EntryIndex, branch.ExitIndex })
+			{
+				float ahead = static_cast<float>(index) * paths[0].Spacing - on.Along;
+				ahead -= length * std::round(ahead / length);
+
+				if (ahead < Before && ahead > -After - 40.0f)
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	int Track::SampleOf(float corner, int count) const
+	{
+		const int m = static_cast<int>(cornerSamples.size());
+
+		if (m == 0 || count <= 0)
+		{
+			return 0;
+		}
+
+		const float whole = std::floor(corner);
+		const int c = (static_cast<int>(whole) % m + m) % m;
+		const int a = cornerSamples[static_cast<std::size_t>(c)];
+		const int span = ((cornerSamples[static_cast<std::size_t>((c + 1) % m)] - a) % count + count) % count;
+		return (a + static_cast<int>(std::lround((corner - whole) * static_cast<float>(span)))) % count;
+	}
+
+	float Track::CornerAt(float mainDistance) const
+	{
+		const int m = static_cast<int>(cornerSamples.size());
+		const int n = static_cast<int>(paths[0].Samples.size());
+		const float at = mainDistance / Spacing;
+
+		for (int c = 0; c < m; ++c)
+		{
+			const int a = cornerSamples[static_cast<std::size_t>(c)];
+			const int span = ((cornerSamples[static_cast<std::size_t>((c + 1) % m)] - a) % n + n) % n;
+			const float past = std::fmod(at - static_cast<float>(a) + static_cast<float>(n) * 2.0f, static_cast<float>(n));
+
+			if (past < static_cast<float>(span))
+			{
+				return static_cast<float>(c) + past / static_cast<float>(span);
+			}
+		}
+
+		return 0.0f;
+	}
+
+	void Track::BuildBranches()
+	{
+		const int n = static_cast<int>(paths[0].Samples.size());
+		branchDesigns.clear();
+
+		for (std::size_t c = 0; c < design->Shortcuts.size(); ++c)
+		{
+			const CourseShortcut& cut = design->Shortcuts[c];
+			const int entry = SampleOf(cut.From, n);
+			const int exit = SampleOf(cut.To, n);
+
+			if (exit <= entry || cut.Via.empty())
+			{
+				continue; // Across the start line, or going nowhere: the checks report it.
+			}
+
+			branchDesigns.push_back(static_cast<int>(c));
+			AddBranch(entry, exit, cut.Via, 110.0f, laneWidth * 1.45f + 2.0f, cut.Covered, false); // Wide enough to take at speed.
+			paths.back().Style = cut.Style;
+		}
+
+		open = static_cast<int>(paths.size());
+
+		for (const CourseRoad& road : design->Roads)
+		{
+			if (!road.Via.empty())
+			{
+				AddBranch(SampleOf(road.From, n), road.To >= 0.0f ? SampleOf(road.To, n) : -1, road.Via, road.Radius, paths[0].Samples.front().HalfWidth, false, true);
+			}
+		}
+	}
+
+	void Track::AddBranch(int entry, int exit, const std::vector<glm::vec2>& via, float radius, float halfWidth, bool covered, bool shut)
+	{
+		const auto& main = paths[0];
+		const int n = static_cast<int>(main.Samples.size());
+		const auto place = [&](int index)
+		{
+			const auto& p = main.Samples[static_cast<std::size_t>((index % n + n) % n)].Position;
+			return glm::vec2(p.x, p.z);
+		};
+		const auto forward = [&](int index) { return glm::normalize(place(index + 2) - place(index - 2)); };
+		const bool joins = exit >= 0;
+		const glm::vec2 p0 = place(entry);
+		const glm::vec2 out = via.front() - p0;
+		std::vector<glm::vec2> points{ p0 };
+
+		// A shortcut leaves beside the road itself, bends and all, a metre across for every
+		// five along: a mouth long enough to be taken at speed. (Aimed at where it goes, some opened
+		// for 25 metres only: half a second.) A shut road is a crossing: it goes straight where it goes.
+		const auto beside = [&](int at, const glm::vec2& point)
+		{
+			const glm::vec2 toward = point - place(at);
+			const float side = Cross2(forward(at), toward) > 0.0f ? 1.0f : -1.0f;
+
+			// As far as the road still runs that way and the shortcut is still on the same side of it.
+			for (float lead = std::clamp(glm::length(toward) * 0.5f, 30.0f, 85.0f); lead >= 30.0f; lead -= 5.0f)
+			{
+				const int index = at + static_cast<int>(std::lround(lead / Spacing));
+				const glm::vec2 on = forward(index);
+				const glm::vec2 lies = place(index) + glm::vec2(-on.y, on.x) * (side * lead * 0.2f);
+
+				if (glm::dot(on, forward(at)) > 0.94f && Cross2(on, point - lies) * side > 0.0f)
+				{
+					return lies;
+				}
+			}
+
+			return place(at) + glm::normalize(glm::mix(forward(at), glm::normalize(toward), 0.3f)) * std::min(55.0f, glm::length(toward) * 0.4f);
+		};
+
+		if (!shut)
+		{
+			points.push_back(beside(entry, via.front()));
+		}
+
+		points.insert(points.end(), via.begin(), via.end());
+
+		if (joins)
+		{
+			const glm::vec2 p3 = place(exit);
+
+			if (!shut)
+			{
+				const glm::vec2 in = p3 - via.back();
+				points.push_back(p3 - glm::normalize(glm::mix(forward(exit), glm::normalize(in), 0.4f)) * std::min(55.0f, glm::length(in) * 0.4f));
+			}
+
+			points.push_back(p3);
+		}
+
+		std::vector<glm::vec2> curve = Resample(Fillet(points, std::vector<float>(points.size(), radius), false, 1.0f), Spacing, false);
+		Soften(curve, false, 40);
+		EnforceRadius(curve, 36.0f, false);
+		curve = Resample(curve, Spacing, false);
+		const int m = static_cast<int>(curve.size());
+
+		TrackPath branch;
+		branch.Closed = false;
+		branch.Spacing = Spacing;
+		branch.Length = static_cast<float>(m - 1) * Spacing;
+		branch.EntryIndex = entry;
+		branch.ExitIndex = joins ? exit : entry;
+		branch.MainSpan = static_cast<float>(((branch.ExitIndex - entry) % n + n) % n) * Spacing;
+		branch.Side = Cross2(forward(entry), glm::normalize(out)) > 0.0f ? 1 : -1;
+		branch.Covered = covered;
+		branch.Shut = shut;
+		branch.Joins = joins;
+		branch.Samples.resize(static_cast<std::size_t>(m));
+
+		for (int k = 0; k < m; ++k)
+		{
+			const float t = static_cast<float>(k) / static_cast<float>(m - 1);
+			auto& sample = branch.Samples[static_cast<std::size_t>(k)];
+			sample.Position = { curve[static_cast<std::size_t>(k)].x, 0.0f, curve[static_cast<std::size_t>(k)].y }; // JoinBranch gives it its height.
+			sample.Distance = static_cast<float>(k) * Spacing;
+			sample.HalfWidth = halfWidth;
+
+			if (covered && t > 0.3f && t < 0.7f)
+			{
+				sample.Flags |= TrackTunnel;
+			}
+		}
+
+		paths.push_back(std::move(branch));
+	}
+
+	// Where a branch leaves or joins it lies in the main road's own (banked, climbing) surface, as
+	// far as the two share any ground: both its edges are put on that surface, carried on past the
+	// road's edge. Only once it is clear does it go its own way, starting off in the direction it had.
+	// (Easing it out by distance from its end instead left it up to two metres above or below the
+	// lanes it still shared.)
+	void Track::JoinBranch(int index)
+	{
+		TrackPath& branch = paths[static_cast<std::size_t>(index)];
+		const auto& main = paths[0].Samples;
+		auto& samples = branch.Samples;
+		const int n = static_cast<int>(main.size());
+		const int m = static_cast<int>(samples.size());
+		const float halfWidth = samples.front().HalfWidth;
+		const auto at = [&](int k) -> TrackSample& { return samples[static_cast<std::size_t>(std::clamp(k, 0, m - 1))]; };
+		const auto across = [&](int k)
+		{
+			const glm::vec3 along = at(k + 1).Position - at(k - 1).Position;
+			return glm::normalize(glm::vec3(-along.z, 0.0f, along.x));
+		};
+		// The main road's surface under a point, near sample `around`.
+		const auto surface = [&](glm::vec3 point, int around, TrackLocation* found = nullptr)
+		{
+			point.y = main[static_cast<std::size_t>((around % n + n) % n)].Position.y;
+			const TrackLocation on = LocateOnPath(0, point, around - 24, 49);
+			const TrackSample& a = main[static_cast<std::size_t>(on.Index)];
+			const TrackSample& b = main[static_cast<std::size_t>((on.Index + 1) % n)];
+			const glm::vec3 centre = glm::mix(a.Position, b.Position, on.T);
+			const glm::vec3 right = glm::normalize(glm::mix(a.Right, b.Right, on.T));
+			const float level = std::max(glm::length(glm::vec2(right.x, right.z)), 0.5f);
+			const float side = std::clamp(glm::dot(glm::vec2(point.x - centre.x, point.z - centre.z), glm::vec2(right.x, right.z) / level), -40.0f, 40.0f);
+
+			if (found)
+			{
+				*found = on;
+				found->Lateral = side;
+			}
+
+			return centre.y + right.y / level * side;
+		};
+		std::vector<float> weight(static_cast<std::size_t>(m), 0.0f);
+		std::vector<float> slope(static_cast<std::size_t>(m), 0.0f); // Across.
+		int leaves = 0;
+		int joins = m - 1;
+
+		for (const bool end : { false, true })
+		{
+			if (end && !branch.Joins)
+			{
+				break;
+			}
+
+			int around = end ? branch.ExitIndex : branch.EntryIndex;
+			float clear = 0.0f;
+
+			for (int j = 0; j < m * 48 / 100; ++j)
+			{
+				const int k = end ? m - 1 - j : j;
+				TrackSample& s = at(k);
+				const glm::vec3 right = across(k);
+				TrackLocation on;
+				surface(s.Position, around, &on);
+				around = on.Index;
+				const float left = surface(s.Position - right * halfWidth, around);
+				const float other = surface(s.Position + right * halfWidth, around);
+				clear = clear > 0.0f || std::abs(on.Lateral) > main[static_cast<std::size_t>(around)].HalfWidth + halfWidth + 1.5f ? clear + Spacing : 0.0f;
+				const float w = 1.0f - SmoothStep(0.0f, 44.0f, clear);
+
+				if (w <= 0.0f)
+				{
+					break;
+				}
+
+				weight[static_cast<std::size_t>(k)] = w;
+				slope[static_cast<std::size_t>(k)] = (other - left) / (2.0f * halfWidth);
+
+				if (clear <= 0.0f)
+				{
+					s.Position.y = (left + other) * 0.5f;
+					(end ? joins : leaves) = k;
+				}
+			}
+		}
+
+		// The part of its own, from the slope it leaves with to the one it joins with.
+		{
+			const auto grade = [&](int a, int b) { return a == b ? 0.0f : (at(b).Position.y - at(a).Position.y) / (static_cast<float>(b - a) * Spacing); };
+			const float length = static_cast<float>(std::max(joins - leaves, 1)) * Spacing;
+			const float y0 = at(leaves).Position.y;
+			const float y1 = branch.Joins ? at(joins).Position.y : y0;
+			const float g0 = std::clamp(grade(std::max(leaves - 5, 0), leaves), -0.1f, 0.1f) * length;
+			const float g1 = branch.Joins ? std::clamp(grade(joins, std::min(joins + 5, m - 1)), -0.1f, 0.1f) * length : 0.0f;
+
+			for (int k = leaves + 1; k < (branch.Joins ? joins : m); ++k)
+			{
+				const float t = static_cast<float>(k - leaves) / static_cast<float>(std::max(joins - leaves, 1));
+				const float t2 = t * t;
+				const float t3 = t2 * t;
+				at(k).Position.y = (2.0f * t3 - 3.0f * t2 + 1.0f) * y0 + (t3 - 2.0f * t2 + t) * g0 + (-2.0f * t3 + 3.0f * t2) * y1 + (t3 - t2) * g1;
+			}
+		}
+
+		if (!branch.Shut)
+		{
+			if (const float jump = design->Shortcuts[static_cast<std::size_t>(branchDesigns[static_cast<std::size_t>(index - 1)])].Jump; jump >= 0.0f)
+			{
+				// The same ramp as on the main road, a little smaller.
+				const int start = static_cast<int>(jump * static_cast<float>(m)) - 22;
+
+				for (int i = 0; i < 29; ++i)
+				{
+					const float d = static_cast<float>(i) * Spacing;
+					auto& sample = at(start + i);
+					sample.Position.y += 2.8f * (d < 44.0f ? SmoothStep(0.0f, 44.0f, d) : 1.0f - SmoothStep(44.0f, 58.0f, d));
+
+					if (i == 21 || i == 22)
+					{
+						sample.Flags |= TrackJump;
+					}
+				}
+			}
+		}
+
+		if (branch.Style == WayStyle::Stairs)
+		{
+			// Up the steps, along the square at the top and down the others.
+			constexpr int Flight = 24; // Samples.
+			constexpr float Rise = 3.8f;
+			const int from = leaves + 10;
+			const int to = (branch.Joins ? joins : m - 1) - 10;
+
+			if (to - from >= Flight * 2 + 6)
+			{
+				for (int k = from; k <= to; ++k)
+				{
+					const float up = std::clamp(static_cast<float>(k - from) / static_cast<float>(Flight), 0.0f, 1.0f);
+					const float down = std::clamp(static_cast<float>(to - k) / static_cast<float>(Flight), 0.0f, 1.0f);
+					at(k).Position.y += Rise * SmoothStep(0.0f, 1.0f, std::min(up, down));
+				}
+			}
+		}
+
+		std::vector<float> shared(static_cast<std::size_t>(m));
+
+		for (int k = 0; k < m; ++k)
+		{
+			shared[static_cast<std::size_t>(k)] = at(k).Position.y;
+		}
+
+		FinishPath(branch, halfWidth);
+
+		for (int k = 0; k < m; ++k)
+		{
+			TrackSample& s = at(k);
+			const float w = weight[static_cast<std::size_t>(k)];
+
+			if (k <= leaves || (branch.Joins && k >= joins))
+			{
+				s.Position.y = shared[static_cast<std::size_t>(k)]; // Not smoothed: it is the main road.
+			}
+
+			if (w > 0.0f)
+			{
+				const float own = s.Right.y / std::max(glm::length(glm::vec2(s.Right.x, s.Right.z)), 0.5f);
+				const glm::vec3 flat = across(k);
+				s.Right = glm::normalize(flat + glm::vec3(0.0f, glm::mix(own, slope[static_cast<std::size_t>(k)], w), 0.0f));
+				s.Up = glm::normalize(glm::cross(s.Right, s.Forward));
+			}
+
+			// What of it is not in the main road.
+			s.OpenLeft = -halfWidth;
+			s.OpenRight = halfWidth;
+
+			if (w < 1.0f)
+			{
+				continue;
+			}
+
+			const int around = LocateNear(0, s.Position).Index;
+			const auto covered = [&](float side)
+			{
+				TrackLocation on;
+				surface(s.Position + s.Right * side, around, &on);
+				return std::abs(on.Lateral) < main[static_cast<std::size_t>(on.Index)].HalfWidth;
+			};
+			const bool left = covered(-halfWidth);
+			const bool right = covered(halfWidth);
+
+			if (left && right)
+			{
+				s.OpenLeft = s.OpenRight = static_cast<float>(branch.Side) * halfWidth;
+			}
+			else if (left || right)
+			{
+				float in = left ? -halfWidth : halfWidth;
+				float out = -in;
+
+				for (int step = 0; step < 12; ++step)
+				{
+					const float middle = (in + out) * 0.5f;
+					(covered(middle) ? in : out) = middle;
+				}
+
+				(left ? s.OpenLeft : s.OpenRight) = out;
+			}
+		}
 	}
 
 	void Track::FinishPath(TrackPath& path, float halfWidth)
@@ -1217,6 +1177,8 @@ namespace Game::Racing
 			sample.Up = glm::normalize(glm::cross(sample.Right, forward));
 			sample.Curvature = curvature[static_cast<std::size_t>(i)];
 			sample.HalfWidth = halfWidth;
+			sample.OpenLeft = -halfWidth;
+			sample.OpenRight = halfWidth;
 			sample.Distance = static_cast<float>(i) * Spacing;
 		}
 
@@ -1355,7 +1317,7 @@ namespace Game::Racing
 
 	TrackFrame Track::Sample(int pathIndex, float distance) const
 	{
-		const auto& path = paths[static_cast<std::size_t>(std::clamp(pathIndex, 0, GetPathCount() - 1))];
+		const auto& path = paths[static_cast<std::size_t>(std::clamp(pathIndex, 0, GetRoadCount() - 1))];
 		const int n = static_cast<int>(path.Samples.size());
 		TrackFrame frame;
 
@@ -1473,6 +1435,11 @@ namespace Game::Racing
 
 				for (const std::uint32_t entry : found->second)
 				{
+					if (static_cast<int>(entry >> 20u) >= open)
+					{
+						continue; // Nobody drives on a shut road.
+					}
+
 					candidates.emplace_back(static_cast<int>(entry >> 20u), static_cast<int>(entry & 0xfffffu));
 				}
 			}
@@ -1549,8 +1516,105 @@ namespace Game::Racing
 		const auto& branch = paths[static_cast<std::size_t>(path)];
 		const auto& main = paths[0];
 		const float start = main.Samples[static_cast<std::size_t>(branch.EntryIndex)].Distance;
-		const float fraction = branch.Length > 0.0f ? std::clamp(along / branch.Length, 0.0f, 1.0f) : 0.0f;
-		return std::fmod(start + fraction * branch.MainSpan, main.Length);
+		// Metre for metre where the two run together at both ends (so that changing from one road to
+		// the other is no step in the race), and the saving spread over the rest.
+		const float both = std::min(100.0f, std::min(branch.Length, branch.MainSpan) * 0.3f);
+		const float d = std::clamp(along, 0.0f, branch.Length);
+		float on = d;
+
+		if (d > branch.Length - both)
+		{
+			on = branch.MainSpan - (branch.Length - d);
+		}
+		else if (d > both)
+		{
+			on = both + (d - both) * (branch.MainSpan - 2.0f * both) / std::max(branch.Length - 2.0f * both, 1.0f);
+		}
+
+		return std::fmod(start + on, main.Length);
+	}
+
+	TrackLocation Track::LocateNear(int path, const glm::vec3& position) const
+	{
+		const int cx = static_cast<int>(std::floor(position.x / cellSize));
+		const int cz = static_cast<int>(std::floor(position.z / cellSize));
+		const auto& samples = paths[static_cast<std::size_t>(path)].Samples;
+		float best = std::numeric_limits<float>::max();
+		int nearest = -1;
+
+		for (int dx = -1; dx <= 1; ++dx)
+		{
+			for (int dz = -1; dz <= 1; ++dz)
+			{
+				const auto found = grid.find(CellKey(cx + dx, cz + dz));
+
+				if (found == grid.end())
+				{
+					continue;
+				}
+
+				for (const std::uint32_t entry : found->second)
+				{
+					if (static_cast<int>(entry >> 20u) != path)
+					{
+						continue;
+					}
+
+					const glm::vec3 delta = samples[entry & 0xfffffu].Position - position;
+					const float d = glm::length(glm::vec2(delta.x, delta.z)) + std::abs(delta.y) * 0.25f;
+
+					if (d < best)
+					{
+						best = d;
+						nearest = static_cast<int>(entry & 0xfffffu);
+					}
+				}
+			}
+		}
+
+		return nearest < 0 ? TrackLocation{} : LocateOnPath(path, position, nearest - 3, 7);
+	}
+
+	TrackLocation Track::OtherRoad(const TrackLocation& on, const glm::vec3& position) const
+	{
+		const int n = static_cast<int>(paths[0].Samples.size());
+		TrackLocation best;
+
+		for (int b = 1; b < open; ++b)
+		{
+			const TrackPath& branch = paths[static_cast<std::size_t>(b)];
+			TrackLocation other;
+
+			if (on.Path == 0)
+			{
+				const auto apart = [&](int index) { return std::abs((on.Index - index + n + n / 2) % n - n / 2); };
+
+				if (apart(branch.EntryIndex) > 90 && apart(branch.ExitIndex) > 90)
+				{
+					continue;
+				}
+
+				other = LocateNear(b, position);
+				// Past either end there is no such road.
+				other.Valid = other.Valid && other.Along > 0.5f && other.Along < branch.Length - 0.5f;
+			}
+			else if (on.Path == b)
+			{
+				if (std::min(on.Along, branch.Length - on.Along) > 180.0f)
+				{
+					return {};
+				}
+
+				other = LocateNear(0, position);
+			}
+
+			if (other.Valid && std::abs(other.Height) < 4.0f && (!best.Valid || std::abs(other.Lateral) < std::abs(best.Lateral)))
+			{
+				best = other;
+			}
+		}
+
+		return best;
 	}
 
 	float Track::DistanceToRoad(const glm::vec3& position, float* halfWidth, float* roadHeight) const
@@ -1577,7 +1641,9 @@ namespace Game::Racing
 					{
 						const auto& sample = paths[entry >> 20u].Samples[entry & 0xfffffu];
 						const glm::vec2 delta(sample.Position.x - position.x, sample.Position.z - position.z);
-						const float d = glm::length(delta);
+						// The nearest edge, not centre: beside a shortcut's end a point can be nearer its
+						// middle and still stand in the wider main road.
+						const float d = glm::length(delta) - sample.HalfWidth;
 
 						if (d < best)
 						{
@@ -1620,7 +1686,7 @@ namespace Game::Racing
 			*roadHeight = nearest->Position.y + glm::dot(nearest->Right, glm::vec3(0.0f, 1.0f, 0.0f)) * glm::dot(delta, nearest->Right);
 		}
 
-		return along < Spacing * 1.5f ? lateral : best;
+		return along < Spacing * 1.5f ? lateral : best + nearest->HalfWidth;
 	}
 
 	int Track::FindBranchAhead(float mainDistance, float lookAhead) const
@@ -1644,6 +1710,111 @@ namespace Game::Racing
 		}
 
 		return 0;
+	}
+
+	float Track::GapAhead(int path, float along, float range) const
+	{
+		const TrackPath& road = paths[static_cast<std::size_t>(path)];
+		const int n = static_cast<int>(road.Samples.size());
+		const int from = static_cast<int>(along / road.Spacing);
+
+		for (int k = 0; k <= static_cast<int>(range / road.Spacing); ++k)
+		{
+			const int i = road.Closed ? (from + k) % n : std::min(from + k, n - 1);
+
+			if (road.Samples[static_cast<std::size_t>(i)].Flags & TrackGap)
+			{
+				return static_cast<float>(k) * road.Spacing;
+			}
+		}
+
+		return -1.0f;
+	}
+
+	float Track::LimitRise(int path, float along, float speed, float rise) const
+	{
+		const TrackPath& road = paths[static_cast<std::size_t>(path)];
+		const auto at = [&](float d) { return road.Closed ? std::fmod(d + road.Length, road.Length) : std::clamp(d, 0.0f, road.Length); };
+		const float ahead = GapAhead(path, along, 8.0f);
+		float gap = 0.0f;
+
+		if (ahead >= 0.0f)
+		{
+			for (gap = 0.0f; gap < 90.0f && (Sample(path, at(along + ahead + gap)).Flags & TrackGap); gap += road.Spacing)
+			{
+			}
+		}
+
+		const float reach = FlightReach(gap);
+		const float time = reach / std::max(speed, 20.0f);
+		const float drop = Sample(path, along).Position.y - Sample(path, at(along + reach)).Position.y;
+		return std::min(rise, 0.5f * 9.81f * time - drop / time);
+	}
+
+	void Track::FindFlights()
+	{
+		flights.clear();
+
+		for (int p = 0; p < GetPathCount(); ++p)
+		{
+			const TrackPath& road = paths[static_cast<std::size_t>(p)];
+			const int n = static_cast<int>(road.Samples.size());
+
+			for (int i = 1; i < n; ++i)
+			{
+				// The last sample of the ramp is the lip.
+				if (!(road.Samples[static_cast<std::size_t>(i)].Flags & TrackJump) || (road.Samples[static_cast<std::size_t>((i + 1) % n)].Flags & TrackJump))
+				{
+					continue;
+				}
+
+				FlightZone zone;
+				zone.Path = p;
+				zone.Lip = static_cast<float>(i) * road.Spacing;
+				zone.Height.assign(80, 0.0f);
+				const TrackFrame lip = Sample(p, zone.Lip);
+				const float slope = (lip.Position.y - Sample(p, std::max(zone.Lip - 4.0f, 0.0f)).Position.y) / 4.0f;
+
+				for (float speed = 30.0f; speed <= 110.0f; speed += 5.0f)
+				{
+					const float rise = LimitRise(p, zone.Lip, speed, speed * std::max(slope, 0.0f));
+
+					for (std::size_t k = 0; k < zone.Height.size(); ++k)
+					{
+						const float d = static_cast<float>(k) * 2.0f;
+						const float t = d / speed;
+						const float where = road.Closed ? std::fmod(zone.Lip + d, road.Length) : std::min(zone.Lip + d, road.Length);
+						zone.Height[k] = std::max(zone.Height[k], lip.Position.y + rise * t - 0.5f * 9.81f * t * t - Sample(p, where).Position.y);
+					}
+				}
+
+				flights.push_back(std::move(zone));
+			}
+		}
+	}
+
+	float Track::FlightHeight(int path, float along) const
+	{
+		float most = 0.0f;
+
+		for (const FlightZone& zone : flights)
+		{
+			const TrackPath& road = paths[static_cast<std::size_t>(zone.Path)];
+			const float d = road.Closed ? std::fmod(along - zone.Lip + road.Length * 2.0f, road.Length) : along - zone.Lip;
+
+			if (zone.Path == path && d >= 0.0f && d < static_cast<float>(zone.Height.size()) * 2.0f)
+			{
+				most = std::max(most, zone.Height[static_cast<std::size_t>(d * 0.5f)]);
+			}
+		}
+
+		return most;
+	}
+
+	bool Track::InStunt(float mainDistance) const
+	{
+		const float length = GetLength();
+		return GapAhead(0, std::fmod(mainDistance - 150.0f + length, length), 310.0f) >= 0.0f;
 	}
 
 	bool Track::OpenEdge(int path, int index, float side) const
@@ -1672,7 +1843,7 @@ namespace Game::Racing
 				}
 
 				const TrackPath& other = paths[static_cast<std::size_t>(q)];
-				const auto on = LocateOnPath(q, point, 0, static_cast<int>(other.Samples.size()));
+				const auto on = LocateNear(q, point);
 
 				if (on.Valid && std::abs(on.Height) < 3.0f && std::abs(on.Lateral) < other.Samples[static_cast<std::size_t>(on.Index)].HalfWidth + 0.3f)
 				{

@@ -1,5 +1,6 @@
 #include "Game/Racing/ShowCar.h"
 
+#include "Engine/Components/ReflectionProbe.h"
 #include "Engine/Components/MeshRenderer.h"
 #include "Engine/Components/Transform.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
@@ -12,7 +13,7 @@
 namespace Game::Racing
 {
 
-	void ShowCar::Spawn(Engine::Scene& scene, BodyStyle value, const glm::vec3& paint, const std::string& paintKey)
+	void ShowCar::Spawn(Engine::Scene& scene, BodyStyle value, const CarLook& look)
 	{
 		auto* render = scene.GetRenderServices();
 
@@ -29,7 +30,7 @@ namespace Game::Racing
 		const bool wasPlaced = placed && body != entt::null;
 		style = value;
 		const CarMeshes& meshes = GetCarMeshes(*render, style);
-		const std::uint32_t material = GetCarMaterial(*render, paintKey, paint, StripeFor(paint));
+		const std::uint32_t material = GetCarMaterial(*render, look);
 		const auto flags = wasPlaced ? Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows : Swim::Render::RenderObjectFlags::None;
 		hidden = !wasPlaced;
 		body = scene.CreateEntity("Show car");
@@ -38,6 +39,15 @@ namespace Game::Racing
 		renderer.Parts.push_back({ meshes.Body, material });
 		renderer.Flags = flags;
 		scene.AddComponent<Engine::MeshRenderer>(body, std::move(renderer));
+
+		if (mirrors)
+		{
+			Engine::ReflectionProbe probe;
+			probe.CaptureNear = 0.3f;
+			probe.Priority = 4.0f;
+			probe.Offset = glm::vec3(0.0f, 0.4f, 0.0f);
+			scene.AddComponent<Engine::ReflectionProbe>(body, probe);
+		}
 
 		for (int i = 0; i < 4; ++i)
 		{

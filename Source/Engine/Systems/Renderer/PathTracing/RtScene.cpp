@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <utility>
+#include <limits>
+#include <functional>
 #include <stdexcept>
 
 namespace Swim::Render
@@ -163,7 +166,7 @@ namespace Swim::Render
 
 	RtScene::~RtScene() = default;
 
-	void RtScene::BeginFrame(const PathTracingSettings& settingsInput)
+	void RtScene::BeginFrame(const PathTracingSettings& settingsInput, bool cut)
 	{
 		settings = settingsInput;
 		++frame;
@@ -173,6 +176,7 @@ namespace Swim::Render
 		voxelNormal.reset();
 		voxelPalette.clear();
 		stats.BuildsThisFrame = 0;
+		cameraCut = cut;
 		Collect();
 	}
 
@@ -221,6 +225,20 @@ namespace Swim::Render
 			if (vertexBase)
 			{
 				vertexRanges.Free(*vertexBase, vertexCount);
+			}
+
+			// What the last scene left behind goes first; its room is free in a few frames.
+			for (auto it = geometries.begin(); it != geometries.end();)
+			{
+				if (it->second.LastUsed + 2 < frame)
+				{
+					Retire(it->first, it->second);
+					it = geometries.erase(it);
+				}
+				else
+				{
+					++it;
+				}
 			}
 
 			stats.PoolFull = true;
@@ -340,73 +358,91 @@ namespace Swim::Render
 		}
 	}
 
-	void RtScene::RecordMeshImport(RenderGraph& graph, const GeometryGraphResources& geometry, const Geometry& entry,
-		const RtGeometryFill& fill, const Rhi::ComputePipeline& pipeline, const Rhi::PipelineLayout& layout, std::uint32_t space)
+	void RtScene::RecordMeshImports(RenderGraph& graph, const GeometryGraphResources& geometry, std::span<const std::uint64_t> keys,
+		GraphBuffer vertices, GraphBuffer indices, const Rhi::ComputePipeline& pipeline, const Rhi::PipelineLayout& layout, std::uint32_t space)
 	{
-		const GpuMeshHandle mesh{ entry.MeshIndex, entry.MeshGeneration };
-		const auto* metadata = importHeap ? importHeap->GetMetadata(mesh) : nullptr;
-
-		if (!metadata || metadata->VertexPage >= geometry.Pages.size() || metadata->IndexPage >= geometry.Pages.size())
+		// One pass for all of them: a new scene brings hundreds.
+		struct Dispatch
 		{
-			return;
+			std::uint32_t VertexPage = 0;
+			std::uint32_t IndexPage = 0;
+			ImportConstants Constants;
+		};
+
+		std::vector<Dispatch> dispatches;
+		std::vector<std::uint32_t> pages;
+
+		for (const auto key : keys)
+		{
+			const auto& entry = geometries.at(key);
+			const GpuMeshHandle mesh{ entry.MeshIndex, entry.MeshGeneration };
+			const auto* metadata = importHeap->GetMetadata(mesh);
+			auto poolIndex = entry.IndexBase;
+			bool first = true;
+
+			for (const auto& submesh : Lod0(*importHeap, mesh, *metadata))
+			{
+				ImportConstants c;
+				c.SourceVertex = metadata->VertexOffset;
+				c.VertexCount = std::exchange(first, false) ? metadata->VertexCount : 0;
+				c.SourceIndex = submesh.FirstIndex;
+				c.IndexCount = submesh.IndexCount;
+				c.IndexBytes = metadata->IndexBytes;
+				c.IndexBias = submesh.VertexOffset - static_cast<std::int32_t>(metadata->VertexOffset);
+				c.PoolVertex = entry.VertexBase;
+				c.PoolIndex = poolIndex;
+				poolIndex += submesh.IndexCount;
+				dispatches.push_back({ metadata->VertexPage, metadata->IndexPage, c });
+			}
+
+			pages.push_back(metadata->VertexPage);
+			pages.push_back(metadata->IndexPage);
 		}
 
-		std::vector<ImportConstants> dispatches;
-		auto poolIndex = fill.IndexBase;
-
-		for (const auto& submesh : Lod0(*importHeap, mesh, *metadata))
-		{
-			ImportConstants c;
-			c.SourceVertex = metadata->VertexOffset;
-			c.VertexCount = dispatches.empty() ? metadata->VertexCount : 0;
-			c.SourceIndex = submesh.FirstIndex;
-			c.IndexCount = submesh.IndexCount;
-			c.IndexBytes = metadata->IndexBytes;
-			c.IndexBias = submesh.VertexOffset - static_cast<std::int32_t>(metadata->VertexOffset);
-			c.PoolVertex = fill.VertexBase;
-			c.PoolIndex = poolIndex;
-			poolIndex += submesh.IndexCount;
-			dispatches.push_back(c);
-		}
-
-		const auto vertexPage = geometry.Pages[metadata->VertexPage];
-		const auto indexPage = geometry.Pages[metadata->IndexPage];
+		std::sort(pages.begin(), pages.end());
+		pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+		std::stable_sort(dispatches.begin(), dispatches.end(),
+			[](const Dispatch& a, const Dispatch& b) { return std::pair(a.VertexPage, a.IndexPage) < std::pair(b.VertexPage, b.IndexPage); });
+		std::vector<GraphBuffer> buffers(geometry.Pages.begin(), geometry.Pages.end());
 		graph.AddPass(
 			"RT mesh import", Rhi::QueueType::Compute,
 			[&](RenderGraphBuilder& b)
 			{
-				b.Read(vertexPage, S::ShaderRead);
-
-				if (indexPage != vertexPage)
+				for (const auto page : pages)
 				{
-					b.Read(indexPage, S::ShaderRead);
+					b.Read(buffers[page], S::ShaderRead);
 				}
 
-				b.ReadWrite(fill.Vertices, S::ShaderRead | S::ShaderWrite);
-				b.ReadWrite(fill.Indices, S::ShaderRead | S::ShaderWrite);
+				b.ReadWrite(vertices, S::ShaderRead | S::ShaderWrite);
+				b.ReadWrite(indices, S::ShaderRead | S::ShaderWrite);
 			},
-			[dispatches = std::move(dispatches), vertexPage, indexPage, fill, pipeline = &pipeline, layout = &layout, space](
-				RenderCommandContext& c)
+			[dispatches = std::move(dispatches), buffers, vertices, indices, pipeline = &pipeline, layout = &layout, space](RenderCommandContext& c)
 			{
 				auto& list = c.Commands();
 				list.BindComputePipeline(const_cast<Rhi::ComputePipeline&>(*pipeline));
+				std::pair bound(UINT32_MAX, UINT32_MAX);
 
 				for (const auto& d : dispatches)
 				{
-					auto table = c.CreateDescriptorTable({ const_cast<Rhi::PipelineLayout*>(layout), space, 0, "RT mesh import" });
-
-					if (!table)
+					if (const std::pair wanted(d.VertexPage, d.IndexPage); wanted != bound)
 					{
-						throw std::runtime_error("RT mesh import descriptor table could not be created");
+						bound = wanted;
+						auto table = c.CreateDescriptorTable({ const_cast<Rhi::PipelineLayout*>(layout), space, 0, "RT mesh import" });
+
+						if (!table)
+						{
+							throw std::runtime_error("RT mesh import descriptor table could not be created");
+						}
+
+						const std::array<Rhi::DescriptorWrite, 4> writes{ BufferWrite(c, 0, buffers[d.VertexPage]), BufferWrite(c, 1, buffers[d.IndexPage]),
+							BufferWrite(c, 2, vertices), BufferWrite(c, 3, indices) };
+						table->WriteIfChanged(writes);
+						auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
+						list.BindDescriptorTable(space, retained);
 					}
 
-					const std::array<Rhi::DescriptorWrite, 4> writes{ BufferWrite(c, 0, vertexPage), BufferWrite(c, 1, indexPage),
-						BufferWrite(c, 2, fill.Vertices), BufferWrite(c, 3, fill.Indices) };
-					table->WriteIfChanged(writes);
-					auto& retained = static_cast<Rhi::DescriptorTable&>(c.Retain(std::move(table)));
-					list.BindDescriptorTable(space, retained);
-					list.PushConstants(Rhi::ShaderStageMask::Compute, 0, std::as_bytes(std::span(&d, 1)));
-					list.Dispatch((std::max(d.VertexCount, d.IndexCount) + 63) / 64, 1, 1);
+					list.PushConstants(Rhi::ShaderStageMask::Compute, 0, std::as_bytes(std::span(&d.Constants, 1)));
+					list.Dispatch((std::max(d.Constants.VertexCount, d.Constants.IndexCount) + 63) / 64, 1, 1);
 				}
 			});
 	}
@@ -426,25 +462,64 @@ namespace Swim::Render
 			Rhi::AccelerationStructure* Destination = nullptr;
 			Rhi::TriangleGeometryDesc Triangles;
 			std::uint64_t ScratchOffset = 0;
+			std::uint32_t Batch = 0; // Batches run one after another over the same scratch memory.
 		};
 
 		std::vector<BlasBuild> builds;
 		std::vector<std::uint64_t> filledKeys;
+		std::vector<std::uint64_t> imports;
 		std::uint64_t scratchBytes = 0;
-		auto budget = std::max<std::uint32_t>(settings.BlasBuildsPerFrame, 1);
+		std::uint64_t scratchNeeded = 0;
+		std::uint32_t batch = 0;
+		constexpr std::uint64_t BatchScratch = 96ull << 20;
 
-		for (auto& [key, entry] : geometries)
+		// What this frame shows and has no structure for yet, the largest first. Spread over a few
+		// frames while there is a scene to show meanwhile; when most of it is missing (a new scene:
+		// the podium after the race) all at once, or it would be traced with holes in it.
+		std::vector<std::pair<std::uint32_t, std::uint64_t>> waiting;
+		std::size_t shown = 0;
+
+		for (const auto& [key, entry] : geometries)
 		{
-			if (entry.Filled || !budget || entry.LastUsed + 1 < frame)
+			if (entry.LastUsed == frame)
 			{
-				continue;
+				++shown;
+
+				if (!entry.Filled)
+				{
+					waiting.push_back({ entry.IndexCount, key });
+				}
 			}
+		}
+
+		std::sort(waiting.begin(), waiting.end(), std::greater<>());
+		const bool newScene = cameraCut || waiting.size() * 5 > shown;
+		auto budget = newScene ? std::numeric_limits<std::uint32_t>::max() : std::max<std::uint32_t>(settings.BlasBuildsPerFrame, 1);
+		std::uint64_t indexBudget = newScene ? std::numeric_limits<std::uint64_t>::max() : settings.BlasIndicesPerFrame;
+
+		for (const auto& [count, key] : waiting)
+		{
+			auto& entry = geometries.at(key);
+
+			if (!budget || !indexBudget)
+			{
+				break;
+			}
+
+			indexBudget -= std::min<std::uint64_t>(indexBudget, count);
 
 			const RtGeometryFill fill{ out.Vertices, out.Indices, entry.VertexBase, entry.VertexCount, entry.IndexBase, entry.IndexCount };
 
 			if ((key & GpuSceneKeyBit) != 0)
 			{
-				RecordMeshImport(graph, geometry, entry, fill, importPipeline, importLayout, importSpace);
+				const auto* metadata = importHeap ? importHeap->GetMetadata({ entry.MeshIndex, entry.MeshGeneration }) : nullptr;
+
+				if (!metadata || metadata->VertexPage >= geometry.Pages.size() || metadata->IndexPage >= geometry.Pages.size())
+				{
+					continue; // Nothing to read it from: a structure over what lay there before is worse than none.
+				}
+
+				imports.push_back(key);
 			}
 			else if (entry.Fill)
 			{
@@ -484,11 +559,25 @@ namespace Swim::Render
 			entry.Blas = std::move(blas);
 			entry.Filled = true;
 			build.Destination = entry.Blas.get();
+
+			if (scratchBytes && scratchBytes + sizes.BuildScratch > BatchScratch)
+			{
+				scratchBytes = 0;
+				++batch;
+			}
+
 			build.ScratchOffset = scratchBytes;
+			build.Batch = batch;
 			scratchBytes = AlignUp(scratchBytes + sizes.BuildScratch, limits.ScratchAlignment);
+			scratchNeeded = std::max(scratchNeeded, scratchBytes);
 			builds.push_back(build);
 			filledKeys.push_back(key);
 			--budget;
+		}
+
+		if (!imports.empty())
+		{
+			RecordMeshImports(graph, geometry, imports, out.Vertices, out.Indices, importPipeline, importLayout, importSpace);
 		}
 
 		if (!filledKeys.empty())
@@ -567,7 +656,7 @@ namespace Swim::Render
 			return out;
 		}
 
-		Rhi::Buffer* blasScratchBuffer = builds.empty() ? nullptr : &EnsureScratch(blasScratch, scratchBytes, "RT BLAS scratch");
+		Rhi::Buffer* blasScratchBuffer = builds.empty() ? nullptr : &EnsureScratch(blasScratch, scratchNeeded, "RT BLAS scratch");
 		Rhi::AccelerationStructureBuildInputs tlasInputs;
 
 		if (!native.empty())
@@ -617,7 +706,18 @@ namespace Swim::Render
 						natives[i] = { &inputs[i], builds[i].Destination, nullptr, blasScratchBuffer, builds[i].ScratchOffset };
 					}
 
-					rayTracing.BuildAccelerationStructures(list, natives);
+					for (std::size_t first = 0; first < builds.size();)
+					{
+						std::size_t last = first;
+
+						while (last < builds.size() && builds[last].Batch == builds[first].Batch)
+						{
+							++last;
+						}
+
+						rayTracing.BuildAccelerationStructures(list, std::span(natives).subspan(first, last - first));
+						first = last;
+					}
 				}
 
 				if (hasTlas)

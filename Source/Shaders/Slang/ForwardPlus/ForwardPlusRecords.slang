@@ -41,6 +41,7 @@ struct ForwardView
 	// the sky it fades into: zenith + intensity, horizon + rotation, ground + ground falloff, sun
 	// colour + sharpness, sun direction.
 	float4 SurfaceFog[ForwardSurfaceFogRowCount];
+	float4 Rain; // RenderSettings::Rain: wetness, rate, seconds, puddles (Features/RainSurface.slang).
 };
 
 struct ForwardSortEntry

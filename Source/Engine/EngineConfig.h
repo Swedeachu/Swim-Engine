@@ -119,12 +119,24 @@ namespace Engine
 		// Upscaler features (Rhi::UpscalerFeature bits) the renderer starts with. Each costs seconds
 		// of startup; one the render settings ask for later is loaded then (the device is rebuilt).
 		std::uint32_t UpscalerFeatures{ 0 };
+		// Headless runs load the upscalers as well (--headless-upscalers), so that a capture shows
+		// what the window would: denoised path tracing above all.
+		bool HeadlessUpscalers{ false };
 		// GPU validation layers (debug builds enable them by default).
 		bool Validation{ DefaultValidation };
 		bool SyncValidation = false; // With Validation: synchronization checks too (slow; for tests).
 		// Simulation fixed rate in Hz and initial time scale.
 		double FixedRate{ 60.0 };
 		double TimeScale{ 1.0 };
+
+		// The film over the window while the engine loads (Runtime/StartupFilm.h), under the asset
+		// root or in a pack; empty: none. Unless StartupFilmGiven (--intro), automated runs
+		// (--frames, no window activation or input) go without, and so does a player who turned
+		// off engine_startup_film.
+		std::string StartupFilm{ "Intro/SwimEngine.mp4" };
+		bool StartupFilmGiven{ false };
+		// The saved setting its volume comes from (an application with a volume setting of its own names that).
+		std::string StartupFilmVolume{ "audio_volume_master" };
 
 		// Automation: exit after this many frames (0 = run until closed) and write the
 		// last rendered frame to this path (.ppm) before exiting.
@@ -176,6 +188,7 @@ namespace Engine
 	//   --exec=<command>                      (repeatable; runs after startup)
 	//   --config=<file>|none                  User config file (default config.cfg)
 	//   --window-mode=windowed|borderless|exclusive
+	//   --intro=on|off|<file>                 Film while loading
 	//   --parent-hwnd=<handle>               (Windows embedding)
 	// Every value form also accepts "--name value". Unknown arguments are errors.
 	EngineConfigParseResult ParseEngineConfigArgs(int argc, char** argv);

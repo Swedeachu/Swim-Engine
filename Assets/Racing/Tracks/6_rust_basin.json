@@ -1,0 +1,96 @@
+{
+	"name": "Rust Basin",
+	"region": "Oil Fields",
+	"scenery": "refinery",
+	"seed": 71,
+	"lanesPerSide": 2,
+	"laneWidth": 4.2,
+	"start": 0.45,
+	"look": {
+		"zenith": [0.2, 0.24, 0.36],
+		"horizon": [0.9, 0.52, 0.24],
+		"sun": [10.5, 7.2, 4.2],
+		"sunElevation": 20,
+		"sunAzimuth": 160,
+		"sunStrength": 1.0,
+		"fill": 1.0,
+		"haze": [0.72, 0.45, 0.25],
+		"hazeDensity": 0.0014,
+		"ground": [0.42, 0.33, 0.24],
+		"wall": [0.55, 0.32, 0.18],
+		"accent": [1, 0.75, 0.05],
+		"exposure": 0.2,
+		"saturation": 0.98,
+		"temperature": 5,
+		"clouds": 0.55
+	},
+	"corners": [
+		[-600, 300, 1, 75],
+		[-600, -100, 2, 65],
+		[-420, -100, 3, 55],
+		[-420, -420, 4, 70],
+		[70, -420, 3, 65],
+		[140, -260, 2, 85],
+		[420, -260, 2, 60],
+		[420, -500, 4, 70],
+		[760, -500, 6, 95],
+		[760, -40, 3, 85],
+		[500, 60, 1, 105],
+		[500, 360, 0, 75],
+		[240, 360, 0, 65],
+		[240, 140, 1, 55],
+		[-40, 140, 1, 65],
+		[-200, 420, 0, 85],
+		[-420, 420, 0, 85]
+	],
+	"jumps": [
+		{"at": 3.385, "height": 3.8, "gap": 32, "piece": "inferno", "name": "INFERNO"}
+	],
+	"tunnelName": "PIT 13",
+	"tunnels": [
+		{"from": 8.68, "to": 8.86}
+	],
+	"boards": [[-79, -78], [637, -394], [305, 146], [-169, -962], [540, -982], [347, -32], [84, 8], [-411, -162], [307, -270], [750, -166], [231, 289], [-255, 410]],
+	"targets": [{"at": [-431, -106], "name": "SMELTER BEND"}, {"at": [232, 149], "name": "SCRAP CORNER"}, {"at": [409, -268], "name": "MELTDOWN"}],
+	"shortcuts": [
+		{"style": "workshop", "from": 1.4, "to": 5.25, "via": [[-310, -60], [-60, -70], [90, -215]], "covered": true},
+		{"style": "yard", "from": 6.42, "to": 8.5, "via": [[515, -405], [665, -385]]},
+		{"style": "workshop", "from": 10.25, "to": 13.4, "via": [[432, 225], [320, 150], [235, 86]], "covered": false}
+	],
+	"roads": [
+		{"from": 2.775, "to": 8.215, "via": [[-339, -780], [-55, -1107], [372, -1138], [676, -832]], "radius": 120, "jumps": [{"at": 0.47, "height": 3.6, "gap": 32, "piece": "inferno", "name": "HELLFIRE", "camera": 1}]},
+		{"from": 0.832, "via": [[-600, -147], [-600, -249], [-600, -363]], "radius": 120},
+		{"from": 3.839, "via": [[80, -420], [182, -420], [296, -420]], "radius": 120},
+		{"from": 11.673, "via": [[211, 360], [109, 360], [-5, 360]], "radius": 120},
+		{"from": 16.805, "via": [[-660, 260], [-745, 203], [-839, 140]], "radius": 120},
+		{"from": 9.734, "to": 14.129, "via": [[421, 18], [286, -53], [138, -52], [24, 49]], "radius": 120}
+	],
+	"routes": [
+		{"name": "Pipeline", "roads": [0]},
+		{"name": "Slag Heap", "roads": [5]}
+	],
+	"zones": [
+		{"from": 0, "to": 1, "kind": "works", "side": "both"},
+		{"from": 3, "to": 4, "kind": "works", "side": "right"},
+		{"from": 3, "to": 4, "kind": "open", "side": "left"},
+		{"from": 5, "to": 6, "kind": "works", "side": "both"},
+		{"from": 8, "to": 9, "kind": "open", "side": "right"},
+		{"from": 9, "to": 11, "kind": "works", "side": "both"},
+		{"from": 13, "to": 15, "kind": "works", "side": "both"},
+		{"from": 15.5, "to": 16.5, "kind": "open", "side": "left"}
+	],
+	"water": [
+		{"points": [[-180, -1900], [-219, -420], [-220, -250], [-180, 60], [-120, 280], [-60, 1900]], "level": -6, "width": 26, "bank": 11, "depth": 1.2, "wet": false}
+	],
+	"landmarks": [
+		{"kind": "firering", "at": [-222, -420]},
+		{"kind": "refinery", "at": [-250, 280], "size": 1.0},
+		{"kind": "refinery", "at": [600, -230], "size": 1.2},
+		{"kind": "refinery", "at": [250, -560], "size": 1.2},
+		{"kind": "watertower", "at": [-690, 40]},
+		{"kind": "train", "path": [[-1000, -560, 1.2], [-300, -560, 1.2], [300, -640, 1.2], [1000, -660, 1.2]], "speed": 14, "size": 2},
+		{"kind": "helicopter", "path": [[-500, -300, 80], [300, -400, 90], [700, 100, 85], [-200, 350, 80]], "speed": 22}
+	],
+	"relief": {"rough": 3, "rise": 26, "from": 50, "to": 400, "horizon": 90, "sharp": 0.2},
+	"photo": 1321
+}

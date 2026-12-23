@@ -20,12 +20,12 @@ namespace Engine
 		{
 			std::array<float, 4> CameraTime; // Camera xyz, time.
 			std::array<float, 4> Fall;		 // Rain speed, snow speed, band height, radius.
-			std::array<float, 4> Shape;		 // Drop length, drop width, flake size, radians per pixel.
+			std::array<float, 4> Shape;		 // Drop length (negative: ClearDrops), drop width (negative: LensFade), flake size, radians per pixel.
 			std::array<float, 4> Motion;	 // Wind velocity x, z; snow fraction; opacity.
 			std::array<float, 4> Color;		 // Lit colour scale rgb; intensity.
 			std::array<float, 4> Occlusion;	 // Origin x, z; cell size; size (0: none).
 			std::uint32_t Grid[4];			 // Particles drawn, columns per side, wind drift z (float bits), splashes drawn.
-			std::array<float, 4> Splash;	 // Splash radius, size, cells per side, wind drift x.
+			std::array<float, 4> Splash;	 // Splash radius, size (negative: MistSheets), cells per side, wind drift x.
 		};
 
 		static_assert(sizeof(Constants) == 128);
@@ -103,6 +103,7 @@ namespace Engine
 		const float intensity = std::clamp(rendered.Intensity, 0.0f, 1.0f);
 		particles = 0;
 		splashes = 0;
+		sheets = 0;
 
 		if (intensity <= 0.0f || rendered.MaxParticles == 0)
 		{
@@ -124,6 +125,7 @@ namespace Engine
 				static_cast<std::uint32_t>(static_cast<float>(capacity) * intensity * (1.0f - std::clamp(rendered.Snow, 0.0f, 1.0f)));
 		}
 
+		sheets = rendered.ClearDrops && rendered.Snow < 0.5f ? static_cast<std::uint32_t>(static_cast<float>(std::min(rendered.MistSheets, 225u)) * intensity) : 0;
 		occlusionBuffer =
 			context.Graph().CreateUpload(std::as_bytes(std::span(renderedOcclusion)), "Weather occlusion", Swim::Rhi::BufferUsage::Storage, 16);
 		return { { occlusionBuffer }, {}, {} };
@@ -131,7 +133,7 @@ namespace Engine
 
 	void Weather::DrawGeometry(RenderFeatureDrawContext& context)
 	{
-		if (context.Pass() != RenderGeometryPass::Transparent || particles + splashes == 0)
+		if (context.Pass() != RenderGeometryPass::Transparent || particles + splashes + sheets == 0)
 		{
 			return;
 		}
@@ -156,7 +158,7 @@ namespace Engine
 		Constants constants{};
 		constants.CameraTime = { view.Position[0], view.Position[1], view.Position[2], view.Time };
 		constants.Fall = { std::max(rendered.RainSpeed, 0.5f), std::max(rendered.SnowSpeed, 0.1f), std::max(rendered.Height, 2.0f), radius };
-		constants.Shape = { std::max(rendered.DropLength, 0.01f), std::max(rendered.DropWidth, 0.001f),
+		constants.Shape = { std::max(rendered.DropLength, 0.01f) * (rendered.ClearDrops ? -1.0f : 1.0f), std::max(rendered.DropWidth, 0.001f) * (rendered.LensFade ? -1.0f : 1.0f),
 			std::max(rendered.FlakeSize, 0.002f), 2.0f * view.TanHalfFovY / static_cast<float>(std::max(view.Height, 1u)) };
 		constants.Motion = { wind[0] * influence, wind[2] * influence, std::clamp(rendered.Snow, 0.0f, 1.0f),
 			std::clamp(rendered.Opacity, 0.0f, 1.0f) };
@@ -167,10 +169,10 @@ namespace Engine
 		constants.Grid[1] = columns;
 		constants.Grid[2] = std::bit_cast<std::uint32_t>(drift[1]);
 		constants.Grid[3] = splashes;
-		constants.Splash = { std::max(rendered.SplashRadius, 1.0f), std::max(rendered.SplashSize, 0.01f),
+		constants.Splash = { std::max(rendered.SplashRadius, 1.0f), std::max(rendered.SplashSize, 0.01f) * (sheets > 0 ? -1.0f : 1.0f),
 			static_cast<float>(SplashSide(rendered.SplashRadius)), drift[0] };
 
-		context.Program("Weather", {}).Buffer("OcclusionHeights", occlusionBuffer).Constants(constants).Draw(6, particles + splashes);
+		context.Program("Weather", {}).Buffer("OcclusionHeights", occlusionBuffer).Constants(constants).Draw(6, particles + splashes + sheets);
 	}
 
 } // namespace Engine

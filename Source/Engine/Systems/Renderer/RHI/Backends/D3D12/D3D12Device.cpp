@@ -320,4 +320,19 @@ namespace Swim::RhiD3D12
 		}
 	}
 
+	bool D3D12Device::SimulateLoss()
+	{
+		ComPtr<ID3D12Device5> removable;
+
+		if (FAILED(state->Device.As(&removable)))
+		{
+			return false;
+		}
+
+		WaitIdle();
+		removable->RemoveDevice();
+		state->RecordLoss("SimulateLoss", state->Device->GetDeviceRemovedReason());
+		return true;
+	}
+
 } // namespace Swim::RhiD3D12

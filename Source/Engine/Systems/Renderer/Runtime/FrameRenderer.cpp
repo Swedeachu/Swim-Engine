@@ -328,7 +328,7 @@ namespace Engine
 		}
 
 		// --- Uploads and persistent imports ---------------------------------------
-		auto imports = ImportFrame(graph, out.Pending);
+		auto imports = ImportFrame(graph, out.Pending, in.Settings);
 		// Local lights off: the frame clusters, assigns and shades none, even if some are still uploaded.
 		if (!settings.LocalLights)
 		{
@@ -463,7 +463,14 @@ namespace Engine
 			const bool generating = draw3D && in.Upscale && in.Upscale->FrameGeneration;
 			auto* image = in.Frame.Target;
 
-			if (directAllowed && image && !in.LateAcquire && !in.Viewport && !generating && !in.Input.Capture && !in.DryRun && overlay.Empty() &&
+			// The UI draws on the image; a feature after it needs a frame it can read.
+			const bool afterUi = std::any_of(in.Features.begin(), in.Features.end(),
+				[](const auto& feature)
+				{
+					return feature && feature->Enabled && feature->GetStage() == RenderFeatureStage::AfterUi;
+				});
+
+			if (directAllowed && !afterUi && image && !in.LateAcquire && !in.Viewport && !generating && !in.Input.Capture && !in.DryRun && overlay.Empty() &&
 				image->GetDesc().PixelFormat == S::Format::RGBA8Unorm &&
 				postCompositeRasterPipeline &&
 				image->GetDesc().Extent.Width == display.Width && image->GetDesc().Extent.Height == display.Height)
@@ -508,6 +515,7 @@ namespace Engine
 				BuildFeatureView(in.Input, settings, in.ViewProjection, in.Jitter, in.Cut, in.Temporal, frameWidth, frameHeight);
 			postOutput =
 				RecordUi(display, window, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports, UiPass::Screen, &windowView);
+			postOutput = RunFeatures(display, RenderFeatureStage::AfterUi, postOutput, &windowView);
 		}
 		else
 		{
@@ -517,6 +525,7 @@ namespace Engine
 			}
 
 			postOutput = RecordUi(display, postOutput, in.LastCompletion, out.Pending.Atlas, out.Pending.Viewports);
+			postOutput = RunFeatures(display, RenderFeatureStage::AfterUi, postOutput);
 
 			if (hudless)
 			{

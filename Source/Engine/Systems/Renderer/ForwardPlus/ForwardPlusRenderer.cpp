@@ -847,14 +847,20 @@ namespace Swim::Render
 	GraphBuffer ForwardPlusRenderer::Retained(RenderGraph& graph, const std::string& name, std::span<const std::byte> bytes) const
 	{
 		std::scoped_lock lock(retainedMutex);
-		auto& store = retained[name];
+		auto& set = retained[name];
 
-		if (!store)
+		if (set.Graph != graph.GetId())
 		{
-			store = std::make_unique<GpuRetainedBuffer>(*device, name);
+			set.Graph = graph.GetId();
+			set.Used = 0;
 		}
 
-		return store->Import(graph, bytes);
+		if (set.Used == set.Buffers.size())
+		{
+			set.Buffers.push_back(std::make_unique<GpuRetainedBuffer>(*device, name));
+		}
+
+		return set.Buffers[set.Used++]->Import(graph, bytes);
 	}
 
 	// Shadows or stand-ins (never sampled: the view flag is clear).

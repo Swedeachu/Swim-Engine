@@ -23,13 +23,16 @@ namespace Game::Racing
 
 	  public:
 
-		void Spawn(Engine::Scene& scene, BodyStyle style, const glm::vec3& paint, const std::string& paintKey);
+		void Spawn(Engine::Scene& scene, BodyStyle style, const CarLook& look);
 
 		void Destroy(Engine::Scene& scene);
 
 		// `position`: the ground under the car's centre.
 		// `wheelSpin`: the wheels' roll angle (radians; see SpinWheel).
 		void Place(Engine::Scene& scene, const glm::vec3& position, const glm::quat& rotation, float wheelSpin = 0.0f);
+
+		// The next car spawned mirrors what stands round it (a reflection probe of its own).
+		void SetMirrors(bool on) { mirrors = on; }
 
 		bool Valid() const { return body != entt::null; }
 
@@ -42,6 +45,7 @@ namespace Game::Racing
 		std::array<entt::entity, 4> wheels{ entt::null, entt::null, entt::null, entt::null };
 		// The last pose it was placed at: a respawned car (new model or paint) takes it over in the
 		// same frame, so the swap never shows the new car at the origin or a stale one.
+		bool mirrors = false;
 		bool placed = false;
 		bool hidden = false; // Spawned but not placed yet: drawn from the first Place on.
 		glm::vec3 lastPosition{ 0.0f };

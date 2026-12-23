@@ -116,7 +116,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
 	// A high floor: texel detail inside block faces and glyph strokes is not an edge; nor,
 	// when crisp, is any luma edge without geometry behind it.
-	if (range < max(0.0833, lumaMax * Constants.Threshold))
+	if (range < max(Constants.Crisp != 0u ? 0.0833 : 0.02, lumaMax * Constants.Threshold))
 	{
 		Output[id.xy] = center;
 		return;
@@ -254,7 +254,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const float topTop = abs(LumaPixel(p + int2(0, -1)) - LumaPixel(p + int2(0, -2)));
 	// Local contrast adaptation: an edge much weaker than its neighbours is dropped.
 	const float strongest = max(max(left, top), max(max(right, bottom), max(leftLeft, topTop)));
-	float2 edges = step(Constants.Threshold, float2(left, top));
+	// The eye sees steps relative to what is round them: a photographic picture's dim edges count
+	// as well as its bright ones. (Crisp pictures keep the plain step: texels are not edges.)
+	const float around = l + max(max(left, right), max(top, bottom));
+	const float threshold = Constants.Crisp != 0u ? Constants.Threshold : clamp(around * 0.2, 0.02, Constants.Threshold);
+	float2 edges = step(threshold, float2(left, top));
 	edges *= step(0.5 * strongest, float2(left, top));
 
 	// The geometry test (depth and normal loads) only for luma edges.

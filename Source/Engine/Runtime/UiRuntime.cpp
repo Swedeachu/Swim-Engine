@@ -43,6 +43,17 @@ namespace Engine
 			return theme;
 		}
 
+		float CanvasScale(const Swim::UI::UiPoint& size, float referenceHeight, float referenceWidth, float display)
+		{
+			if (referenceHeight <= 0.0f)
+			{
+				return display;
+			}
+
+			const float fit = referenceWidth > 0.0f ? std::min(size.Y / referenceHeight, size.X / referenceWidth) : size.Y / referenceHeight;
+			return std::max(fit, 0.25f);
+		}
+
 	} // namespace
 
 	UiRuntime::UiRuntime(const std::filesystem::path& resourceRoot)
@@ -188,7 +199,7 @@ namespace Engine
 				const UI::UiPoint size{ component.Size.X > 0.0f ? component.Size.X : viewportWidth - component.Offset.X,
 					component.Size.Y > 0.0f ? component.Size.Y : viewportHeight - component.Offset.Y };
 				state.LayoutSize = { std::max(size.X, 1.0f), std::max(size.Y, 1.0f) };
-				state.DpiScale = component.ReferenceHeight > 0.0f ? std::max(state.LayoutSize.Y / component.ReferenceHeight, 0.25f) : view.DpiScale;
+				state.DpiScale = CanvasScale(state.LayoutSize, component.ReferenceHeight, component.ReferenceWidth, view.DpiScale);
 				state.Offset = component.Offset;
 				router.SetScreenPlacement(state.Handle, component.Offset, component.Size.X > 0.0f ? state.LayoutSize : UI::UiPoint{});
 			}
@@ -240,12 +251,15 @@ namespace Engine
 		SyncOverlays();
 	}
 
-	std::uint32_t UiRuntime::AddOverlay(std::shared_ptr<Swim::UI::UiDocument> document, std::int32_t order)
+	std::uint32_t UiRuntime::AddOverlay(std::shared_ptr<Swim::UI::UiDocument> document, std::int32_t order, float referenceHeight,
+		float referenceWidth)
 	{
 		OverlayState overlay;
 		overlay.Canvas.Document = std::move(document);
 		overlay.Canvas.Mode = Swim::UI::UiCanvasMode::Screen;
 		overlay.Canvas.Order = order;
+		overlay.Canvas.ReferenceHeight = referenceHeight;
+		overlay.Canvas.ReferenceWidth = referenceWidth;
 		const std::uint32_t id = nextOverlay++;
 		overlays.emplace(id, std::move(overlay));
 		return id;
@@ -313,7 +327,7 @@ namespace Engine
 			}
 
 			state.LayoutSize = { viewportWidth, viewportHeight };
-			state.DpiScale = view.DpiScale;
+			state.DpiScale = CanvasScale(state.LayoutSize, state.ReferenceHeight, state.ReferenceWidth, view.DpiScale);
 			state.Offset = {};
 			router.SetScreenPlacement(state.Handle, {}, {});
 			router.SetInteractive(state.Handle, true);
@@ -445,7 +459,7 @@ namespace Engine
 
 		for (const CanvasState* state : ordered)
 		{
-			if (state->Culled)
+			if (state->Culled || (sceneOpacity <= 0.0f && state->Mode == UI::UiCanvasMode::Screen))
 			{
 				continue;
 			}
@@ -458,6 +472,7 @@ namespace Engine
 			{
 				item.OffsetX = state->Offset.X;
 				item.OffsetY = state->Offset.Y;
+				item.Opacity = std::min(sceneOpacity, 1.0f);
 			}
 			else
 			{

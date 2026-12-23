@@ -573,6 +573,31 @@ namespace Swim::Rhi
 	{
 	};
 
+	// Ray tracing scenes (see RhiRayTracing.h); here because descriptor tables tell them apart.
+	enum class AccelerationStructureType : std::uint8_t
+	{
+		BottomLevel,
+		TopLevel
+	};
+
+	struct AccelerationStructureDesc
+	{
+		AccelerationStructureType Type = AccelerationStructureType::BottomLevel;
+		std::uint64_t Size = 0; // AccelerationStructureSizes::Result.
+		std::string_view DebugName;
+	};
+
+	// Owns its storage; released on the GPU timeline like buffers.
+	class AccelerationStructure : public RhiObject
+	{
+
+	  public:
+		virtual const AccelerationStructureDesc& GetDesc() const = 0;
+
+		// The address an AccelerationStructureInstance references.
+		virtual std::uint64_t GetGpuAddress() const = 0;
+	};
+
 	class DescriptorTable : public RhiObject
 	{
 
@@ -633,6 +658,7 @@ namespace Swim::Rhi
 			std::uint64_t BufferId = 0;
 			std::uint64_t TextureId = 0;
 			std::uint64_t SamplerId = 0;
+			std::uint64_t AccelerationStructureId = 0;
 			std::uint64_t BufferOffset = 0;
 			std::uint64_t BufferRange = 0;
 
@@ -643,7 +669,7 @@ namespace Swim::Rhi
 		{
 			return { write.Binding, write.ArrayIndex, write.BufferResource ? write.BufferResource->GetCreationId() : 0,
 				write.TextureResource ? write.TextureResource->GetCreationId() : 0, write.SamplerResource ? write.SamplerResource->GetCreationId() : 0,
-				write.BufferOffset, write.BufferRange };
+				write.AccelerationStructureResource ? write.AccelerationStructureResource->GetCreationId() : 0, write.BufferOffset, write.BufferRange };
 		}
 
 		std::vector<WriteKey> lastWrites; // The previous Write, valid when lastValid.
@@ -1036,6 +1062,10 @@ namespace Swim::Rhi
 		// Retain this report across teardown. Device loss throws DeviceLostError
 		// from fallible work; noexcept naming/destruction only records the loss.
 		virtual std::shared_ptr<DeviceDiagnostics> GetDeviceDiagnostics() const { return {}; }
+
+		// Tests: from here on the device answers as a lost one (every fallible call throws
+		// DeviceLostError). False when the backend cannot do it.
+		virtual bool SimulateLoss() { return false; }
 
 		// On-demand telemetry, without a GPU wait. Unsupported backends return an
 		// empty snapshot. A known device loss raises DeviceLostError.

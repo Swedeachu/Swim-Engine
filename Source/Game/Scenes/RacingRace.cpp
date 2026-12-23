@@ -1,56 +1,218 @@
 #include "Game/Scenes/RacingRace.h"
+#include "Game/GameGraphics.h"
 
 #include "Game/DemoMenu.h"
+#include "Game/ScreenSwipe.h"
+#include "Game/Racing/SceneryProps.h"
+#include "Game/Racing/CourseFile.h"
+#include "Game/Racing/CarBody.h"
 #include "Game/Racing/PreparedTrack.h"
 #include "Game/Racing/RaceFonts.h"
+#include "Game/Racing/RaceLoadingCard.h"
 #include "Game/Racing/RaceCommands.h"
+#include "Game/Racing/RaceProgress.h"
+#include "Game/Racing/SceneryProps.h"
 #include "Game/Racing/RaceSounds.h"
 
+#include "Engine/Logging/Log.h"
+#include "Engine/Components/Transform.h"
+#include "Engine/Platform/FileSystem.h"
 #include "Engine/Runtime/UiRuntime.h"
+#include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <map>
 
 namespace Game
 {
 
 	using namespace Racing;
 
+	namespace
+	{
+
+		constexpr float LeastSeconds = 2.8f; // Long enough to see a shot, short enough not to wait.
+		constexpr float AgainSeconds = 1.6f; // The same course again: it is there already.
+		constexpr int SettleFrames = 12;
+		const glm::vec3 ReelOrigin(9000.0f, 0.0f, 0.0f); // Its street runs along -Z, past the far hills of any course (TrackLand): under them no light gets in.
+
+		// Where a car's boost comes out: its own pipes, or a pair low at the back.
+		const std::vector<glm::vec3>& PipesOf(const RaceCar& car)
+		{
+			static std::map<BodyStyle, std::vector<glm::vec3>> cache;
+			const auto [found, added] = cache.try_emplace(car.Setup.Style);
+
+			if (added)
+			{
+				found->second = ExhaustPositions(car.Setup.Style);
+
+				if (found->second.empty())
+				{
+					const glm::vec3 half = car.Tuning.HalfExtents;
+					found->second = { { -half.x * 0.45f, -half.y * 0.6f, half.z }, { half.x * 0.45f, -half.y * 0.6f, half.z } };
+				}
+			}
+
+			return found->second;
+		}
+
+	} // namespace
+
 	int RacingRace::Init()
 	{
+		LoadTimer timer("race");
 		look.Enter(*this);
+		const Graphics::FrameScope graphics(*this);
 		leaving = false;
 		started = false;
 		resultsFor = 0.0f;
+		stunt = -1;
+		stuntClock = 0.0f;
+		filmed = 0;
 		run = {};
 		Session& session = CurrentSession();
 		session.HasResult = false;
 		session.Standings.clear();
 		session.Track = std::clamp(session.Track, 0, TrackCount - 1);
+		session.Route = std::clamp(session.Route, 0, GetRouteCount(session.Track) - 1);
 
-		// The loading screen usually built it already, on another thread.
-		track = TakePreparedTrack(session.Track);
+		ApplyVolume(*this);
+		stage = Stage::Course;
+		loadTime = 0.0f;
+		shownFor = arriving = 0;
+		settle = 0;
+		auto* render = GetRenderServices();
+		CourseLoader::Begin(render, GetFileSystem().ResolveAssetPath("Textures/Racing"), session.Track + session.Route * TrackCount);
+		leastTime = CourseLoader::GetProgress() >= 1.0f ? AgainSeconds : LeastSeconds;
 
-		if (!track)
+		if (!render || !render->HasRenderer())
 		{
-			track = std::make_unique<Track>();
-			track->Generate(GetTrackTheme(session.Track));
+			// Nobody is watching: all of it at once.
+			for (int guard = 0; stage != Stage::Racing && guard < 100000; ++guard)
+			{
+				Load(1.0f);
+			}
+
+			return 0;
 		}
-		scenery.Build(*this, *track, session.Track);
-		raceLook.Apply(*this, track->GetTheme(), scenery);
-		race.Start(*this, session, *track);
-		fx.Start(*this);
-		drivers.Start(*this);
+
+		EnsureRaceArt(*render->Meshes);
+		reel.Build(*this, Showreel::Mode::Loading, ReelOrigin, session.CarType, session.Look, session.Track);
+
+		if (render->Ui)
+		{
+			LoadingCard::Hold(*render->Ui, true);
+			LoadingCard::SetBacking(!reel.Complete());
+		}
+
+		Music().Attach(*this);
+		timer.Mark("reel");
+		return 0;
+	}
+
+	void RacingRace::Load(float realDt)
+	{
+		auto* render = GetRenderServices();
+		const bool shown = render && render->HasRenderer();
+		loadTime += realDt;
+		const Session& session = CurrentSession();
+		const Stage was = stage;
+		const auto began = std::chrono::steady_clock::now();
+
+		switch (stage)
+		{
+		case Stage::Course:
+		{
+			const bool vehicles = !shown || (VehicleContent::Update(*render) && VehicleContent::IsResident(*render));
+			const bool ready = !shown || CourseLoader::Update(render);
+
+			// Entities can wait until the reel has had its moment; the work cannot be felt anyway.
+			if (vehicles && ready)
+			{
+				course = CourseLoader::Take(render, GetFileSystem().ResolveAssetPath("Textures/Racing"), session.Track + session.Route * TrackCount);
+				stage = Stage::Scenery;
+			}
+
+			break;
+		}
+		case Stage::Scenery:
+			stage = course->Scenery.Spawn(*this, shown ? 0.003 : 1.0e9) ? Stage::Grid : stage;
+			break;
+		case Stage::Grid:
+			stage = race.StartGrid(*this, session, *course->Road) ? Stage::Traffic : stage;
+			break;
+		case Stage::Traffic:
+			race.StartTraffic(*this);
+			stage = Stage::Effects;
+			break;
+		case Stage::Effects:
+			fx.Start(*this);
+			drivers.Start(*this);
+			smash.Start(*this, course->Scenery);
+			BuildPause(EventName(session) + " - " + course->Road->GetTheme().Name);
+			stage = Stage::Settle;
+			break;
+		case Stage::Settle:
+			if (++settle > SettleFrames && loadTime >= leastTime && !ScreenSwipe::Active())
+			{
+				stage = Stage::Leaving;
+				ScreenSwipe::Cut(*this, [this] { Reveal(); });
+			}
+
+			break;
+		default:
+			break;
+		}
+
+		// What makes the reel stutter.
+		if (Engine::Logging::GetDebugLevel() >= 2)
+		{
+			if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(); ms > 5.0)
+			{
+				Engine::Logging::WriteDeferred(Engine::Logging::Level::Debug, "[Racing] load stage " + std::to_string(static_cast<int>(was)) + " took " + std::to_string(ms) + " ms");
+			}
+		}
+
+		if (!shown)
+		{
+			return;
+		}
+
+		LoadingCard::SetBacking(!reel.Complete());
+		const float done = stage == Stage::Course ? 0.8f * CourseLoader::GetProgress() + 0.12f * (1.0f - std::exp(-loadTime * 0.5f)) : 0.9f + 0.02f * static_cast<float>(stage);
+		LoadingCard::Update(*this, realDt, stage == Stage::Racing ? 1.0f : std::min(loadTime / leastTime, done), stage >= Stage::Settle, 1.0f);
+	}
+
+	// The cut: the reel goes, the race's own light, sound and camera come.
+	void RacingRace::Reveal()
+	{
+		LoadTimer timer("cut to the race");
+		reel.Destroy(*this);
+		raceLook.Apply(*this, course->Road->GetTheme(), course->Scenery);
 		audio.Start(*this, race);
 		Music().Attach(*this);
 		camera.Reset(*this, race);
 		hud.Build(*this, race);
-		BuildPause(std::string(ModeName(session.Mode)) + " - " + track->GetTheme().Name);
+
+		if (auto* cameras = GetCameraSystem())
+		{
+			cameras->RequestCameraCut();
+		}
+
+		if (auto* render = GetRenderServices(); render && render->Ui)
+		{
+			LoadingCard::SetBacking(false);
+			LoadingCard::Hold(*render->Ui, false);
+		}
+
+		stage = Stage::Racing;
+		arriving = 3;
 		started = true;
-		return 0;
 	}
 
 	void RacingRace::BuildPause(const std::string& title)
@@ -111,7 +273,7 @@ namespace Game
 		PausePage racePage;
 		racePage.Name = "RACE";
 		button(racePage, "Resume", "Back on the gas.", [this] { pause.Close(*this); });
-		button(racePage, "Restart race", "Same track, same rivals, from the grid.", [this, title] { pause.Leave(*this, "load " + GetName() + " " + title); });
+		button(racePage, "Restart race", "Same track, same rivals, from the grid.", [this, title] { pause.Leave(*this, "load RacingRace " + title); });
 		button(racePage, "Racing menu", "Pick another event, track or car.", [this] { pause.Leave(*this, "load RacingMenu Racing menu"); });
 		button(racePage, "Swim Engine demos", "Leave Takedown Rush for the engine's demo picker.", [this] { pause.Leave(*this, "load MainMenu Main menu"); });
 		info(racePage, "Position",
@@ -142,6 +304,7 @@ namespace Game
 		button(music, "Previous song", "Back to the song before. In the race: LB.", [] { Music().Previous(); });
 		pages.push_back(std::move(music));
 
+		pages.push_back(MakeGraphicsPage(Graphics::Game::Racing));
 		pages.push_back(MakeAudioPage(*this));
 
 		PausePage controls;
@@ -166,6 +329,7 @@ namespace Game
 		pages.push_back(std::move(controls));
 
 		pause.Build(*this, std::move(theme), std::move(pages));
+		pause.OnLeave = [this](const std::string& command) { ScreenSwipe::Go(*this, command); };
 		pause.OnSound = [this](bool press) { RaceAudio::PlayUi(GetAudio(), press ? RaceSound::Select : RaceSound::Move, press ? 0.6f : 0.4f); };
 	}
 
@@ -256,6 +420,22 @@ namespace Game
 		run.FrameSeconds += realDt;
 		run.WorstFrame = race.Phase() == RacePhase::Racing ? std::max(run.WorstFrame, realDt) : run.WorstFrame;
 
+		if (RaceLogLevel() >= 3 && race.Phase() == RacePhase::Racing)
+		{
+			// The frame time against the place on the course: where a course is slow.
+			++run.PaceFrames;
+			run.PaceSeconds += realDt;
+
+			if (run.PaceSeconds >= 1.0)
+			{
+				char pace[96];
+				std::snprintf(pace, sizeof(pace), "[Racing] pace %5.0f m  road %d  %.2f ms", race.Player().MainDistance, race.Player().Location.Path, run.PaceSeconds * 1000.0 / run.PaceFrames);
+				std::cout << pace << '\n';
+				run.PaceFrames = 0;
+				run.PaceSeconds = 0.0;
+			}
+		}
+
 		if (RaceLogLevel() < 2 || race.Phase() != RacePhase::Racing || race.RaceTime() < run.NextReport)
 		{
 			return;
@@ -297,7 +477,7 @@ namespace Game
 
 		run.Logged = true;
 		const Session& session = CurrentSession();
-		std::cout << "[Racing] RESULT " << ModeName(race.GetSession().Mode) << " on " << track->GetTheme().Name << ": " << session.ResultHeadline << " place "
+		std::cout << "[Racing] RESULT " << ModeName(race.GetSession().Mode) << " on " << course->Road->GetTheme().Name << " (route " << session.Route << "): " << session.ResultHeadline << " place "
 				  << session.ResultPlace << " time " << FormatTime(race.RaceTime()) << '\n';
 		std::cout << "[Racing]   player wrecks " << run.PlayerWrecks << ", cpu wrecks " << run.CpuWrecks << " (wall " << run.WallWrecks << ", traffic "
 				  << run.TrafficWrecks << "), takedowns " << run.Takedowns << ", respawns " << run.Respawns << ", traffic checks " << run.TrafficChecks
@@ -319,6 +499,22 @@ namespace Game
 		camera.OnEvent(*this, event, race);
 		const auto& cars = race.Cars();
 		const RaceCar* car = event.Car >= 0 && event.Car < static_cast<int>(cars.size()) ? &cars[static_cast<std::size_t>(event.Car)] : nullptr;
+
+		if (event.Kind == RaceEventKind::Takedown && event.Car == race.PlayerIndex() && event.Other >= 0 && event.Other < static_cast<int>(cars.size()))
+		{
+			const glm::vec3 at = cars[static_cast<std::size_t>(event.Other)].Position;
+
+			for (const Racing::TargetSpot& spot : course->Scenery.Extras().Targets)
+			{
+				if (glm::distance(at, spot.At) < Racing::TargetSpot::Reach)
+				{
+					targetHits.push_back({ spot.Id, spot.Name });
+					break;
+				}
+			}
+		}
+
+		jumpLanded = jumpLanded || (event.Kind == RaceEventKind::StuntDone && event.Car == race.PlayerIndex());
 
 		switch (event.Kind)
 		{
@@ -357,12 +553,12 @@ namespace Game
 			if (car)
 			{
 				const float strength = std::clamp(glm::length(car->PreStepVelocity) / 40.0f, 0.4f, 1.0f);
-				fx.Crash(event.Position, car->PreStepVelocity, strength, strength > 0.8f || event.Cause == WreckCause::Takedown);
+				fx.Crash(event.Position, car->PreStepVelocity, strength, false); // The fire comes a moment later: WreckFires.
 
 				// The big ones throw the driver out through the screen.
 				const float speed = glm::length(car->PreStepVelocity);
 
-				if ((speed > 25.0f || (event.Cause == WreckCause::Takedown && speed > 15.0f)) && glm::distance(car->Position, camera.Position()) < 220.0f)
+				if (ThrownDrivers() && (speed > 25.0f || (event.Cause == WreckCause::Takedown && speed > 15.0f)) && glm::distance(car->Position, camera.Position()) < 220.0f)
 				{
 					drivers.Eject(*this, *car);
 
@@ -399,6 +595,172 @@ namespace Game
 		}
 	}
 
+	void RacingRace::SmashThings(float dt)
+	{
+		const int track = race.GetSession().Track;
+		const auto count = [&](Racing::Find what)
+		{
+			const Racing::FindCount c = Racing::CountFinds(track, what);
+			return std::to_string(c.Found) + " OF " + std::to_string(c.Total) + (Racing::MapComplete(track) ? "  -  MAP COMPLETE: NEW PAINT IN THE GARAGE" : "");
+		};
+
+		for (const Racing::SmashHit& hit : smash.Update(*this, course->Scenery, race, dt))
+		{
+			const bool mine = hit.Car == race.PlayerIndex();
+			const bool board = hit.Kind == Racing::LooseKind::Board;
+
+			if (mine && Racing::RaceLogLevel() > 0)
+			{
+				std::cout << "[Racing] smashed " << static_cast<int>(hit.Kind) << (board ? " billboard " + std::to_string(hit.Board) : "") << " at " << race.Time() << '\n';
+			}
+
+			if (glm::distance(hit.At, camera.Position()) < 160.0f)
+			{
+				Racing::SceneryBurst dust;
+				dust.Kind = Racing::SceneryBurst::Dust;
+				dust.Position = hit.At;
+				dust.Velocity = hit.Velocity * 0.45f + glm::vec3(0.0f, 1.5f, 0.0f);
+				dust.Size = board ? 0.9f : 0.6f;
+				fx.Show(dust);
+				audio.Smashed(hit.At, hit.Kind, mine);
+			}
+
+			if (mine)
+			{
+				// Every one is worth boost, and one after another is worth more.
+				smashRun = race.Time() - smashedAt < 2.5f ? smashRun + 1 : 1;
+				smashedAt = race.Time();
+				race.Player().AddBoost(board ? 0.15f : 0.05f + 0.01f * static_cast<float>(std::min(smashRun - 1, 5)));
+
+				if (!board)
+				{
+					hud.Found(smashRun > 1 ? "SMASH x" + std::to_string(smashRun) : "SMASH!", "+BOOST", false);
+				}
+			}
+
+			if (mine && board)
+			{
+				const bool first = Racing::MarkFound(track, Racing::Find::Board, hit.Board);
+				hud.Found("BILLBOARD SMASHED", first ? count(Racing::Find::Board) : "+BOOST", first);
+			}
+		}
+
+		for (const Racing::TargetHit& hit : std::exchange(targetHits, {}))
+		{
+			const bool first = Racing::MarkFound(track, Racing::Find::Target, hit.Spot);
+			race.Player().Boost = std::min(race.Player().Boost + 0.15f, 1.0f);
+			hud.Found("SIGNATURE TAKEDOWN", hit.Name + (first ? "  -  " + count(Racing::Find::Target) : ""), first);
+		}
+
+		if (std::exchange(jumpLanded, false) && Racing::MarkFound(track, Racing::Find::Jump, 0))
+		{
+			hud.Found("BIG JUMP LANDED", count(Racing::Find::Jump), true);
+		}
+	}
+
+	void RacingRace::BurnThings()
+	{
+		// The nearest of what burns all race long.
+		constexpr float InSight = 240.0f;
+		constexpr std::size_t Most = 14;
+		const glm::vec3 eye = camera.Position();
+		std::vector<std::pair<float, std::size_t>> near;
+		const auto& fires = course->Scenery.Extras().Fires;
+
+		for (std::size_t k = 0; k < fires.size(); ++k)
+		{
+			if (const float d = glm::distance(eye, glm::vec3(fires[k])); d < InSight)
+			{
+				near.push_back({ d, k });
+			}
+		}
+
+		std::sort(near.begin(), near.end());
+		near.resize(std::min(near.size(), Most));
+
+		for (const auto& [distance, k] : near)
+		{
+			const glm::vec4& fire = fires[k];
+			fx.Flame(glm::vec3(fire), fire.w, fire.w * 0.42f, static_cast<float>(k) * 5.7f, 1.15f);
+
+			if (k % 3 == 0)
+			{
+				fx.BlackSmoke(glm::vec3(fire) + glm::vec3(0.0f, fire.w * 0.7f, 0.0f), fire.w * 4.0f, fire.w * 0.5f, 0.8f, static_cast<float>(k) * 3.1f);
+			}
+		}
+	}
+
+	void RacingRace::PlayStunts(float dt)
+	{
+		constexpr float Over = 10.0f;
+		const Racing::Track& track = *course->Road;
+		const RaceCar& me = race.Player();
+
+		if (stunt >= 0)
+		{
+			stuntClock += dt;
+
+			if (stuntClock > Over)
+			{
+				stunt = -1;
+			}
+		}
+
+		if (me.Location.Valid && me.Location.Path == 0 && !me.Wrecked && (stunt < 0 || stuntClock < 0.0f))
+		{
+			const auto& stunts = track.GetStunts();
+
+			for (std::size_t k = 0; k < stunts.size(); ++k)
+			{
+				const float length = track.GetLength();
+				const float left = std::fmod(stunts[k].Lip - me.Location.Along + length, length);
+				// Nobody comes over the lip slower than this (the run-up sees to it).
+				const float clock = -left / std::max(me.ForwardSpeed, 52.0f);
+
+				const float start = course->Scenery.ShowStart(static_cast<int>(k)) - 0.3f;
+
+				if (clock > start)
+				{
+					// Always from its beginning: whoever is there late (or starts here again after a
+					// crash) sees it hurry, never stand in the middle of the sky at once.
+					stuntClock = stunt < 0 ? start : stuntClock + dt * (std::clamp(1.0f + (clock - stuntClock) * 1.6f, 0.3f, 4.0f) - 1.0f);
+					stunt = static_cast<int>(k);
+				}
+			}
+		}
+
+		if (stunt >= 0)
+		{
+			course->Scenery.Show(stunt, stuntClock);
+
+			// racing_film: eight pictures of the show as the player sees it.
+			constexpr float Moments[] = { -1.6f, -0.9f, -0.3f, 0.08f, 0.22f, 0.4f, 0.6f, 0.8f, 1.3f };
+
+			if (const std::string& to = Racing::FilmFolder(); !to.empty() && filmed <= static_cast<int>(std::size(Moments)))
+			{
+				if (filmed == static_cast<int>(std::size(Moments)))
+				{
+					filmed = stuntClock > 1.6f ? filmed + 1 : filmed;
+
+					if (stuntClock > 1.6f)
+					{
+						DispatchCommand("quit");
+					}
+				}
+				else if (stuntClock >= Moments[filmed])
+				{
+					DispatchCommand("capture " + to + "_" + std::to_string(filmed++) + ".ppm");
+				}
+			}
+		}
+
+		for (const Racing::SceneryBurst& burst : course->Scenery.TakeBursts())
+		{
+			fx.Show(burst);
+			audio.Show(burst);
+		}
+	}
+
 	void RacingRace::CarEffects(float dt)
 	{
 		const glm::vec3 eye = camera.Position();
@@ -424,6 +786,31 @@ namespace Game
 			}
 
 			car.GlassBits.clear();
+		}
+
+		// Boost flames sit on the body as it is shown (leaning on its springs), pipe by pipe.
+		for (std::size_t i = 0; i < race.Cars().size(); ++i)
+		{
+			const RaceCar& car = race.Cars()[i];
+			const bool near = !car.Eliminated && !car.Wrecked && glm::distance(car.Position, eye) < 160.0f;
+
+			if (GetRegistry().valid(car.BodyEntity))
+			{
+				const auto& shown = GetRegistry().get<Engine::Transform>(car.BodyEntity);
+
+				// A little haze right behind the pipes, most when they burn.
+				if (near && Graphics::EffectsLevel() > 0 && glm::distance(car.Position, eye) < 60.0f)
+				{
+					const glm::vec3 back = shown.GetRotation() * glm::vec3(0.0f, 0.0f, 1.0f);
+
+					for (const glm::vec3& pipe : PipesOf(car))
+					{
+						fx.Heat(shown.GetPosition() + shown.GetRotation() * pipe + back * 0.22f + glm::vec3(0.0f, 0.05f, 0.0f), car.Boosting ? 0.30f : 0.22f, car.Boosting ? 0.35f : 0.2f);
+					}
+				}
+
+				fx.BoostFlame(*this, static_cast<int>(i), PipesOf(car), shown.GetPosition(), shown.GetRotation(), near && car.Boosting, eye, dt);
+			}
 		}
 
 		for (const RaceCar& car : race.Cars())
@@ -452,11 +839,6 @@ namespace Game
 				}
 			}
 
-			if (car.Boosting && !car.Wrecked)
-			{
-				fx.BoostFlame(car.Position - forward * (car.Tuning.HalfExtents.z + 0.15f) - car.Up() * car.Tuning.HalfExtents.y * 0.3f, -forward, dt);
-			}
-
 			if (car.JustLanded && car.LastAirTime > 0.3f)
 			{
 				fx.Sparks(car.Position - car.Up() * car.Tuning.HalfExtents.y, glm::vec3(0.0f, 0.4f, 0.0f) - forward, 0.4f);
@@ -466,12 +848,41 @@ namespace Game
 
 	void RacingRace::Update(double dt)
 	{
+		const Graphics::FrameScope graphics(*this);
+		const float realDt = static_cast<float>(GetTime().RealDelta);
+		ScreenSwipe::Update(*this, realDt);
+
 		if (!started)
 		{
+			if (++shownFor >= 3 && (reel.Complete() || shownFor > 20))
+			{
+				ScreenSwipe::Arrive(*this);
+			}
+
+			const float reelDt = std::min(realDt, 0.05f);
+			Music().Update();
+			input.Poll(*this, realDt);
+
+			if (input.Pressed(Pad::Skip))
+			{
+				Music().Skip();
+			}
+
+			if (input.Pressed(Pad::SongPrev))
+			{
+				Music().Previous();
+			}
+
+			reel.Update(*this, reelDt, true);
+			Load(reelDt);
 			return;
 		}
 
-		const float realDt = static_cast<float>(GetTime().RealDelta);
+		if (arriving > 0 && --arriving == 0)
+		{
+			ScreenSwipe::Arrive(*this);
+		}
+
 		const float simDt = static_cast<float>(dt);
 		const bool paused = pause.Update(*this);
 		input.Poll(*this, realDt);
@@ -502,6 +913,11 @@ namespace Game
 			{
 				race.Detonate();
 			}
+		}
+
+		if (Racing::TakeWreck())
+		{
+			race.WreckPlayer(*this);
 		}
 
 		// Crash breaker: B sets the wreck off, Y (also the next-song button) respawns.
@@ -539,14 +955,19 @@ namespace Game
 		}
 
 		race.Present(*this, static_cast<float>(GetTime().Alpha), simDt);
+		BurnThings();
 		CarEffects(simDt);
+		wreckFires.Update(*this, race, fx, camera.Position(), simDt);
+		SmashThings(simDt);
 		raceLook.Update(*this, simDt);
+		PlayStunts(simDt);
+		course->Scenery.Animate(*this, simDt);
 		fx.Update(simDt, camera.Position());
 		drivers.Update(*this, simDt);
 
 		const RaceCar& me = race.Player();
 		const float air = me.Grounded || me.Wrecked ? 0.0f : std::clamp((me.AirTime - 0.06f) / 0.12f, 0.0f, 1.0f);
-		audio.Update(realDt, race, camera.Enclosure(), air, camera.SlowMotion());
+		audio.Update(realDt, race, camera.Position(), camera.Enclosure(), air, camera.SlowMotion());
 
 		const auto shot = camera.GetShot();
 		const bool cinematic = shot == RaceCamera::Shot::Crash || shot == RaceCamera::Shot::Takedown || shot == RaceCamera::Shot::Finish;
@@ -558,21 +979,45 @@ namespace Game
 		{
 			std::cout << "[Racing] TIMEOUT after " << race.RaceTime() << " s, place " << race.Player().Place << '\n';
 			leaving = true;
-			DispatchCommand("load RacingPodium Podium");
+			ScreenSwipe::Go(*this, "load RacingPodium Podium");
 		}
 
 		// The results, then the podium.
 		if (hud.ResultsShown() && !leaving)
 		{
-			LogResults();
 			resultsFor += realDt;
 			const bool autopilot = race.GetSession().Autopilot;
 
 			if ((resultsFor > 0.6f && input.Pressed(Pad::Confirm)) || (autopilot && resultsFor > 5.0f) || resultsFor > 45.0f)
 			{
-				leaving = true;
 				RaceAudio::PlayUi(GetAudio(), RaceSound::Select);
-				DispatchCommand("load RacingPodium Podium");
+				race.SettleResults();
+				LogResults();
+				Session& session = CurrentSession();
+
+				if (session.Cup.On && !hud.CupShown() && !session.Cup.Last())
+				{
+					// The points first.
+					ScoreRace(session);
+					hud.ShowCup();
+					resultsFor = 0.0f;
+				}
+				else if (session.Cup.On && !session.Cup.Last())
+				{
+					leaving = true;
+					NextRace(session);
+					ScreenSwipe::Go(*this, "load RacingRace");
+				}
+				else
+				{
+					if (session.Cup.On)
+					{
+						CrownChampion(session);
+					}
+
+					leaving = true;
+					ScreenSwipe::Go(*this, "load RacingPodium Podium");
+				}
 			}
 		}
 	}
@@ -583,6 +1028,12 @@ namespace Game
 
 		if (!started)
 		{
+			// Behind the loading screen the grid settles on its springs.
+			if (stage > Stage::Traffic)
+			{
+				race.FixedStep(*this, static_cast<float>(GetTime().FixedDelta), {});
+			}
+
 			return;
 		}
 
@@ -593,19 +1044,41 @@ namespace Game
 
 	int RacingRace::Exit()
 	{
+		if (auto* render = GetRenderServices(); render && render->Ui && !started)
+		{
+			LoadingCard::Hold(*render->Ui, false);
+		}
+
+		reel.Destroy(*this);
+
+		if (started)
+		{
+			hud.Destroy(*this);
+			camera.Release(*this);
+			audio.Stop();
+			raceLook.Remove(*this);
+		}
+
 		started = false;
-		hud.Destroy(*this);
-		camera.Release(*this);
-		audio.Stop();
+		smash.Stop(*this);
 		drivers.Stop(*this);
+		wreckFires.Clear(*this);
 		fx.Stop(*this);
 		race.Stop(*this);
-		raceLook.Remove(*this);
-		scenery.Destroy(*this);
+
+		if (course)
+		{
+			course->Scenery.Destroy(*this);
+		}
+
 		pause.Reset();
 		look.Leave(*this);
-		// The race holds a pointer to the track; it goes last.
-		track.reset();
+		// The race holds a pointer to the track; it goes last (and stays loaded, for a restart).
+		if (course)
+		{
+			CourseLoader::Keep(std::move(course));
+		}
+
 		return 0;
 	}
 

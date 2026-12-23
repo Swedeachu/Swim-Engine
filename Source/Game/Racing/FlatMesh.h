@@ -4,10 +4,12 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
-// Low-poly, flat-shaded meshes textured from a palette atlas: a 16 x 16 grid of swatches,
+// Meshes built from triangles (flat, or smoothed across gentle edges) textured from a palette atlas: a 16 x 16 grid of swatches,
 // each a small grimy texture (dirty paint, scratched chrome, rust, bark, streaked glass), and
 // every face samples a patch of its swatch. One atlas and one material colour a whole car
 // (or a whole prop set), the way cars of the PS2 era were textured.
@@ -45,7 +47,19 @@ namespace Game::Racing
 		SwAccent,
 		SwCarbon,
 		SwFlame,
-		SwCount
+		SwDuo,		 // The second colour of a car that always has two (the Interceptor's doors).
+		SwBadge,	 // Its shield.
+		SwLivery,	 // Body panels under accents: SwLivery + (LiveryBits - 1) says which patterns run over them.
+		SwCount = SwLivery + 15
+	};
+
+	// The accent patterns cut into a car's paint; the palette shows some and not others (CarAccents).
+	enum LiveryBits : std::uint8_t
+	{
+		LiveryFactory = 1,
+		LiveryStripes = 2,
+		LiveryFlash = 4,
+		LiveryTwoTone = 8,
 	};
 
 	glm::vec2 SwatchUv(int swatch);
@@ -66,6 +80,9 @@ namespace Game::Racing
 
 		// a b c d around the quad; with `outward` it is turned to face that way.
 		void Quad(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, const glm::vec3& d, int swatch, const glm::vec3* outward = nullptr);
+
+		// The same with a normal at each corner: rolling ground, distant hills.
+		void QuadSmooth(const std::array<glm::vec3, 4>& p, const std::array<glm::vec3, 4>& n, int swatch);
 
 		// A quad shrunk toward its centre by `inset` (fraction) and lifted `lift` metres along
 		// its normal: windows over painted frames, stripes, decals.
@@ -98,6 +115,20 @@ namespace Game::Racing
 		// Flat normals again after positions moved (crumpling).
 		void RecomputeNormals();
 
+		// Averages normals across edges gentler than the crease angle: curved bodywork, tyres,
+		// anything that should not show its facets.
+		void SmoothNormals(float creaseDegrees);
+
+		// Paints a shape onto the surface: every triangle `swatchFor` gives another swatch is cut along
+		// the outline and only the part inside changes. Nothing is laid on top, so nothing flickers,
+		// and the shading stays as it was. `shape`: convex; `flat` lays a point onto its plane.
+		void Recolour(const std::vector<glm::vec2>& shape, const std::function<glm::vec2(const glm::vec3&)>& flat,
+			const std::function<int(const Vertex* triangle)>& swatchFor);
+
+		// After the last Recolour: triangles left whole beside cut ones get the cut's corners too, or
+		// light shows through the hairline between them.
+		void CloseSeams();
+
 		// Mirror of every triangle across x = 0 (for symmetric parts built on one side).
 		void MirrorX();
 
@@ -116,6 +147,7 @@ namespace Game::Racing
 	  private:
 		std::vector<Vertex> vertices;
 		std::vector<bool> smooth; // Per triangle: keep the given normals.
+		std::vector<glm::vec3> cuts; // Corners Recolour made on edges.
 	};
 
 	// Rotation that turns +X to `x` and +Y toward `y` (both need not be unit).

@@ -1,4 +1,5 @@
 #include "Game/Racing/RaceAi.h"
+#include "Game/Racing/RaceCommands.h"
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -118,7 +119,7 @@ namespace Game::Racing
 		// Corners were taken at 75-95% of the layout speed while the cars grip ~3.9 g (the
 		// layouts assume 2.4 g), so the player left every rival behind in the bends. Now at
 		// or above the layout speed, and quicker still while the rubber band pushes it on.
-		const float push = std::clamp(self.GetPace(), 0.9f, 1.15f);
+		const float push = std::clamp(self.GetPace(), 0.92f, 1.22f);
 		const float limit = (0.98f + 0.18f * style.Skill) * grip * push * (style.SafeAutopilot ? 0.86f : 1.0f);
 		const float decel = 20.0f * (0.75f + 0.25f * style.Skill);
 		float best = 1e9f;
@@ -157,7 +158,7 @@ namespace Game::Racing
 			if (branch > 0 && branch != decidedBranch)
 			{
 				decidedBranch = branch;
-				plannedPath = Random() < style.ShortcutChance ? branch : 0;
+				plannedPath = Random() < style.ShortcutChance || RamTest() == 5 ? branch : 0;
 			}
 
 			if (decidedBranch > 0)

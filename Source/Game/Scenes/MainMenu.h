@@ -4,8 +4,12 @@
 #include "Engine/Systems/Audio/SceneAudio.h"
 #include "Engine/Systems/Scene/SceneLook.h"
 
+#include "Engine/Systems/UI/UiDocument.h"
+
 #include <entt/entt.hpp>
 
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace Game
@@ -35,6 +39,14 @@ namespace Game
 		Engine::SceneAudio sounds;
 		std::vector<entt::entity> rings;
 		float time = 0.0f;
+		// A game picked but not ready to show anything yet: the menu stays, alive, until it is.
+		int shownFor = 0;	  // Frames.
+		bool leaving = false; // On the way.
+		int pending = -1;
+		std::shared_ptr<Swim::UI::UiDocument> menu;
+		std::vector<Swim::UI::UiNodeId> kinds;
+
+		void Pick(std::size_t demo);
 
 	};
 

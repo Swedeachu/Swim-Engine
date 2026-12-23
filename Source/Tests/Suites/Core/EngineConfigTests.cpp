@@ -106,6 +106,26 @@ SWIM_TEST("Core.EngineConfig", "WindowAndPresentationOptions")
 	SWIM_CHECK(!Parse({ "SwimEngine", "--vsync=maybe" }).IsValid());
 }
 
+SWIM_TEST("Core.EngineConfig", "StartupFilmOption")
+{
+	const auto usual = Parse({ "SwimEngine" });
+	SWIM_CHECK(!usual.Config.StartupFilm.empty());
+	SWIM_CHECK(!usual.Config.StartupFilmGiven);
+
+	const auto off = Parse({ "SwimEngine", "--intro=off" });
+	SWIM_REQUIRE(off.IsValid());
+	SWIM_CHECK(off.Config.StartupFilm.empty());
+
+	const auto on = Parse({ "SwimEngine", "--intro", "on" });
+	SWIM_REQUIRE(on.IsValid());
+	SWIM_CHECK(on.Config.StartupFilmGiven);
+	SWIM_CHECK(on.Config.StartupFilm == usual.Config.StartupFilm);
+
+	const auto other = Parse({ "SwimEngine", "--intro=Films/Mine.mp4" });
+	SWIM_CHECK(other.Config.StartupFilm == "Films/Mine.mp4");
+	SWIM_CHECK(!Parse({ "SwimEngine", "--intro" }).IsValid());
+}
+
 SWIM_TEST("Core.EngineConfig", "AutomationOptions")
 {
 	const auto result =

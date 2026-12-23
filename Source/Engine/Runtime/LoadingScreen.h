@@ -3,8 +3,10 @@
 #include "Engine/Systems/UI/UiDocument.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Engine
@@ -51,6 +53,17 @@ namespace Engine
 		// screens never shows this one's ring and title).
 		static void AddPlainScene(std::string scene) { PlainScenes().push_back(std::move(scene)); }
 
+		// A game's own loading screen, for the scenes it is added for, coming or going: the
+		// game draws it (an overlay of its own, below this one), this one shows nothing and
+		// only says how much of it there is, every frame until it is gone (0): 1 covers
+		// everything while the scenes switch. `scene` is the one being loaded. Owner thread.
+		using Cover = std::function<void(UiRuntime& ui, const std::string& scene, float shown)>;
+
+		static void AddCoveredScene(std::string scene, Cover cover);
+
+		// The next load does not fade in over the scene: a game has hidden it already.
+		static void CoverAtOnce() { atOnce = true; }
+
 	  private:
 
 		enum class State
@@ -91,6 +104,7 @@ namespace Engine
 		int steady = 0;		   // Frames in a row that took no longer than they should.
 		bool plain = false;
 		static inline bool plainNext = false;
+		static inline bool atOnce = false;
 
 		static std::vector<std::string>& PlainScenes()
 		{
@@ -99,6 +113,13 @@ namespace Engine
 		}
 
 		static bool IsPlainScene(const std::string& scene);
+
+		static std::vector<std::pair<std::string, Cover>>& Covers();
+
+		static const Cover* FindCover(const std::string& scene);
+
+		const Cover* cover = nullptr; // Drawn instead of this one's own page.
+		std::string covering;		  // What is being loaded, for the cover.
 
 	};
 

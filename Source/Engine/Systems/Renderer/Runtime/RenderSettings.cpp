@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace Engine
 {
@@ -33,7 +34,30 @@ namespace Engine
 			Temperature == 0.0f && Tint == 0.0f && Saturation == 1.0f && Vibrance == 0.0f && Contrast == 1.0f && all(ShadowTint, 0.0f) &&
 			all(MidTint, 0.0f) && all(HighlightTint, 0.0f) && Shoulder == 0.0f && (LutBlend == 0.0f || !Lut) && Grain == 0.0f &&
 			Sharpen == 0.0f && RetroPixel <= 1.0f && Scanlines == 0.0f && ColorLevels == 0 && Downscale <= 1.0f &&
-			Composite == 0.0f;
+			Composite == 0.0f && Crisp == 0.0f && PhosphorMask == 0.0f && Curve == 0.0f && DotCrawl == 0.0f && ScanPitch == 0.0f;
+	}
+
+	void RenderSettings::ResetEnvironment()
+	{
+		RenderSettings fresh;
+		// Whether the fog is drawn by the surfaces or over the screen is how, not what.
+		Ambient = fresh.Ambient;
+		MinimumLight = fresh.MinimumLight;
+		SurfaceFog = fresh.SurfaceFog;
+		SurfaceFogIntoSky = fresh.SurfaceFogIntoSky;
+		Rain = fresh.Rain;
+		SkyBackground = fresh.SkyBackground;
+		SkyCubemapIntensity = fresh.SkyCubemapIntensity;
+		ClearColor = fresh.ClearColor;
+		Sky = fresh.Sky;
+		SkyBackgroundGround = fresh.SkyBackgroundGround;
+		SkyClouds = fresh.SkyClouds;
+		EnvironmentIntensity = fresh.EnvironmentIntensity;
+		EnvironmentRotation = fresh.EnvironmentRotation;
+		ScreenSpace.Fog = fresh.ScreenSpace.Fog;
+		Post = fresh.Post;
+		Effects = fresh.Effects;
+		Grade = std::move(fresh.Grade);
 	}
 
 	void RenderSettings::Sanitize()
@@ -84,6 +108,7 @@ namespace Engine
 		clampFinite(fx.Fade, 0.0f, 1.0f, 0.0f);
 		clampFinite(fx.Vignette, 0.0f, 1.0f, 0.0f);
 		clampFinite(fx.Letterbox, 0.0f, 1.0f, 0.0f);
+		clampFinite(fx.PictureAspect, 0.0f, 10.0f, 0.0f);
 		clampFinite(fx.LetterboxAspect, 0.1f, 10.0f, 2.39f);
 		clampFinite(fx.Glow, 0.0f, 1.0f, 0.0f);
 		clampFinite(fx.GlowRadius, 0.0f, 1.0f, 0.5f);
@@ -136,6 +161,11 @@ namespace Engine
 		clampFinite(g.Scanlines, 0.0f, 1.0f, 0.0f);
 		clampFinite(g.Downscale, 1.0f, 8.0f, 1.0f);
 		clampFinite(g.Composite, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.Crisp, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.PhosphorMask, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.Curve, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.DotCrawl, 0.0f, 1.0f, 0.0f);
+		clampFinite(g.ScanPitch, 0.0f, 32.0f, 0.0f);
 		g.ColorLevels = g.ColorLevels == 1u ? 0u : std::min(g.ColorLevels, 256u);
 
 		{
@@ -171,6 +201,9 @@ namespace Engine
 			clampFinite(a, 0.0f, 100.0f, 0.0f);
 		}
 
+		clampFinite(SkyClouds.Cover, 0.0f, 1.0f, 0.0f);
+		clampFinite(SkyClouds.Drift, -1.0e6f, 1.0e6f, 0.0f);
+		clampFinite(SkyClouds.Seed, -1.0e4f, 1.0e4f, 0.0f);
 		clampFinite(EnvironmentIntensity, 0.0f, 100.0f, 1.0f);
 		clampFinite(EnvironmentRotation, -100.0f, 100.0f, 0.0f);
 		clampFinite(EnvironmentRefreshSeconds, 0.0f, 3600.0f, 0.5f);

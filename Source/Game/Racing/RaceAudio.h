@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/Audio/AudioSystem.h"
+#include "Game/Racing/Byways.h"
 #include "Game/Racing/RaceDirector.h"
 
 #include <glm/glm.hpp>
@@ -97,9 +98,15 @@ namespace Game::Racing
 
 		// `tunnel` 0..1 how enclosed the camera is; `air` 0..1 how long the player has been airborne
 		// past half a second; `slow` 0..1 how deep the slow motion is.
-		void Update(float dt, const RaceDirector& race, float tunnel, float air, float slow);
+		void Update(float dt, const RaceDirector& race, const glm::vec3& listener, float tunnel, float air, float slow);
 
 		void OnEvent(const RaceEvent& event, const RaceDirector& race);
+
+		// What a stunt's show sounds like.
+		void Show(const struct SceneryBurst& burst);
+
+		// Through a stall, a stack of crates or a billboard.
+		void Smashed(const glm::vec3& position, LooseKind kind, bool mine);
 
 		// Menu blips and such on the UI bus (no effects).
 		static void PlayUi(Engine::AudioSystem* audio, const char* name, float volume = 0.7f);
@@ -113,8 +120,43 @@ namespace Game::Racing
 
 		void Shot(const char* name, float volume, float pitch = 1.0f);
 
-		void ShotAt(const char* name, const glm::vec3& position, float volume, float pitch = 1.0f);
+		// Out in the world: from there, fainter and duller with distance, and later too. `reach` is how
+		// far off it is still at full volume. Moving things pass their speed.
+		void ShotAt(const char* name, const glm::vec3& position, float volume, float pitch = 1.0f, float reach = 6.0f, const glm::vec3& velocity = glm::vec3(0.0f));
 
+		struct Moving
+		{
+			Engine::VoiceHandle Voice{};
+			glm::vec3 At{ 0.0f };
+			glm::vec3 Velocity{ 0.0f };
+			float Left = 0.0f;
+		};
+
+		// Sounds on their way here, and those whose source moves on.
+		struct Later
+		{
+			const char* Name = nullptr;
+			glm::vec3 At{ 0.0f };
+			glm::vec3 Velocity{ 0.0f };
+			float Volume = 0.0f;
+			float Pitch = 1.0f;
+			float Reach = 6.0f;
+			float In = 0.0f;
+		};
+
+		void PlayAt(const Later& sound);
+
+		std::vector<Moving> moving;
+		std::vector<Later> later;
+		glm::vec3 ear{ 0.0f };
+
+		// The same for the big bangs. A crash breaker can set off half a dozen in one frame, and added
+		// up they were many times louder than any one of them (and all of it bass): each one within a
+		// moment of the last gets less of what is left.
+		float Bang(float volume);
+
+		float bangs = 0.0f; // How much has gone off just now.
+		int breakTake = 0;
 		Engine::AudioSystem* audio = nullptr;
 		std::filesystem::path folder;
 		std::shared_ptr<Engine::AudioEffectChain> space;
@@ -136,6 +178,7 @@ namespace Game::Racing
 		float loadSmooth = 0.0f;
 		float scrapeSmooth = 0.0f;
 		bool airborne = false;
+
 		float airShot = 10.0f; // Seconds since the last take-off whoosh.
 		float tunnelSmooth = 0.0f;
 		float airSmooth = 0.0f;

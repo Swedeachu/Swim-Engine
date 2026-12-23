@@ -29,6 +29,11 @@ namespace Engine
 			flags |= desc.PixelArt && desc.PixelArtSmooth ? Pbr::FlagPixelArtSmooth : 0u;
 			flags |= desc.EmissiveShaded ? Pbr::FlagEmissiveShade : 0u;
 			flags |= desc.Unlit ? Pbr::FlagUnlit : 0u;
+			flags |= desc.Rain == SurfaceRain::World ? Pbr::FlagRainWorld : 0u;
+			flags |= desc.Rain == SurfaceRain::Body ? Pbr::FlagRainBody : 0u;
+			flags |= desc.Water ? Pbr::FlagWater : 0u;
+			flags |= desc.LandTile > 0.0f && !desc.Water && desc.Blend == MaterialBlend::Opaque ? Pbr::FlagLand : 0u;
+			flags |= desc.CarPaint && !desc.EmissiveShaded ? Pbr::FlagCarPaint : 0u;
 			return flags;
 		}
 
@@ -41,9 +46,9 @@ namespace Engine
 
 	MaterialLibrary::MaterialLibrary(Swim::Render::GpuMaterialTable& tableValue,
 		std::shared_ptr<const Swim::Render::MaterialTemplate> templateValue, Swim::Render::AssetResidencyService& residencyValue,
-		std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex, std::uint32_t pixelArtMinifiedSamplerIndex)
+		std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex, std::uint32_t pixelArtMinifiedSamplerIndex, std::uint32_t atlasSamplerIndex)
 		: table(tableValue), materialTemplate(std::move(templateValue)), residency(residencyValue), sampler(samplerIndex),
-		  pointSampler(pointSamplerIndex), pixelArtMinifiedSampler(pixelArtMinifiedSamplerIndex)
+		  pointSampler(pointSamplerIndex), pixelArtMinifiedSampler(pixelArtMinifiedSamplerIndex), atlasSampler(atlasSamplerIndex)
 	{
 		MaterialDesc fallback;
 		fallback.Name = "Default";
@@ -77,7 +82,7 @@ namespace Engine
 		parameters.RoughnessFactor = desc.Roughness;
 		parameters.NormalScale = desc.NormalScale;
 		parameters.OcclusionStrength = desc.OcclusionStrength;
-		parameters.AlphaCutoff = desc.AlphaCutoff;
+		parameters.AlphaCutoff = desc.Water ? desc.WaterFlow : desc.LandTile > 0.0f && desc.Blend == MaterialBlend::Opaque ? desc.LandTile : desc.AlphaCutoff;
 		parameters.Flags = Flags(desc);
 		return parameters;
 	}
@@ -117,16 +122,18 @@ namespace Engine
 		instance.SetFloat("RoughnessFactor", Finite(d.Roughness, 0.5f, 0, 1));
 		instance.SetFloat("NormalScale", Finite(d.NormalScale, 1, 0, 10));
 		instance.SetFloat("OcclusionStrength", Finite(d.OcclusionStrength, 1, 0, 1));
-		instance.SetFloat("AlphaCutoff", Finite(d.AlphaCutoff, 0.5f, 0, 1));
+		instance.SetFloat("AlphaCutoff", d.Water ? Finite(d.WaterFlow, 0, 0, 20) : d.LandTile > 0.0f && d.Blend == MaterialBlend::Opaque ? Finite(d.LandTile, 8, 0.1f, 1000) : Finite(d.AlphaCutoff, 0.5f, 0, 1));
 		instance.SetUint("Flags", Flags(d));
 		instance.SetFloat("GlintIntensity", Finite(d.Glint, 0, 0, 8));
 		instance.SetVector("OverlayColor",
 			std::array<float, 4>{ Finite(d.Overlay[0], 0, 0, 1), Finite(d.Overlay[1], 0, 0, 1), Finite(d.Overlay[2], 0, 0, 1),
 				Finite(d.Overlay[3], 0, 0, 1) });
-		instance.SetVector("EmissiveShade",
+		const std::array<float, 4>& effect = d.PaintEffect;
+		instance.SetVector("EmissiveShade", d.CarPaint && !d.EmissiveShaded ?
+			std::array<float, 4>{ Finite(effect[0], 0, 0, 1), Finite(effect[1], 0, 0, 1), Finite(effect[2], 0, 0, 1), Finite(effect[3], 0, 0, 1) } :
 			std::array<float, 4>{ Finite(d.EmissiveShade[0], 1, -4, 4), Finite(d.EmissiveShade[1], 0, -4, 4), Finite(d.EmissiveShade[2], 0, -4, 4),
 				Finite(d.EmissiveShade[3], 1, 0, 4) });
-		instance.SetSampler("MaterialSampler", d.PixelArt ? GetPixelArtSamplers() : (d.PointSampled ? pointSampler : sampler));
+		instance.SetSampler("MaterialSampler", d.PixelArt ? GetPixelArtSamplers() : (d.PointSampled ? pointSampler : d.Atlas && atlasSampler ? atlasSampler : sampler));
 		// A texture that is not resident yet samples the white fallback (element 0), which
 		// the shader treats as "no texture" for the base color and occlusion.
 		instance.SetTexture("BaseColorTexture", indices[0]);

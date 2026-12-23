@@ -12,9 +12,16 @@
 #include "Engine/Systems/Tooling/ToolServer.h"
 #include "Game/Racing/CarModel.h"
 #include "Game/Racing/RaceTypes.h"
+#include "Game/Racing/CourseAudit.h"
+#include "Game/Racing/SceneryProps.h"
+#include "Game/Racing/RaceCommands.h"
+#include "Game/Racing/SetPieceModels.h"
+#include "Game/Racing/Byways.h"
+#include "Game/Racing/CourseFile.h"
 #include "Game/Racing/Track.h"
 #include "Game/Racing/TrackMap.h"
 #include "Game/Racing/TrackScenery.h"
+#include "Game/Racing/ZFightCheck.h"
 
 #include <glm/gtc/constants.hpp>
 
@@ -157,9 +164,9 @@ namespace
 		static std::map<int, std::unique_ptr<Track>> tracks;
 		static std::map<int, double> times;
 
-		if (index < 0 || index >= TrackCount)
+		if (index < 0 || index >= CourseCount)
 		{
-			throw ToolError("track must be 0.." + std::to_string(TrackCount - 1));
+			throw ToolError("track must be 0.." + std::to_string(CourseCount - 1) + " (10 and up: the other route)");
 		}
 
 		auto& slot = tracks[index];
@@ -168,7 +175,7 @@ namespace
 		{
 			const auto start = std::chrono::steady_clock::now();
 			slot = std::make_unique<Track>();
-			slot->Generate(GetTrackTheme(index));
+			slot->Generate(GetCourse(index));
 			times[index] = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		}
 
@@ -254,14 +261,13 @@ namespace
 					static_cast<float>(oy) + static_cast<float>(size) * 0.5f - w[k].y * scale);
 			}
 
-			const glm::vec3 nw = glm::normalize(glm::vec3(v[0]->Normal[0], v[0]->Normal[1], v[0]->Normal[2]));
+			const auto normal = [&](int k) { return glm::vec3(v[k]->Normal[0], v[k]->Normal[1], v[k]->Normal[2]); };
 
-			if ((view * nw).z > 0.05f)
+			if ((view * (normal(0) + normal(1) + normal(2))).z > 0.4f)
 			{
 				continue;
 			}
 
-			const float lambert = std::max(0.0f, glm::dot(nw, light)) * 0.9f + 0.22f + 0.1f * nw.y;
 			const float area = Edge(s[0], s[1], s[2]);
 
 			if (std::abs(area) < 1e-6f)
@@ -297,6 +303,8 @@ namespace
 					}
 
 					depth = z;
+					const glm::vec3 nw = glm::normalize(normal(0) * a + normal(1) * b + normal(2) * g + glm::vec3(0.0f, 1e-5f, 0.0f));
+					const float lambert = std::max(0.0f, glm::dot(nw, light)) * 0.9f + 0.22f + 0.1f * nw.y;
 					glm::vec3 color(0.6f);
 					float rough = 0.6f;
 					glm::vec3 emissive(0.0f);
@@ -841,7 +849,7 @@ namespace
 				{ "save", Prop("string", "Also write the PNG here") } }),
 			[](const Json& args)
 			{
-				const int index = std::clamp(IntArg(args, "track", 0), 0, TrackCount - 1);
+				const int index = std::clamp(IntArg(args, "track", 0), 0, CourseCount - 1);
 				const Track& track = CachedTrack(index);
 				TrackScenery terrain;
 				terrain.BuildTerrain(track);
@@ -939,40 +947,28 @@ namespace
 				return out;
 			} });
 
-		server.Register({ "racing_validate", "Generates all 10 tracks and reports each one's summary and any problems (overlaps, shortcut ends that miss the road, very steep grades, tight corners).",
+		server.Register({ "racing_validate", "Generates all 10 tracks and checks each against the course rules: corners, grades, landings, shortcuts, roads through each other, land over the road, and anything floating or standing in the lanes.",
 			Schema({}),
 			[](const Json&)
 			{
 				Json out = Json::MakeArray();
 
-				for (int i = 0; i < TrackCount; ++i)
+				for (int i = 0; i < CourseCount; ++i)
 				{
 					Json stats = TrackStats(i, true);
 					Json warnings = Json::MakeArray();
 
-					if (stats["maxGradePercent"].AsNumber() > 14.0)
+					// The same rules as the audit and the tests.
+					CourseReport report = AuditCourse(CachedTrack(i));
 					{
-						warnings.Push("steep: " + std::to_string(static_cast<int>(stats["maxGradePercent"].AsNumber())) + "% grade");
+						TrackScenery land;
+						land.Inspect(CachedTrack(i));
+						AuditScenery(CachedTrack(i), land, report);
 					}
 
-					if (stats["tightestRadius"].AsNumber() < 22.0)
+					for (const std::string& problem : report.Problems)
 					{
-						warnings.Push("tight corner: radius " + std::to_string(static_cast<int>(stats["tightestRadius"].AsNumber())) + " m");
-					}
-
-					const Json& shortcuts = stats["shortcuts"];
-
-					for (std::size_t b = 0; b < shortcuts.Size(); ++b)
-					{
-						if (shortcuts[b]["entryGap"].AsNumber() > 6.0 || shortcuts[b]["exitGap"].AsNumber() > 6.0)
-						{
-							warnings.Push("shortcut " + std::to_string(b + 1) + " ends miss the road");
-						}
-					}
-
-					if (stats["problems"].Size() > 0)
-					{
-						warnings.Push(std::to_string(stats["problems"].Size()) + " overlap(s)");
+						warnings.Push(problem);
 					}
 
 					Json row = Json::MakeObject();
@@ -1071,9 +1067,10 @@ namespace
 			} });
 
 		server.Register({ "racing_mesh",
-			"Inspects one procedural mesh: kind body | wreck | wheel | wheel_rear | debris | trophy (style for car parts, index for debris 0-5 and "
+			"Inspects one procedural mesh: kind body | wreck | wheel | wheel_rear | debris | trophy, or an actor of the "
+			"stunt jumps: shark | airliner | biplane | tentacle | commuter | lorry | tanker | railcar (style for car parts, index for debris 0-5 and "
 			"trophy 0-2). Returns triangles, bounds, surface area, degenerate faces, open edges and swatches used, with four shaded views.",
-			Schema({ { "kind", Prop("string", "body, wreck, wheel, wheel_rear, debris or trophy") }, { "style", Prop("string", "Body style name") },
+			Schema({ { "kind", Prop("string", "body, wreck, wheel, wheel_rear, debris, trophy, shark, airliner, biplane, tentacle, commuter, lorry, tanker or railcar") }, { "style", Prop("string", "Body style name") },
 				{ "car", Prop("integer", "Car type 0-9 (instead of style)") }, { "index", Prop("integer", "Debris or trophy index") },
 				{ "save", Prop("string", "Also write the PNG here") } }),
 			[](const Json& args)
@@ -1105,16 +1102,17 @@ namespace
 				{
 					mesh = BuildTrophy(std::clamp(index, 0, 2) == 0 ? SwGold : (index == 1 ? SwSilver : SwBronze));
 				}
-				else
+				else if (mesh = SetPieceModel(kind.c_str()); mesh.TriangleCount() == 0)
 				{
 					throw ToolError("Unknown kind '" + kind + "'");
 				}
 
-				const PaletteImages palette = MakeCarPalette(paint, StripeOf(paint), false);
+				const bool piece = SetPieceModel(kind.c_str()).TriangleCount() > 0;
+				const PaletteImages palette = piece ? MakeEnvPalette(GetTrackTheme(0)) : MakeCarPalette(paint, StripeOf(paint), false);
 				Json out = Json::MakeObject();
 				out["kind"] = kind;
 				out["mesh"] = MeshStats(mesh);
-				AttachImage(out, FourViews(mesh, &palette, 320), StringArg(args, "save"));
+				AttachImage(out, FourViews(mesh, &palette, std::clamp(IntArg(args, "size", 320), 128, 1024)), StringArg(args, "save"));
 				return out;
 			} });
 
@@ -1132,7 +1130,7 @@ namespace
 				{ "save_dir", Prop("string", "Keep the PNGs in this folder (default: a temp folder)") } }),
 			[](const Json& args)
 			{
-				const int track = std::clamp(IntArg(args, "track", 0), 0, TrackCount - 1);
+				const int track = std::clamp(IntArg(args, "track", 0), 0, CourseCount - 1);
 				std::string mode = StringArg(args, "mode");
 				mode = mode.empty() ? "race" : mode;
 				const std::string scene = StringArg(args, "scene");
@@ -1188,7 +1186,7 @@ namespace
 				}
 				else if (scene == "loading")
 				{
-					arguments.push_back("load RacingLoading");
+					arguments.push_back("load RacingRace");
 				}
 				else if (scene == "podium")
 				{
@@ -1278,10 +1276,154 @@ namespace
 			} });
 	}
 
+	// "audit [folder] [track...]": every rule of CourseAudit.h, and a map of each course with its
+	// corners marked (their places in corners.txt).
+	int RunAudit(const std::vector<std::string>& args)
+	{
+		const std::filesystem::path folder = args.empty() ? std::filesystem::path() : std::filesystem::path(args[0]);
+		std::vector<int> which;
+
+		for (std::size_t i = 1; i < args.size(); ++i)
+		{
+			which.push_back(std::atoi(args[i].c_str()));
+		}
+
+		int wrong = 0;
+		std::string places;
+
+		for (int i = 0; i < CourseCount; ++i)
+		{
+			if (!which.empty() && std::find(which.begin(), which.end(), i) == which.end())
+			{
+				continue;
+			}
+
+			const Track& track = CachedTrack(i);
+			CourseReport report = AuditCourse(track);
+			{
+				TrackScenery land;
+				land.Inspect(track);
+				AuditScenery(track, land, report);
+			}
+			std::printf("%d %-22s lap %.0f m, straight %.0f, tightest %.0f, grade %.1f %%, landing %.0f, shortcuts save", i, track.GetTheme().Name, report.Length,
+				report.LongestStraight, report.TightestRadius, report.SteepestGrade, report.ShortestLanding);
+
+			for (const float saving : report.ShortcutSaving)
+			{
+				std::printf(" %.0f", saving);
+			}
+
+			std::printf("\n");
+
+			// Where the jumps are: what a course file needs to put a gorge or a railway under one.
+			for (const CourseJump& jump : track.GetDesign().Jumps)
+			{
+				const float at = track.AlongCorner(jump.At);
+				const TrackFrame lip = track.Sample(0, at);
+				std::printf("  jump %.2f at %.0f m: (%.0f, %.0f) height %.1f, heading (%.2f, %.2f), %s\n", jump.At, at, lip.Position.x, lip.Position.z, lip.Position.y,
+					lip.Forward.x, lip.Forward.z, jump.Gap > 0.0f ? jump.Piece.c_str() : "no gap");
+			}
+
+			for (const std::string& problem : report.Problems)
+			{
+				std::printf("    %s\n", problem.c_str());
+				++wrong;
+			}
+
+			if (!folder.empty())
+			{
+				TrackMapOptions options;
+				options.Size = 900;
+				options.RacingLine = true;
+				const TrackImage map = RenderTrackMap(track, options);
+				Swim::Tooling::Image image;
+				image.Width = static_cast<std::uint32_t>(map.Width);
+				image.Height = static_cast<std::uint32_t>(map.Height);
+				image.Rgba = map.Rgba;
+				Swim::Tooling::WritePng(folder / ("map" + std::to_string(i) + ".png"), image);
+				const TrackMapTransform to = MakeTrackMapTransform(track, options.Size);
+
+				for (std::size_t k = 0; k < track.GetDesign().Corners.size(); ++k)
+				{
+					const glm::vec2 at = to.ToPixel({ track.GetDesign().Corners[k].At.x, 0.0f, track.GetDesign().Corners[k].At.y });
+					places += std::to_string(i) + " " + std::to_string(k) + " " + std::to_string(at.x) + " " + std::to_string(at.y) + "\n";
+				}
+			}
+		}
+
+		if (!folder.empty())
+		{
+			std::ofstream(folder / "corners.txt") << places;
+		}
+
+		return wrong ? 1 : 0;
+	}
+
+	// Every car, whole and wrecked: faces of two colours in one plane (they flicker).
+	int RunFlicker()
+	{
+		static const char* const Names[] = { "hatch", "coupe", "muscle", "super", "hot rod", "monster", "pickup", "rally", "grand tourer", "interceptor", "sedan", "van", "bus", "truck", "taxi" };
+		int wrong = 0;
+
+		for (int i = 0; i < static_cast<int>(BodyStyle::Count); ++i)
+		{
+			const auto style = static_cast<BodyStyle>(i);
+			const FlatMesh body = BuildCarBody(style, true);
+			const auto fights = FindZFights(body);
+			std::printf("%-13s %6zu triangles, %zu places\n", Names[i], body.TriangleCount(), fights.size());
+
+			for (const ZFight& f : fights)
+			{
+				std::printf("    colours %d and %d over %.1f cm2, %.2f mm apart, at %.2f %.2f %.2f\n", f.SwatchA, f.SwatchB, f.Area * 10000.0f, f.Gap * 1000.0f, f.At.x, f.At.y, f.At.z);
+				++wrong;
+			}
+		}
+
+		return wrong ? 1 : 0;
+	}
+
 } // namespace
 
-int main()
+// The tool has no console to set it from.
+int Game::Racing::RaceLogLevel() { return 0; }
+
+int main(int argc, char** argv)
 {
+	if (argc > 1 && std::string(argv[1]) == "audit")
+	{
+		return RunAudit(std::vector<std::string>(argv + 2, argv + argc));
+	}
+
+	// Lines for a course file: places for its billboards and takedown spots.
+	if (argc > 2 && std::string(argv[1]) == "extras")
+	{
+		Track track;
+		track.Generate(GetCourse(std::atoi(argv[2])));
+		std::printf("%s", SuggestExtras(track).c_str());
+		return 0;
+	}
+
+	// models <folder> <name>...: pictures of the jumps' actors.
+	if (argc > 3 && std::string(argv[1]) == "models")
+	{
+		const PaletteImages palette = MakeEnvPalette(GetTrackTheme(0));
+
+		for (int k = 3; k < argc; ++k)
+		{
+			const FlatMesh mesh = SetPieceModel(argv[k]);
+			std::printf("%s: %zu triangles\n", argv[k], mesh.TriangleCount());
+			Json out = Json::MakeObject();
+			AttachImage(out, FourViews(mesh, &palette, 760), std::string(argv[2]) + "/" + argv[k] + ".png");
+		}
+
+		return 0;
+	}
+
+	if (argc > 1 && std::string(argv[1]) == "flicker")
+	{
+		return RunFlicker();
+	}
+
 	Swim::Tooling::ToolServerInfo info;
 	info.Name = "takedown-rush-tools";
 	info.Instructions = "Inspect Takedown Rush's procedural tracks, cars and meshes. Start with racing_list, then racing_track or racing_car.";

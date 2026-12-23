@@ -200,6 +200,7 @@ namespace Swim::UI
 		std::uint64_t PaintRevision = 0;
 		std::uint32_t PaintFrame = 0; // Paint calls; seeds obfuscated glyphs.
 		std::uint64_t PaintedLayoutRevision = 0;
+		std::uint64_t WarmedLayoutRevision = 0; // Every glyph of this layout is in PaintAtlas.
 		bool ArrowNavigation = true;
 		// Controls whose behaviour asked for OnUpdate / OnArranged, and nodes with a value
 		// binding: the per-frame loops walk these, never every node.

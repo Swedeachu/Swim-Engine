@@ -1,0 +1,88 @@
+{
+	"name": "Midnight Freeway",
+	"region": "Interstate 9",
+	"scenery": "freeway",
+	"seed": 107,
+	"lanesPerSide": 3,
+	"laneWidth": 4.2,
+	"night": true,
+	"start": 2.45,
+	"look": {
+		"zenith": [0.01, 0.015, 0.055],
+		"horizon": [0.07, 0.1, 0.24],
+		"sun": [1.2, 1.3, 1.9],
+		"sunElevation": 40,
+		"sunAzimuth": 20,
+		"sunStrength": 1.0,
+		"fill": 1.0,
+		"haze": [0.07, 0.09, 0.17],
+		"hazeDensity": 0.0011,
+		"ground": [0.1, 0.12, 0.1],
+		"wall": [0.6, 0.6, 0.62],
+		"accent": [1, 0.65, 0.1],
+		"exposure": 0,
+		"saturation": 1.15,
+		"temperature": -2,
+		"clouds": 0.45
+	},
+	"corners": [
+		[-895, 270, 4, 230],
+		[-920, -340, 6, 210],
+		[-600, -620, 10, 230],
+		[-100, -600, 14, 260],
+		[300, -340, 10, 230],
+		[700, -560, 14, 220],
+		[960, -280, 16, 225],
+		[880, 120, 10, 230],
+		[540, 240, 6, 185],
+		[420, 520, 4, 180],
+		[100, 640, 4, 210],
+		[-180, 360, 6, 190],
+		[-560, 520, 4, 230]
+	],
+	"jumps": [
+		{"at": 0.52, "height": 3.8, "gap": 36, "piece": "airliner", "name": "RED EYE", "film": [16, 0, 7]}
+	],
+	"tunnelName": "UNDERPASS",
+	"tunnels": [
+		{"from": 1.35, "to": 1.7},
+		{"from": 6.35, "to": 6.65}
+	],
+	"boards": [[353, -635], [-282, 663], [1158, 47], [795, 409], [186, 192], [-354, 218], [-29, -538], [952, -174], [436, 447], [-912, 172], [-839, -392]],
+	"targets": [{"at": [427, 513], "name": "CLOVERLEAF"}, {"at": [-901, -362], "name": "BLACKOUT BEND"}, {"at": [634, -519], "name": "GRIDLOCK"}],
+	"shortcuts": [
+		{"style": "yard", "from": 2.88, "to": 5.12, "via": [[150, -640], [450, -625]]},
+		{"style": "workshop", "from": 9.8, "to": 12.1, "via": [[-60, 670], [-320, 655]]}
+	],
+	"roads": [
+		{"from": 5.694, "to": 9.237, "via": [[1096, -120], [1228, 168], [963, 340], [653, 441]], "radius": 120},
+		{"from": 0.832, "via": [[-931, -321], [-988, -372], [-1066, -408]], "radius": 120},
+		{"from": 7.7, "to": 12.55, "via": [[440, 215], [180, 205], [-100, 200], [-350, 200], [-560, 285]], "radius": 140}
+	],
+	"routes": [
+		{"name": "Interchange", "roads": [0]},
+		{"name": "Airport Spur", "roads": [2]}
+	],
+	"zones": [
+		{"from": 2, "to": 3, "kind": "plaza", "side": "both"},
+		{"from": 4, "to": 5, "kind": "dense", "side": "both"},
+		{"from": 7.2, "to": 9, "kind": "plaza", "side": "both"},
+		{"from": 10.5, "to": 11.6, "kind": "dense", "side": "both"},
+		{"from": 0, "to": 1, "kind": "open", "side": "left"},
+		{"from": 5.2, "to": 6.3, "kind": "open", "side": "right"}
+	],
+	"water": [
+		{"points": [[-1900, -60, -6], [-910, -60, -6], [-400, 0, -6], [100, 60, -6], [560, -100, -6], [920, -100, -6], [1900, -60, -6]], "width": 46, "bank": 16, "depth": 0.6, "wet": false}
+	],
+	"landmarks": [
+		{"kind": "ferris", "at": [-420, 300], "size": 1.2},
+		{"kind": "tower", "at": [200, -60], "size": 1.3},
+		{"kind": "tower", "at": [-250, -300], "size": 1.1},
+		{"kind": "blimp", "path": [[-700, -300, 160], [300, -700, 170], [800, 200, 160], [-300, 400, 165]], "speed": 9},
+		{"kind": "train", "path": [[-1300, -440, 14], [-650, -420, 14], [-100, -380, 14], [300, -150, 14], [800, -150, 14], [1400, -300, 14]], "speed": 34},
+		{"kind": "helicopter", "path": [[-300, -300, 95], [300, -450, 110], [600, 100, 95], [-200, 200, 100]], "speed": 30},
+		{"kind": "stadium", "at": [250, 370], "size": 1.0}
+	],
+	"relief": {"rough": 4, "rise": 32, "from": 50, "to": 400, "horizon": 110, "sharp": 0.3},
+	"photo": 4091
+}

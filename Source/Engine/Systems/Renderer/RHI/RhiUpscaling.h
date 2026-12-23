@@ -104,6 +104,9 @@ namespace Swim::Rhi
 		Texture* NormalRoughness = nullptr; // rgb: world-space normal; a: roughness.
 		// r: world-space distance from the first hit to what its specular ray hit (optional).
 		Texture* SpecularHitDistance = nullptr;
+		// The traced picture before flames, smoke and glass went over it (optional): without it the
+		// denoiser takes them for light on the surface behind.
+		Texture* ColorBeforeTransparency = nullptr;
 		std::array<float, 16> WorldToView{}; // Row-major, as UpscalerFrameConstants.
 		std::array<float, 16> ViewToWorld{};
 	};

@@ -70,6 +70,9 @@ namespace Swim::Render
 
 		GpuLightGraphResources Import(RenderGraph& graph);
 
+		// Whether Import hands out the local rows too.
+		void SetKeepRows(bool keep) { keepRows = keep; }
+
 		void CommitUploads();
 
 		void AbortUploads();
@@ -125,6 +128,7 @@ namespace Swim::Render
 		std::uint32_t lastRuns = 0;
 		std::uint64_t lastBytes = 0;
 		bool lastHeader = false;
+		bool keepRows = false;
 		// Every public call locks it: the owner thread may create, change and release while a
 		// frame records on another thread (pipelined rendering).
 		mutable std::recursive_mutex mutex;

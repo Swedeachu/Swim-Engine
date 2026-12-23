@@ -50,6 +50,16 @@ namespace Game::Racing
 		return static_cast<float>(rng & 0xffffffu) / static_cast<float>(0x1000000u);
 	}
 
+	bool Traffic::Allowed(const TrafficCar& car, const Track& track, float along) const
+	{
+		if (track.InStunt(along))
+		{
+			return false;
+		}
+
+		return !car.Heavy || landing.empty() || !landing[static_cast<std::size_t>(Wrap(along, length) / LandingStep) % landing.size()];
+	}
+
 	void Traffic::Build(Engine::Scene& scene, const Track& track, float density, std::uint32_t seed, float clearFrom, float clearTo)
 	{
 		Destroy(scene);
@@ -60,6 +70,21 @@ namespace Game::Racing
 		if (density <= 0.01f)
 		{
 			return;
+		}
+
+		// From just before a lip to well past where the fastest car comes down.
+		landing.assign(static_cast<std::size_t>(length / LandingStep) + 1, 0);
+
+		for (std::size_t i = 0; i < landing.size(); ++i)
+		{
+			if (track.Sample(0, static_cast<float>(i) * LandingStep).Flags & (TrackJump | TrackGap))
+			{
+				for (int k = -6; k <= 36; ++k)
+				{
+					const int count = static_cast<int>(landing.size());
+					landing[static_cast<std::size_t>(((static_cast<int>(i) + k) % count + count) % count)] = 1;
+				}
+			}
 		}
 
 		const int lanes = track.GetLanesPerSide();
@@ -79,7 +104,7 @@ namespace Game::Racing
 				const float main = Wrap(along, length);
 				const bool onGrid = clearFrom <= clearTo ? (main >= clearFrom && main <= clearTo) : (main >= clearFrom || main <= clearTo);
 
-				if (!onGrid)
+				if (!onGrid && !track.InStunt(main))
 				{
 					TrafficCar car;
 					const float pick = Random();
@@ -124,7 +149,11 @@ namespace Game::Racing
 					car.RideHeight = car.HalfExtents.y + BodyClearance(car.Style);
 					car.Mass = car.Heavy ? 9000.0f : (car.Style == BodyStyle::Van || car.Style == BodyStyle::Pickup ? 2100.0f : 1300.0f);
 					car.Paint = static_cast<int>(Random() * 1000.0f);
-					cars.push_back(car);
+
+					if (Allowed(car, track, main))
+					{
+						cars.push_back(car);
+					}
 				}
 
 				along += spacing * (0.55f + 0.9f * Random());
@@ -436,7 +465,7 @@ namespace Game::Racing
 							closest = std::min(closest, glm::length(racer - car.Position));
 						}
 
-						if (closest > 120.0f && !(viewerSees && viewerSees(car.Position)))
+						if (closest > 120.0f && Allowed(car, track, car.Along) && !(viewerSees && viewerSees(car.Position)))
 						{
 							break;
 						}
@@ -472,6 +501,37 @@ namespace Game::Racing
 					// A wreck is crept past (nudged aside), not queued behind: stopped lanes jam the road.
 					const float otherSpeed = other.Speed;
 					wanted = std::min(wanted, std::max(0.0f, otherSpeed + (gap - 14.0f) * 0.6f));
+				}
+			}
+
+			// Nobody but racers jumps a gap: out of sight it turns up somewhere else, in sight it waits.
+			// (A bus nearing where a jump comes down goes the same way, but drives on while watched: it is
+			// a long way off yet.)
+			if (const float next = car.Along + 12.0f * static_cast<float>(car.Direction); !Allowed(car, track, next))
+			{
+				if (track.InStunt(next))
+				{
+					wanted = 0.0f;
+					car.Speed = 0.0f;
+				}
+
+				if (!(viewerSees && viewerSees(car.Position)) && glm::length(viewer - car.Position) > 60.0f)
+				{
+					for (int attempt = 0; attempt < 12; ++attempt)
+					{
+						car.Along = Random() * length;
+						Place(car, track);
+
+						if (Allowed(car, track, car.Along) && glm::length(viewer - car.Position) > 150.0f && !(viewerSees && viewerSees(car.Position)))
+						{
+							break;
+						}
+					}
+
+					car.PrevPosition = car.Position;
+					car.PrevRotation = car.Rotation;
+					car.Speed = car.Cruise;
+					MakeBody(scene, car, static_cast<int>(i), false, glm::vec3(0.0f), glm::vec3(0.0f));
 				}
 			}
 

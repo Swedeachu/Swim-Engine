@@ -546,6 +546,34 @@ SWIM_TEST("Engine.RenderFeature", "DescriptorTablesSkipARepeatOfTheirLastWrite")
 	SWIM_CHECK_EQUAL(table.GetSkippedWriteCount(), 1u);
 }
 
+SWIM_TEST("Engine.RenderFeature", "DescriptorTablesWriteAnotherAccelerationStructure")
+{
+	struct Structure final : S::AccelerationStructure
+	{
+		S::AccelerationStructureDesc Desc;
+
+		const S::AccelerationStructureDesc& GetDesc() const override { return Desc; }
+
+		std::uint64_t GetGpuAddress() const override { return 0; }
+
+		std::uintptr_t GetNativeHandle() const override { return 1; }
+	};
+
+	Swim::Testing::MockPipelineLayout layout;
+	layout.program.Interface.DescriptorSchemas = { { 0, { { 0, S::DescriptorType::AccelerationStructure, 1, S::ShaderStageMask::Compute } } } };
+	Swim::Testing::MockDescriptorTable table(layout, 0);
+	// The path tracer rotates its scenes: a reused table has to follow, not keep an old frame's.
+	const Structure first;
+	const Structure second;
+	S::DescriptorWrite write{};
+	write.AccelerationStructureResource = &first;
+	SWIM_CHECK(table.WriteIfChanged({ &write, 1 }));
+	SWIM_CHECK(!table.WriteIfChanged({ &write, 1 }));
+	write.AccelerationStructureResource = &second;
+	SWIM_CHECK(table.WriteIfChanged({ &write, 1 }));
+	SWIM_CHECK_EQUAL(table.GetWriteCount(), 2u);
+}
+
 SWIM_TEST("Engine.RenderFeature", "DirectionsProjectToTheScreenLikePointsAtInfinity")
 {
 	Engine::RenderFeatureView view;

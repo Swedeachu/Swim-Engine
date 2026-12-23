@@ -380,17 +380,30 @@ namespace Engine
 			}
 
 			// Bars toward LetterboxAspect: top and bottom when the frame is taller, else the sides.
-			const float aspect = width / height;
+			float aspect = width / height;
+
+			if (fx.PictureAspect > 0.0f && std::abs(aspect - fx.PictureAspect) > 0.01f)
+			{
+				// Its own shape first; the letterbox then closes in on that.
+				if (aspect > fx.PictureAspect)
+				{
+					constants.Bars[1] = 0.5f * (1.0f - fx.PictureAspect / aspect);
+				}
+				else
+				{
+					constants.Bars[0] = 0.5f * (1.0f - aspect / fx.PictureAspect);
+				}
+			}
 
 			if (fx.Letterbox > 0.0f)
 			{
 				if (aspect < fx.LetterboxAspect)
 				{
-					constants.Bars[0] = 0.5f * (1.0f - aspect / fx.LetterboxAspect) * fx.Letterbox;
+					constants.Bars[0] = std::max(constants.Bars[0], 0.5f * (1.0f - aspect / fx.LetterboxAspect) * fx.Letterbox);
 				}
 				else
 				{
-					constants.Bars[1] = 0.5f * (1.0f - fx.LetterboxAspect / aspect) * fx.Letterbox;
+					constants.Bars[1] = std::max(constants.Bars[1], 0.5f * (1.0f - fx.LetterboxAspect / aspect) * fx.Letterbox);
 				}
 			}
 

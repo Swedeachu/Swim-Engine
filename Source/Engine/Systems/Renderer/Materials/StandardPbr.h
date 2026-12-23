@@ -80,6 +80,12 @@ namespace Swim::Render::StandardPbr
 	inline constexpr std::uint32_t FlagEmissiveShade = 1u << 5;
 	// Shown as its emission alone (and fog): no lights, shadows or environment.
 	inline constexpr std::uint32_t FlagUnlit = 1u << 6;
+	// Rain wets the surface (RenderSettings::Rain; Features/RainSurface.slang).
+	inline constexpr std::uint32_t FlagRainWorld = 1u << 7;
+	inline constexpr std::uint32_t FlagRainBody = 1u << 8;
+	inline constexpr std::uint32_t FlagWater = 1u << 9; // Moving water (WaterSurface.slang).
+	inline constexpr std::uint32_t FlagLand = 1u << 10; // Ground laid on from world space (LandSurface.slang).
+	inline constexpr std::uint32_t FlagCarPaint = 1u << 11; // Flakes and turning colour (PaintSurface.slang).
 	// glTF alphaMode BLEND: the pixel is blended over what is behind it with its
 	// alpha (Clustered Forward+ draws these in the sorted transparent pass, item 67).
 	inline constexpr std::uint32_t FlagAlphaBlend = 1u << 2;

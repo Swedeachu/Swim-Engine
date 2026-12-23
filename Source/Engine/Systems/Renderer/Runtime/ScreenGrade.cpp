@@ -265,6 +265,11 @@ namespace Engine
 		p.Counts[3] = g.ColorLevels;
 		p.Misc3[0] = std::max(g.Downscale, 1.0f);
 		p.Misc3[1] = g.Composite;
+		p.Misc3[2] = g.Crisp;
+		p.Misc3[3] = g.PhosphorMask;
+		p.Misc4[0] = g.Curve;
+		p.Misc4[1] = g.DotCrawl;
+		p.Misc4[2] = g.ScanPitch;
 		p.Counts[0] = (g.IsNeutral() ? 0u : ScreenGradeColorFlag) | (lut ? ScreenGradeLutFlag : 0u);
 		return p;
 	}

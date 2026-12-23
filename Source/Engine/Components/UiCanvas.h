@@ -25,6 +25,9 @@ namespace Engine
 		// Screen: when > 0, the canvas is laid out as if it were this many logical pixels tall
 		// and scaled to fit (UI authored for 1080 shrinks in a 720 window). 0 uses the display's DPI scale.
 		float ReferenceHeight = 0.0f;
+		// With ReferenceHeight: the canvas is never narrower than this many logical pixels (it
+		// shrinks instead, in a narrow window), so UI authored for a wide screen keeps its room.
+		float ReferenceWidth = 0.0f;
 		// World panels and billboards (the translation/rotation come from the Transform).
 		float UnitsPerPixel = 0.0025f;
 		Swim::UI::UiPoint Pivot{ 0.5f, 0.5f };

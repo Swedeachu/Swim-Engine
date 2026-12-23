@@ -37,6 +37,14 @@ namespace Engine::MeshDeform
 	// Every triangle's vertices get its face normal (for flat-shaded meshes after a dent).
 	void RecomputeFlatNormals(ProceduralMeshes::MeshData& mesh);
 
+	// One normal per corner of a triangle list (three positions a triangle, no sharing): corners
+	// that meet at a point are averaged when their faces turn less than `creaseDegrees` apart,
+	// so curved panels shade smoothly and real edges stay sharp.
+	std::vector<glm::vec3> CreaseNormals(const std::vector<glm::vec3>& corners, float creaseDegrees);
+
+	// The same for a mesh whose triangles share no vertices (dented bodywork, for one).
+	void RecomputeCreaseNormals(ProceduralMeshes::MeshData& mesh, float creaseDegrees);
+
 	// Drops the triangles `remove` picks (its three vertices); unused vertices are dropped too.
 	// Returns how many triangles went.
 	std::size_t RemoveTriangles(ProceduralMeshes::MeshData& mesh,

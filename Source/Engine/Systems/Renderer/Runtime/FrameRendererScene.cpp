@@ -444,6 +444,9 @@ namespace Engine
 		sky.RayUp[3] = settings.EnvironmentRotation;
 		sky.RayForward[3] = std::max(s.SunSharpness, 1.0f);
 		sky.Ground[3] = s.GroundFalloff;
+		sky.Zenith[3] = drawSky ? settings.SkyClouds.Cover : 0.0f;
+		sky.Horizon[3] = settings.SkyClouds.Drift;
+		sky.SunDirection[3] = settings.SkyClouds.Seed;
 		const auto skySamples = graph.GetDesc(skyTargets.Color).Samples;
 		const auto skyFormat = graph.GetDesc(skyTargets.Color).PixelFormat;
 		const auto* skyPasses = skySamples == S::SampleCount::X1 ? nullptr : &I.msaaPasses.at(static_cast<std::uint32_t>(skySamples));
@@ -715,7 +718,7 @@ namespace Engine
 		return featureView;
 	}
 
-	FrameRenderer::Impl::FrameImports FrameRenderer::Impl::ImportFrame(R::RenderGraph& graph, FramePending& pending)
+	FrameRenderer::Impl::FrameImports FrameRenderer::Impl::ImportFrame(R::RenderGraph& graph, FramePending& pending, const RenderSettings& settings)
 	{
 		if (!whiteUploaded)
 		{
@@ -739,6 +742,7 @@ namespace Engine
 		pending.Materials = true;
 		imports.Scene = scene->Import(graph);
 		pending.Scene = true;
+		lights->SetKeepRows(PathTracingActive(settings));
 		imports.Lights = lights->Import(graph);
 		pending.Lights = true;
 		return imports;

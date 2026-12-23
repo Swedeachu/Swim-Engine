@@ -44,6 +44,7 @@ clouds->Enabled = false;          // Or switch it off.
 | `BeforeTemporal` | Linear HDR (RGBA16Float) after Forward+ and the screen-space effects (particles are drawn over the result afterwards) | Noisy, dithered effects that TAA resolves: ray-marched fog, underwater |
 | `BeforePostProcess` | Linear HDR after TAA | Light that should be exposed and bloom with the scene: sun shafts, lens flares |
 | `AfterPostProcess` | Display-referred RGBA8Unorm after tone mapping, before the UI | Overlays, vignettes, fades |
+| `AfterUi` | The whole screen (window-sized) with the UI on it, just before it is presented. Runs without a 3D scene too | Swipes that take the menus along |
 
 Within a stage features run in ascending `GetOrder()`; ties keep the order they were added. Every stage also gets the frame's reverse-Z depth (`D32Float`, 0 = sky). A feature that throws while recording (a missing program, a wrong binding) is switched off with a log line instead of failing the frame.
 
@@ -310,7 +311,7 @@ While the variable is at its default (the minimum) the value the feature writes 
 
 **Camera: `GravitationalLensing` (order 5), `DepthOfField` (20), `CameraLens` (30)** (`BeforePostProcess`) **and `FilmSensor`** (`AfterPostProcess`, the RGBA8 display frame): black-hole shadows and weak-field lensing, thin-lens depth of field, lens geometry and optics (distortion, fisheye, chromatic aberration, softness, cos⁴ vignetting, halation, filter), and grain and sharpening. Presets are `CameraLook` descriptions that `DeriveCameraLook` turns into effect values. All start disabled. See [Camera.md](Camera.md).
 
-**`ScreenTransition`** (`AfterPostProcess`, order 1000, after the other display-referred features). It draws shader transitions between two pictures, and places each picture on screen: position, scale, rotation about an anchor, crop, and opacity over black. One pass runs the program `Settings.Program` with both pictures bound.
+**`ScreenTransition`** (`AfterPostProcess`, or `AfterUi` when its `Stage` says so; order 1000, after the other display-referred features). It draws shader transitions between two pictures, and places each picture on screen: position, scale, rotation about an anchor, crop, and opacity over black. One pass runs the program `Settings.Program` with both pictures bound.
 - **Pictures:** each side is `Live` (this frame), `Held0`/`Held1` (hold slots, filled by `Settings.Capture`, which copies the live frame first) or `External` (a host texture: display-referred, in `ShaderRead` state, any size). A slot that holds nothing reads as the live frame.
 - **Placement only:** with no program, it runs only when From is placed (a clip transform).
 - **Adding a transition:** write `Shaders/Slang/Transitions/<Name>.slang`. Include `Transitions/TransitionCommon.slang` and define `float3 Transition(float2 uv, float p)`. Read the pictures with `SampleFrom(uv)` / `SampleTo(uv)` (linear light, already placed), the parameters with `Param(i)` / `ParamColor(i)`, and use the helpers: noise, mirror, rotate, the pan curve and its speed, and eases.

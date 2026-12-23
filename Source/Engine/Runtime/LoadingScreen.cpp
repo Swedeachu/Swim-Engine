@@ -19,6 +19,7 @@ namespace Engine
 		constexpr float CoverSeconds = 0.35f;
 		constexpr float RevealSeconds = 0.5f;
 		constexpr float LeastSeconds = 0.7f;   // Any shorter, and it only flickers.
+		constexpr float LeastCoverSeconds = 0.1f; // A game's own screen was up already, or stays up.
 		constexpr float SettleSeconds = 2.0f;  // Frames may take at most this long to become steady.
 		constexpr float SteadyFrame = 0.05f;
 		constexpr int SteadyFrames = 4;
@@ -115,6 +116,30 @@ namespace Engine
 		return std::find(names.begin(), names.end(), scene) != names.end();
 	}
 
+	std::vector<std::pair<std::string, LoadingScreen::Cover>>& LoadingScreen::Covers()
+	{
+		static std::vector<std::pair<std::string, Cover>> covers;
+		return covers;
+	}
+
+	void LoadingScreen::AddCoveredScene(std::string scene, Cover cover)
+	{
+		Covers().emplace_back(std::move(scene), std::move(cover));
+	}
+
+	const LoadingScreen::Cover* LoadingScreen::FindCover(const std::string& scene)
+	{
+		for (const auto& [name, value] : Covers())
+		{
+			if (name == scene)
+			{
+				return &value;
+			}
+		}
+
+		return nullptr;
+	}
+
 	LoadingScreen::~LoadingScreen()
 	{
 		ui.RemoveOverlay(overlay);
@@ -135,6 +160,21 @@ namespace Engine
 			time = 0.0f;
 		}
 
+		// The game's own screen: the one it is going to, or the one it leaves.
+		covering = value == State::Covering ? target : scenes.GetActiveSceneName();
+		const Cover* next = FindCover(covering);
+
+		if (!next && value == State::Covering)
+		{
+			next = FindCover(scenes.GetActiveSceneName());
+		}
+
+		if (cover && next != cover)
+		{
+			(*cover)(ui, covering, 0.0f); // Another one takes over: this one goes.
+		}
+
+		cover = next;
 		state = value;
 		plain = std::exchange(plainNext, false);
 		loading = settling = progress = 0.0f;
@@ -174,11 +214,17 @@ namespace Engine
 
 		if (state == State::Covering)
 		{
+			covering = target;
 			SetText(titleLabel, title, TitleSize, true);
 		}
 		else
 		{
 			Begin(State::Covering, title);
+		}
+
+		if (std::exchange(atOnce, false))
+		{
+			shown = 1.0f;
 		}
 	}
 
@@ -249,7 +295,7 @@ namespace Engine
 			settling += real;
 			steady = real < SteadyFrame ? steady + 1 : 0;
 
-			if (loading > LeastSeconds && (steady >= SteadyFrames || settling > SettleSeconds))
+			if (loading > (cover ? LeastCoverSeconds : LeastSeconds) && (steady >= SteadyFrames || settling > SettleSeconds))
 			{
 				state = State::Revealing;
 				document->Focus({});
@@ -265,6 +311,13 @@ namespace Engine
 				shown = 0.0f;
 				state = State::Hidden;
 				ui.SetOverlayVisible(overlay, false);
+
+				if (cover)
+				{
+					(*cover)(ui, covering, 0.0f);
+					cover = nullptr;
+				}
+
 				return;
 			}
 
@@ -279,20 +332,26 @@ namespace Engine
 	void LoadingScreen::Draw()
 	{
 		const bool leaving = state == State::Revealing;
-		const float cover = Ease(shown);
+		const float covered = Ease(shown);
 		auto pageStyle = document->GetStyle(page);
-		pageStyle.Opacity = cover;
+		pageStyle.Opacity = cover ? 0.0f : covered;
 		document->SetStyle(page, pageStyle);
+
+		if (cover)
+		{
+			(*cover)(ui, covering, covered);
+			return;
+		}
 
 		// It rises into place; leaving, it goes on up.
 		const float arrival = leaving ? 1.0f : Ease((time - 0.1f) / 0.5f);
 		auto contentStyle = document->GetStyle(content);
-		contentStyle.Offset = { 0.0f, (1.0f - arrival) * 26.0f - (leaving ? (1.0f - cover) * 26.0f : 0.0f) };
+		contentStyle.Offset = { 0.0f, (1.0f - arrival) * 26.0f - (leaving ? (1.0f - covered) * 26.0f : 0.0f) };
 		contentStyle.Opacity = plain ? 0.0f : arrival;
 		document->SetStyle(content, contentStyle);
 
 		// The ring unfolds as it turns, and opens out in the end.
-		const float unfold = leaving ? 1.0f + 0.9f * (1.0f - cover) : Ease(time / 0.8f);
+		const float unfold = leaving ? 1.0f + 0.9f * (1.0f - covered) : Ease(time / 0.8f);
 
 		for (int i = 0; i < DotCount; ++i)
 		{

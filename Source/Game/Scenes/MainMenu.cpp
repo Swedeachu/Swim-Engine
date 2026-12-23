@@ -1,6 +1,10 @@
 #include "Game/Scenes/MainMenu.h"
 
+#include "Game/Racing/PreparedTrack.h"
+#include "Game/ManCat/ManCatScenes.h"
 #include "Game/Racing/RaceAudio.h"
+#include "Game/Racing/RaceCommands.h"
+#include "Game/Racing/Showreel.h"
 
 #include "Engine/Components/Light.h"
 #include "Engine/Components/ParticleEmitter.h"
@@ -12,6 +16,7 @@
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 #include "Engine/Systems/UI/UiWidgets.h"
 #include "Game/DemoMenu.h"
+#include "Game/ScreenSwipe.h"
 #include "Game/SandboxContent.h"
 
 #include <cmath>
@@ -29,16 +34,40 @@ namespace Game
 			{ "select", "select.wav", 0.8f, 0.02f, 2 },
 		};
 
+		struct Demo
+		{
+			const char* Kind;
+			const char* Title;
+			const char* Description;
+			const char* Command;
+			std::uint32_t Accent;
+		};
+
+		constexpr Demo Demos[] = {
+			{ "PLAYGROUND", "Sandbox", "Rendering, lighting, physics and UI playground", "load Sandbox", 0x5fb4ff },
+			{ "EFFECTS", "Ocean & Explosions", "Waves, floating objects and click-to-spawn effects", "load WaterPlayground Ocean & Explosions", 0x3fd4c8 },
+			{ "RENDERING", "Path Tracing Lab", "Real-time path tracing: bounced light, soft shadows, reflections and many lights",
+				"load PathTracingLab Path Tracing Lab", 0xc28bff },
+			{ "PUZZLE", "Portal Lab", "A first-person chamber with linked rifts", "load PortalLab Portal Lab", 0xff9a3c },
+			{ "PUZZLE", "Endless Chambers", "Physics chambers without end: flings, gels, vents, streams, sentries and leaps over water",
+				"load PortalEndless Endless Chambers", 0xffc24a },
+			{ "RACING", "Takedown Rush", "Arcade crash racing: takedowns, traffic, boost and ten tracks", "load RacingMenu Takedown Rush", 0xff5a4a },
+			{ "ACTION", "Man Cat", "Rooftop brawler in the rain: freeflow combat, gadgets, grapnel and gliding", "mancat menu", 0x3fd4ff },
+		};
+
 	} // namespace
 
 	int MainMenu::Init()
 	{
 		ApplyVolume(*this);
 		Racing::Music().Stop(); // Back from the racer.
+		Racing::CourseLoader::Drop(GetRenderServices());
 		sounds.Start(GetAudio(), "Menu", Groups);
 		sounds.AddLoop("ambience_loop", Engine::AudioBus::Music, 0.5f);
 		sounds.AddLoop("air_loop", Engine::AudioBus::Ambient, 0.35f);
 		time = 0.0f;
+		shownFor = 0;
+		leaving = false;
 		const bool first = look.Enter(*this);
 
 		if (auto* render = GetRenderServices(); first && render && render->Settings)
@@ -144,29 +173,12 @@ namespace Game
 		CreateLabel(*document, root, ui.GetBoldFonts(), "Swim Engine", 60.0f);
 		CreateLabel(*document, root, ui.GetFonts(), "Choose a demo. In a demo, Escape pauses and leads back here.", 20.0f, muted);
 
+		menu = document;
+		kinds.clear();
+		pending = -1;
+
 		// The demos as a grid of cards, two to a row: every one on screen at once, each with a
 		// kind tag, its name and a line on what it shows. A card lights up under the pointer.
-		struct Demo
-		{
-			const char* Kind;
-			const char* Title;
-			const char* Description;
-			const char* Command;
-			std::uint32_t Accent;
-		};
-
-		constexpr Demo Demos[] = {
-			{ "PLAYGROUND", "Sandbox", "Rendering, lighting, physics and UI playground", "load Sandbox", 0x5fb4ff },
-			{ "EFFECTS", "Ocean & Explosions", "Waves, floating objects and click-to-spawn effects", "load WaterPlayground Ocean & Explosions", 0x3fd4c8 },
-			{ "RENDERING", "Path Tracing Lab", "Real-time path tracing: bounced light, soft shadows, reflections and many lights",
-				"load PathTracingLab Path Tracing Lab", 0xc28bff },
-			{ "PUZZLE", "Portal Lab", "A first-person chamber with linked rifts", "load PortalLab Portal Lab", 0xff9a3c },
-			{ "PUZZLE", "Endless Chambers", "Physics chambers without end: flings, gels, vents, streams, sentries and leaps over water",
-				"load PortalEndless Endless Chambers", 0xffc24a },
-			{ "RACING", "Takedown Rush", "Arcade crash racing: takedowns, traffic, boost and ten tracks", "load RacingMenu Takedown Rush", 0xff5a4a },
-			{ "ACTION", "Man Cat", "Rooftop brawler in the rain: freeflow combat, gadgets, grapnel and gliding", "mancat menu", 0x3fd4ff },
-		};
-
 		constexpr std::size_t Columns = 2;
 		UiStyle grid;
 		grid.Gap = 14.0f;
@@ -214,19 +226,13 @@ namespace Game
 
 			UiStyle kind;
 			kind.TextColor = UiSrgbHex(demo.Accent);
-			CreateLabel(*document, node, ui.GetBoldFonts(), demo.Kind, 13.0f, kind);
+			kinds.push_back(CreateLabel(*document, node, ui.GetBoldFonts(), demo.Kind, 13.0f, kind));
 			CreateLabel(*document, node, ui.GetBoldFonts(), demo.Title, 27.0f);
 			UiStyle text = muted;
 			text.Width = UiLength::Percent(1.0f);
 			text.TextWrap = Swim::Text::TextWrap::Word;
 			CreateLabel(*document, node, ui.GetFonts(), demo.Description, 15.0f, text);
-			const std::string command = demo.Command;
-			document->OnClick(node,
-				[this, command]
-				{
-					sounds.Play("select");
-					DispatchCommand(command);
-				});
+			document->OnClick(node, [this, i] { Pick(i); });
 		}
 
 		const auto quit = CreateButton(*document, root, "Quit");
@@ -242,8 +248,69 @@ namespace Game
 		AddComponent<Engine::UiCanvas>(CreateEntity("Menu"), canvas);
 	}
 
+	void MainMenu::Pick(std::size_t demo)
+	{
+		if (pending >= 0 || leaving)
+		{
+			return;
+		}
+
+		sounds.Play("select");
+		pending = static_cast<int>(demo);
+	}
+
 	void MainMenu::Update(double dt)
 	{
+		ScreenSwipe::Update(*this, static_cast<float>(GetTime().RealDelta));
+
+		if (++shownFor == 3)
+		{
+			ScreenSwipe::Prepare(*this);
+			ScreenSwipe::Arrive(*this);
+		}
+
+		if (shownFor > 3 && pending < 0 && !leaving && Racing::TakeRaceStart())
+		{
+			for (int i = 0; i < static_cast<int>(std::size(Demos)); ++i)
+			{
+				pending = std::string(Demos[i].Command).starts_with("load Racing") ? i : pending;
+			}
+		}
+
+		if (pending >= 0)
+		{
+			const Demo& demo = Demos[pending];
+			const std::string command = demo.Command;
+			const bool ready = command.starts_with("load Racing") ? Racing::Showreel::Warm(*this, Racing::CurrentSession().Track) : command.starts_with("mancat") ? ManCat::ManCatLoading::Warm(*this) : true;
+
+			if (ready)
+			{
+				pending = -1;
+				leaving = true;
+
+				if (command.starts_with("load Racing"))
+				{
+					ScreenSwipe::Go(*this, command);
+				}
+				else
+				{
+					DispatchCommand(command);
+				}
+			}
+			else if (auto* render = GetRenderServices(); menu && render && render->Ui)
+			{
+				const std::string text = "GETTING READY" + std::string(static_cast<std::size_t>(time * 3.0f) % 4u, '.');
+				menu->SetText(kinds[static_cast<std::size_t>(pending)], render->Ui->GetBoldFonts(), text, 13.0f);
+			}
+		}
+
+		// The racer's cars and roadsides are made while the menu is up (and while the start-up film
+		// plays over it): its loading screens have to be there the moment they are asked for.
+		if (shownFor > 30 && !leaving && Racing::Showreel::Warm(*this, Racing::CurrentSession().Track))
+		{
+			Racing::Showreel::WarmAll(*this);
+		}
+
 		time += static_cast<float>(dt);
 		auto& registry = GetRegistry();
 
@@ -266,6 +333,8 @@ namespace Game
 	{
 		sounds.Stop();
 		rings.clear();
+		menu.reset();
+		kinds.clear();
 		look.Leave(*this);
 		return 0;
 	}

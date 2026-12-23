@@ -1,4 +1,5 @@
 #include "Engine/Systems/Renderer/Runtime/FrameRendererImpl.h"
+#include "Engine/Jobs/JobSystem.h"
 #include "Engine/Logging/Log.h"
 
 #include <deque>
@@ -215,8 +216,9 @@ namespace Engine
 		return screen;
 	}
 
-	// Render features (gameplay-added passes) run at three stages of the frame.
-	R::GraphTexture FrameRenderer::Impl::RunFeatures(const SceneInputs& in, RenderFeatureStage stage, R::GraphTexture color)
+	// Render features (gameplay-added passes) run at several stages of the frame.
+	R::GraphTexture FrameRenderer::Impl::RunFeatures(
+		const SceneInputs& in, RenderFeatureStage stage, R::GraphTexture color, const RenderFeatureView* screenView)
 	{
 		using Clock = std::chrono::steady_clock;
 		auto& I = *this;
@@ -233,7 +235,7 @@ namespace Engine
 			}
 		}
 
-		if (ordered.empty() || !in.Draw3D)
+		if (ordered.empty() || (!in.Draw3D && stage != RenderFeatureStage::AfterUi))
 		{
 			return color;
 		}
@@ -243,7 +245,7 @@ namespace Engine
 			{
 				return a->GetOrder() < b->GetOrder();
 			});
-		RenderFeatureContext context(in.Graph, stage, in.FeatureView, settings, color, in.Targets.Depth, I.FeatureServices());
+		RenderFeatureContext context(in.Graph, stage, screenView ? *screenView : in.FeatureView, settings, color, in.Targets.Depth, I.FeatureServices());
 
 		// The render mask for the features that read it, at the BeforePostProcess and
 		// AfterPostProcess stages (ScreenLooks::RecordMask).
@@ -374,8 +376,10 @@ namespace Engine
 			(settings.AntiAliasing == AntiAliasingMode::Fxaa || settings.AntiAliasing == AntiAliasingMode::Smaa1x ||
 				settings.Sharpening > 0.0f))
 		{
-			postOutput =
-				RecordScreenAntiAliasing(graph, featureView, settings, postOutput, targets.Depth, targets.Normal, I.FeatureServices());
+			// Only crisp anti-aliasing looks at the normals; without it nothing may have written them
+			// this frame (ForwardOutputs).
+			postOutput = RecordScreenAntiAliasing(graph, featureView, settings, postOutput, targets.Depth,
+				settings.CrispAntiAliasing ? targets.Normal : std::nullopt, I.FeatureServices());
 		}
 
 		// Editing looks (RenderSettings::Looks and the edit's deep glow, Effects.Glow) on the
@@ -524,7 +528,19 @@ namespace Engine
 				{
 					auto& document = *item.Document;
 					document.EnsureLayout();
-					entry.Paint = document.Paint(*input.GlyphAtlas);
+					entry.Paint = document.Paint(*input.GlyphAtlas,
+						!I.jobs || !I.jobs->IsRunning() ? Swim::Text::GlyphAtlas::ParallelFor{}
+														: [&I](std::size_t count, const std::function<void(std::size_t)>& body)
+						{
+							I.jobs->ParallelFor(count, 1,
+								[&](std::size_t begin, std::size_t end, std::uint32_t)
+								{
+									for (std::size_t i = begin; i < end; ++i)
+									{
+										body(i);
+									}
+								});
+						});
 				}
 
 				layers.push_back(item.Layer);

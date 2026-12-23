@@ -1,8 +1,11 @@
 #include "Game/ManCat/ManCatScenes.h"
+#include "Game/GameGraphics.h"
 
 #include "Game/DemoMenu.h"
+#include "Game/ManCat/ManCatLoadingCard.h"
 #include "Game/ManCat/ManCatPause.h"
 #include "Game/ManCat/ManCatUi.h"
+#include "Game/Racing/RaceCommands.h"
 #include "Game/SandboxContent.h"
 
 #include "Engine/Commands/CommandRegistry.h"
@@ -10,7 +13,6 @@
 #include "Engine/Components/Transform.h"
 #include "Engine/Components/UiCanvas.h"
 #include "Engine/Input/InputSystem.h"
-#include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/UiRuntime.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
@@ -33,31 +35,6 @@ namespace Game::ManCat
 		using Swim::Platform::GamepadAxis;
 		using Swim::Platform::GamepadButton;
 		using Swim::Platform::KeyCode;
-
-		struct Tip
-		{
-			const char* Kind;
-			const char* Title;
-			const char* Text;
-		};
-
-		constexpr Tip Tips[] = {
-			{ "COMBAT", "FREEFLOW", "Look at a thug and strike: Man Cat flies to him. Look at the next one and strike again. Keep the beat and the combo climbs." },
-			{ "COMBAT", "COUNTER", "Lines flash over a thug about to swing. Right click (or Y) to parry, then strike straight back for a riposte that drops him." },
-			{ "COMBAT", "CRITICAL STRIKE", "Strike again just as a blow lands. Critical strikes double the hit and the combo." },
-			{ "COMBAT", "CAPE STUN", "Ninjas block what they can see coming. Stun them with the cape (X, or Shift in a fight)." },
-			{ "COMBAT", "BEATDOWN", "Mash strike on a stunned thug, eight or more a second, and Man Cat pins him with a flurry that ends in a knockout." },
-			{ "COMBAT", "CHAIRS", "A thug lifting a chair means it is coming your way. Counter it to send it straight back." },
-			{ "COMBAT", "SPECIAL MOVES", "A long combo charges E, Q, R and T. Caterang Storm takes out everyone already on the floor." },
-			{ "GADGETS", "QUICKFIRE", "Double-tap a gadget key to fire it at the nearest thug without stopping the fight." },
-			{ "GADGETS", "EXPLOSIVE GEL", "Gadget 3 sticks a gel charge to the floor. Look at it until it glows, then double-tap 3 to blow it and everyone near it." },
-			{ "GADGETS", "THE ZAPPER", "A ball of current that locks a thug in a seizure, then jumps to two more nearby." },
-			{ "GADGETS", "ICE GRENADE", "Frozen thugs shatter at the next blow. Out cold, no getting up." },
-			{ "TRAVEL", "GRAPNEL BOOST", "Hold F (or tap Space) while the grapnel reels you in: Man Cat launches high over the edge straight into a glide." },
-			{ "TRAVEL", "DIVE AND PULL UP", "Gliding, W pitches down to build speed and S pulls up to trade it for height. Shift dives steep. Pull out of a fast dive to swoop." },
-			{ "TRAVEL", "THE STORM", "Nothing flies past the storm wall over the sea. It turns every glide back to the city." },
-			{ "DETECTIVE", "CAT VISION", "Press C. Red is armed, amber unarmed, blue is down for good. Chairs glow green." },
-		};
 
 		glm::vec3 Forward(float yaw)
 		{
@@ -239,12 +216,17 @@ namespace Game::ManCat
 
 	int ManCatMenu::Init()
 	{
+		Racing::LoadTimer timer("man cat menu");
 		ApplyVolume(*this);
 		city = PrepareCity();
 		const bool first = look.Enter(*this);
+		const Graphics::FrameScope graphics(*this);
 		night.Enter(*this, *city, first);
+		timer.Mark("sky and weather");
 		materials = EnsureCharacterAssets(*this);
+		timer.Mark("characters");
 		cityEntities = SpawnCity(*this, *city);
+		timer.Mark("city");
 		player = Player{};
 		SpawnActor(player, Look::Hero, city->MenuPerch.Position, city->MenuPerch.Yaw);
 		player.Mode = PlayerMode::Perch;
@@ -407,6 +389,7 @@ namespace Game::ManCat
 		Engine::UiCanvas canvas;
 		canvas.Document = menu;
 		canvas.ReferenceHeight = 1080.0f;
+		canvas.ReferenceWidth = 1600.0f;
 		canvas.Interactive = true;
 		canvas.Order = 5;
 		AddComponent<Engine::UiCanvas>(CreateEntity("Man Cat menu"), canvas);
@@ -774,7 +757,7 @@ namespace Game::ManCat
 			settings.Show(*this, 0, 0);
 			break;
 		case 3:
-			settings.Show(*this, 2, 0);
+			settings.Show(*this, 1, 0);
 			break;
 		default:
 			leaving = true;
@@ -785,6 +768,7 @@ namespace Game::ManCat
 
 	void ManCatMenu::Update(double dtIn)
 	{
+		const Graphics::FrameScope graphics(*this);
 		const float realDt = std::min(static_cast<float>(GetTime().RealDelta), 0.05f);
 		const float dt = std::min(static_cast<float>(dtIn), 0.05f);
 		clock += realDt;
@@ -978,213 +962,99 @@ namespace Game::ManCat
 
 	int ManCatLoading::Init()
 	{
+		Racing::LoadTimer timer("man cat loading screen");
 		ApplyVolume(*this);
-		const bool first = look.Enter(*this);
+		firstLook = look.Enter(*this);
+		const Graphics::FrameScope graphics(*this);
+		StartContent(*this);
+		reel = false;
+		time = 0.0f;
+		ready = leaving = false;
+
+		if (auto* render = GetRenderServices(); render)
+		{
+			if (render->Settings)
+			{
+				render->Settings->Effects.Fade = 0.0f; // The card covers whatever the last scene left.
+			}
+
+			if (render->Ui)
+			{
+				LoadingCard::Hold(*render->Ui, true);
+			}
+		}
+
+		StartReel(); // There already, coming from a scene that waited for it (Warm).
+		UpdateReel(0.0f);
+		return 0;
+	}
+
+	bool ManCatLoading::Warm(Engine::Scene& scene)
+	{
+		auto* render = scene.GetRenderServices();
+
+		if (!render || !render->Meshes)
+		{
+			return true;
+		}
+
+		StartContent(scene);
+		UpdateContent(scene);
+
+		if (!AreCharactersMade())
+		{
+			return false;
+		}
+
+		EnsureCharacterAssets(scene);
+		const auto atlas = render->Meshes->FindTexture("ManCat.Atlas");
+		return atlas.IsValid() && render->Meshes->IsResident(atlas);
+	}
+
+	// The reel plays as soon as Man Cat himself is made; the city goes on loading behind it.
+	void ManCatLoading::StartReel()
+	{
+		if (reel || leaving || !AreCharactersMade())
+		{
+			return;
+		}
+
 		BuildReel();
 
 		if (reel)
 		{
 			static const CityData open{}; // No streets to keep the rain off: open sky.
-			night.Enter(*this, open, first);
+			night.Enter(*this, open, firstLook);
 		}
-
-		time = tipTime = shown = 0.0f;
-		ready = IsCityReady();
-		leaving = false;
-		random.seed(static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count() & 0xffffffff));
-
-		if (!ready)
-		{
-			building = std::async(std::launch::async, [] { return PrepareCity(); });
-		}
-
-		if (auto* render = GetRenderServices(); render && render->Settings)
-		{
-			// Black, whatever the last scene left.
-			render->Settings->Effects.Fade = 1.0f;
-			render->Settings->Effects.FadeColor = { 0.0f, 0.0f, 0.0f };
-		}
-
-		auto* render = GetRenderServices();
-
-		if (!render || !render->Ui)
-		{
-			return 0;
-		}
-
-		auto& ui = *render->Ui;
-		const Ui::FontSet& type = Ui::GetFonts(ui);
-		document = ui.CreateDocument();
-		UiDocument& doc = *document;
-		UiStyle page;
-		page.Width = page.Height = UiLength::Percent(1.0f);
-		page.Background = UiSrgbHex(0x020304, reel ? 0.0f : 1.0f);
-		const UiNodeId root = CreateStyledNode(doc, doc.GetRoot(), page);
-
-		// Letterbox bars and a shade low down, so the tip reads over the reel.
-		UiStyle shade;
-		shade.Absolute = true;
-		shade.AnchorMin = { 0.0f, 0.5f };
-		shade.AnchorMax = { 1.0f, 1.0f };
-		shade.Background = UiSrgbHex(0x000000, 0.0f);
-		shade.BackgroundEnd = UiSrgbHex(0x000000, 0.82f);
-		shade.Gradient = UiGradient::Vertical;
-		CreateStyledNode(doc, root, shade);
-
-		for (const float edge : { 0.0f, 1.0f })
-		{
-			UiStyle bar;
-			bar.Absolute = true;
-			bar.AnchorMin = { 0.0f, edge };
-			bar.AnchorMax = { 1.0f, edge };
-			bar.Pivot = { 0.0f, edge };
-			bar.Height = UiLength::Pixels(64.0f);
-			bar.Background = UiSrgbHex(0x000000, 1.0f);
-			CreateStyledNode(doc, root, bar);
-		}
-
-		// The emblem: two cat ears over a pair of eyes, faint and breathing, bottom right.
-		UiStyle mark = Ui::Pin(1.0f, 1.0f, 1.0f, 1.0f, -120.0f, -110.0f);
-		mark.AlignItems = UiAlign::Center;
-		mark.Gap = 10.0f;
-		emblem = CreateStyledNode(doc, root, mark);
-		UiStyle ears;
-		ears.Flow = UiFlow::Row;
-		ears.Gap = 34.0f;
-		const UiNodeId earRow = CreateStyledNode(doc, emblem, ears);
-
-		for (int i = 0; i < 2; ++i)
-		{
-			UiStyle ear;
-			ear.Width = UiLength::Pixels(16.0f);
-			ear.Height = UiLength::Pixels(26.0f);
-			ear.CornerRadius = 3.0f;
-			ear.Background = UiSrgbHex(Ui::Cyan, 0.9f);
-			CreateStyledNode(doc, earRow, ear);
-		}
-
-		UiStyle eyes;
-		eyes.Flow = UiFlow::Row;
-		eyes.Gap = 10.0f;
-		const UiNodeId eyeRow = CreateStyledNode(doc, emblem, eyes);
-
-		for (std::size_t i = 0; i < dots.size(); ++i)
-		{
-			UiStyle dot;
-			dot.Width = UiLength::Pixels(i == 1 ? 8.0f : 22.0f);
-			dot.Height = UiLength::Pixels(8.0f);
-			dot.CornerRadius = 4.0f;
-			dot.Background = UiSrgbHex(i == 1 ? Ui::Dim : Ui::Cyan, 1.0f);
-			dots[i] = CreateStyledNode(doc, eyeRow, dot);
-		}
-
-		status = Ui::Label(doc, emblem, type.Small, Ui::Tracked("LOADING"), 13.0f, Ui::Grey);
-		UiStyle trough;
-		trough.Width = UiLength::Pixels(140.0f);
-		trough.Height = UiLength::Pixels(2.0f);
-		trough.Background = UiSrgbHex(Ui::White, 0.12f);
-		const UiNodeId bar = CreateStyledNode(doc, emblem, trough);
-		UiStyle fillStyle;
-		fillStyle.Width = UiLength::Pixels(0.0f);
-		fillStyle.Height = UiLength::Percent(1.0f);
-		fillStyle.Background = UiSrgbHex(Ui::Cyan, 1.0f);
-		fill = CreateStyledNode(doc, bar, fillStyle);
-
-		// The tip, low on the left.
-		UiStyle tipBox = Ui::Pin(0.0f, 1.0f, 0.0f, 1.0f, 120.0f, -110.0f);
-		tipBox.Gap = 8.0f;
-		const UiNodeId box = CreateStyledNode(doc, root, tipBox);
-		tipKind = Ui::Label(doc, box, type.Small, " ", 15.0f, Ui::Cyan);
-		tipTitle = Ui::Label(doc, box, type.Display, " ", 42.0f, Ui::White);
-		Ui::Rule(doc, box, 380.0f, Ui::Cyan, 0.7f);
-		UiStyle text;
-		text.Width = UiLength::Pixels(760.0f);
-		text.TextWrap = Swim::Text::TextWrap::Word;
-		text.LineSpacing = 1.15f;
-		tipText = Ui::Label(doc, box, type.Small, " ", 22.0f, Ui::Grey, text);
-
-		Engine::UiCanvas canvas;
-		canvas.Document = document;
-		canvas.ReferenceHeight = 1080.0f;
-		canvas.Order = 50;
-		AddComponent<Engine::UiCanvas>(CreateEntity("Man Cat loading"), canvas);
-		ShowTip(static_cast<int>(random() % std::size(Tips)));
-		return 0;
-	}
-
-	void ManCatLoading::ShowTip(int index)
-	{
-		tip = index % static_cast<int>(std::size(Tips));
-		tipTime = 0.0f;
-
-		if (!document)
-		{
-			return;
-		}
-
-		const Ui::FontSet& type = Ui::GetFonts(*GetRenderServices()->Ui);
-		Ui::SetText(*document, tipKind, type.Small, Ui::Tracked(Tips[tip].Kind), 15.0f);
-		Ui::SetText(*document, tipTitle, type.Display, Tips[tip].Title, 42.0f);
-		Ui::SetText(*document, tipText, type.Small, Tips[tip].Text, 22.0f);
 	}
 
 	void ManCatLoading::Update(double dt)
 	{
+		const Graphics::FrameScope graphics(*this);
 		(void)dt;
+		constexpr float LeastSeconds = 2.8f;
 		const float realDt = std::min(static_cast<float>(GetTime().RealDelta), 0.05f);
 		time += realDt;
+
+		StartReel();
 		UpdateReel(realDt);
-		tipTime += realDt;
-		constexpr float LeastSeconds = 2.8f;
-
-		if (tipTime > 6.5f)
-		{
-			ShowTip(tip + 1 + static_cast<int>(random() % (std::size(Tips) - 1)));
-		}
-
-		if (!ready && building.valid() && building.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-		{
-			building.get();
-			ready = true;
-		}
-
-		const float target = std::min(time / LeastSeconds, ready ? 1.0f : 0.85f);
-		shown += (target - shown) * (1.0f - std::exp(-realDt * 5.0f));
-
-		if (document)
-		{
-			auto style = document->GetStyle(fill);
-			style.Width = UiLength::Pixels(140.0f * std::clamp(shown, 0.0f, 1.0f));
-			document->SetStyle(fill, style);
-			// The eyes blink now and then; the emblem breathes.
-			const bool blink = std::fmod(time, 3.1f) > 2.95f;
-
-			for (std::size_t i = 0; i < dots.size(); i += 2)
-			{
-				auto eye = document->GetStyle(dots[i]);
-				eye.Height = UiLength::Pixels(blink ? 1.5f : 8.0f);
-				document->SetStyle(dots[i], eye);
-			}
-
-			Fade(*document, emblem, 0.55f + 0.35f * std::sin(time * 1.7f));
-		}
+		ready = UpdateContent(*this);
+		const float target = std::min(time / LeastSeconds, ready ? 1.0f : 0.55f * (1.0f - std::exp(-time * 0.5f)) + 0.4f * GetContentProgress());
+		LoadingCard::Update(*this, realDt, target);
 
 		if (!leaving && ready && time >= LeastSeconds)
 		{
 			leaving = true;
-			Engine::LoadingScreen::PlainNext();
 			DispatchCommand("load " + GetSession().NextScene);
 		}
 	}
 
 	int ManCatLoading::Exit()
 	{
-		if (building.valid())
+		if (auto* render = GetRenderServices(); render && render->Ui)
 		{
-			building.wait();
+			LoadingCard::Hold(*render->Ui, false);
 		}
-
-		document.reset();
 
 		if (reel)
 		{
@@ -1515,12 +1385,6 @@ namespace Game::ManCat
 		}
 
 		night.Update(*this, dt, eye);
-
-		if (auto* render = GetRenderServices(); render && render->Settings)
-		{
-			// Up from black as the reel starts.
-			render->Settings->Effects.Fade = std::max(0.0f, 1.0f - t / 0.6f);
-		}
 	}
 
 	// --- Commands ----------------------------------------------------------------------------------------
@@ -1538,6 +1402,9 @@ namespace Game::ManCat
 				std::cout << "[ManCat] " << mode << '\n';
 				commands.ParseAndDispatch("load ManCatLoading");
 			});
+
+		commands.Register({ "mancat_hud", "Shows or hides Man Cat's HUD, for clean pictures (development)", "ManCat", "on|off" },
+			[](const std::vector<std::string>& arguments) { GetSession().HideHud = !arguments.empty() && arguments[0] == "off"; });
 
 		commands.Register({ "mancat_shots", "Saves Man Cat frames as it plays (development)", "ManCat", "<folder> <every seconds> <count>" },
 			[](const std::vector<std::string>& arguments)

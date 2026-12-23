@@ -54,7 +54,7 @@ namespace Engine
 	} // namespace
 
 	Swim::Assets::TextureAsset MakeTextureAsset(
-		std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8, bool srgb, bool mips)
+		std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8, bool srgb, bool mips, std::uint32_t mostLevels)
 	{
 		using namespace Swim::Assets;
 
@@ -87,7 +87,7 @@ namespace Engine
 			payload.Mips.push_back(mip);
 			total += mip.SizeBytes;
 
-			if (!mips || (w == 1 && h == 1))
+			if (!mips || (w == 1 && h == 1) || payload.Mips.size() >= mostLevels)
 			{
 				break;
 			}
@@ -277,11 +277,26 @@ namespace Engine
 
 	MeshLibrary::MeshHandle MeshLibrary::Register(std::string_view name, const ProceduralMeshes::MeshData& mesh)
 	{
+		return Register(name, ProceduralMeshes::ToMeshAsset(mesh));
+	}
+
+	MeshLibrary::MeshHandle MeshLibrary::Register(std::string_view name, Swim::Assets::MeshAsset mesh)
+	{
+		ProceduralMeshes::MeshData source;
+
+		if (sourceObserver.Mesh)
+		{
+			source.Vertices.resize(mesh.VertexBytes.size() / sizeof(Swim::Render::StandardVertex));
+			source.Indices.resize(mesh.IndexBytes.size() / sizeof(std::uint32_t));
+			std::memcpy(source.Vertices.data(), mesh.VertexBytes.data(), source.Vertices.size() * sizeof(Swim::Render::StandardVertex));
+			std::memcpy(source.Indices.data(), mesh.IndexBytes.data(), source.Indices.size() * sizeof(std::uint32_t));
+		}
+
 		const std::string path = ProceduralPath(name);
 		const std::string assetPath = path + "#" + std::to_string(revision++);
 		auto handle = assets.Declare<Swim::Assets::MeshAsset>(assetPath);
 
-		if (!assets.Publish(handle, ProceduralMeshes::ToMeshAsset(mesh)))
+		if (!assets.Publish(handle, std::move(mesh)))
 		{
 			throw std::runtime_error("MeshLibrary: cannot publish " + assetPath);
 		}
@@ -297,7 +312,7 @@ namespace Engine
 
 		if (sourceObserver.Mesh)
 		{
-			sourceObserver.Mesh(handle, path, mesh);
+			sourceObserver.Mesh(handle, path, source);
 		}
 
 		return handle;
@@ -473,11 +488,30 @@ namespace Engine
 	MeshLibrary::TextureHandle MeshLibrary::RegisterTexture(
 		std::string_view name, std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8, bool srgb, bool mips)
 	{
+		return RegisterTexture(name, MakeTextureAsset(width, height, rgba8, srgb, mips));
+	}
+
+	MeshLibrary::TextureHandle MeshLibrary::RegisterTexture(std::string_view name, Swim::Assets::TextureAsset texture)
+	{
+		const std::uint32_t width = texture.Width;
+		const std::uint32_t height = texture.Height;
+		const bool srgb = texture.ColorSpace == Swim::Assets::TextureColorSpace::SRgb;
+		bool mips = false;
+		std::vector<std::uint8_t> source;
+
+		if (sourceObserver.Texture && !texture.Payloads.empty())
+		{
+			const auto& payload = texture.Payloads.front();
+			mips = payload.Mips.size() > 1;
+			source.resize(std::size_t(width) * height * 4);
+			std::memcpy(source.data(), payload.Bytes.data(), source.size());
+		}
+
 		const std::string path = ProceduralPath(name);
 		const std::string assetPath = path + "#" + std::to_string(revision++);
 		auto handle = assets.Declare<Swim::Assets::TextureAsset>(assetPath);
 
-		if (!assets.Publish(handle, MakeTextureAsset(width, height, rgba8, srgb, mips)))
+		if (!assets.Publish(handle, std::move(texture)))
 		{
 			throw std::runtime_error("MeshLibrary: cannot publish texture " + assetPath);
 		}
@@ -493,7 +527,7 @@ namespace Engine
 
 		if (sourceObserver.Texture)
 		{
-			sourceObserver.Texture(handle, path, width, height, rgba8, srgb, mips);
+			sourceObserver.Texture(handle, path, width, height, source, srgb, mips);
 		}
 
 		return handle;

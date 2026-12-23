@@ -520,9 +520,15 @@ namespace Swim::UI
 		return added;
 	}
 
-	const std::vector<UiPaintQuad>& UiDocument::Paint(Text::GlyphAtlas& atlas)
+	const std::vector<UiPaintQuad>& UiDocument::Paint(Text::GlyphAtlas& atlas, const Text::GlyphAtlas::ParallelFor& parallelFor)
 	{
 		impl->RequireLayout();
+
+		if (parallelFor && (impl->PaintAtlas != &atlas || impl->WarmedLayoutRevision != impl->Revision))
+		{
+			PrewarmGlyphs(atlas, parallelFor);
+			impl->WarmedLayoutRevision = impl->Revision;
+		}
 
 		if (impl->PaintAtlas != &atlas)
 		{

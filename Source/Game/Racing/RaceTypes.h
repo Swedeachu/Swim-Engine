@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Game/Racing/GrandPrix.h"
+
 #include <glm/glm.hpp>
 
 #include <array>
@@ -20,6 +22,11 @@ namespace Game::Racing
 	};
 
 	const char* ModeName(GameMode mode);
+
+	struct Session;
+
+	// "RACE", or "GRAND PRIX  -  RACE 2 OF 3".
+	std::string EventName(const Session& session);
 
 	// Every stat is 0 .. 10. The car types ship with balanced sets (about 30 in all); the garage
 	// sliders can push any of them to 10.
@@ -74,9 +81,68 @@ namespace Game::Racing
 	const CarType& GetCarType(int index);
 
 	// Paints the garage offers (sRGB 0..1).
-	inline constexpr int PaintCount = 12;
+	inline constexpr int PaintCount = 12; // The first CarTypeCount: each car's own, in their order.
+	inline constexpr int WonPaintCount = 10; // After those: one for each map, won by finding everything on it.
 	glm::vec3 GetPaint(int index);
 	const char* PaintName(int index);
+
+	// How the paint is laid on.
+	enum class PaintFinish : std::uint8_t
+	{
+		Gloss,	  // Plain colour under a deep lacquer.
+		Metallic, // Bright flake, dark at the edges.
+		Pearl,	  // Fine flake, a second tint at the edges.
+		Candy,	  // Tinted lacquer over bright metal.
+		Satin,
+		Matte,
+		Chrome,
+		Shift, // Another colour altogether from the side.
+		Count
+	};
+
+	// Which accents a car wears, in its second colour.
+	enum class CarAccents : std::uint8_t
+	{
+		Factory, // What suits the model.
+		None,
+		Stripes,
+		Flash, // Down the sides.
+		TwoTone,
+		StripesAndFlash,
+		Count
+	};
+
+	enum class RimColor : std::uint8_t
+	{
+		Silver,
+		Gunmetal,
+		Black,
+		Gold,
+		Bronze,
+		Body,
+		Accent,
+		Count
+	};
+
+	// A car's paint job. -1: the usual one for the paint.
+	struct CarLook
+	{
+		int Paint = 0;
+		int Finish = -1;
+		CarAccents Accents = CarAccents::Factory;
+		int AccentPaint = -1;
+		int Rims = -1;
+
+		bool operator==(const CarLook&) const = default;
+	};
+
+	PaintFinish FinishOf(const CarLook& look);
+	RimColor RimsOf(const CarLook& look);
+	glm::vec3 AccentColorOf(const CarLook& look);
+	std::string LookKey(const CarLook& look); // Names its material.
+	const char* FinishName(PaintFinish finish);
+	const char* AccentsName(CarAccents accents);
+	const char* RimName(RimColor rims);
 
 	// Physical numbers derived from stats.
 	struct CarTuning
@@ -129,19 +195,23 @@ namespace Game::Racing
 		std::string Name;
 		BodyStyle Style = BodyStyle::Coupe;
 		glm::vec3 Paint{ 0.8f, 0.1f, 0.1f };
-		std::string PaintKey;
+		CarLook Look;
 		int Takedowns = 0;
-		float Time = 0.0f;
+		float Time = 0.0f;		// Below 0: never finished.
+		bool Estimated = false; // Still on its way: the time it is on course for.
 		bool Player = false;
+		int Car = -1;	// Its index in the race.
+		int Points = 0; // In a finished Grand Prix.
 	};
 
 	struct Session
 	{
 		GameMode Mode = GameMode::Race;
 		int Track = 0;
+		int Route = 0; // Which way round it (GetRouteCount).
 		int CarType = 0;
 		CarStats Stats = GetCarType(0).Stats;
-		int Paint = 0;
+		CarLook Look;
 		int Laps = 3;
 		int TakedownTarget = 10; // Road Rage.
 		int Opponents = 5;
@@ -150,6 +220,7 @@ namespace Game::Racing
 		bool Autopilot = false;		 // The player's car drives itself (CPU), for test runs.
 		bool Totalling = false;		 // Road Rage: crashes add damage and a totalled car ends the event.
 		std::uint32_t Seed = 1;
+		GrandPrix Cup;
 
 		// Results of the last event (the menu shows them).
 		bool HasResult = false;

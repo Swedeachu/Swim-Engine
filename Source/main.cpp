@@ -50,9 +50,16 @@ int main(int argc, char** argv)
 			return 0;
 		}
 
+		parsedConfig.Config.StartupFilmVolume = "demo_volume"; // What the menus set (Game/DemoMenu).
 		Engine::SwimEngine engine(std::move(parsedConfig.Config));
 		Game::Register(*engine.GetSceneSystem());
 		engine.SetGameCommands([](Swim::Commands::CommandRegistry& commands) { Game::RegisterCommands(commands); });
+
+		// However this block is left: a game may still be loading on helper threads.
+		struct GameLifetime
+		{
+			~GameLifetime() { Game::Shutdown(); }
+		} gameLifetime;
 
 		if (engine.Start() == 0)
 		{

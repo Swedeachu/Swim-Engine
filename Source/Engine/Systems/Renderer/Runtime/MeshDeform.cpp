@@ -173,6 +173,118 @@ namespace Engine::MeshDeform
 		}
 	}
 
+	std::vector<glm::vec3> CreaseNormals(const std::vector<glm::vec3>& corners, float creaseDegrees)
+	{
+		const std::size_t count = corners.size() / 3 * 3;
+		std::vector<glm::vec3> faces(count / 3, glm::vec3(0.0f));
+		std::vector<float> weights(count, 0.0f);
+
+		for (std::size_t i = 0; i < count; i += 3)
+		{
+			const glm::vec3 e0 = corners[i + 1] - corners[i];
+			const glm::vec3 e1 = corners[i + 2] - corners[i];
+			const glm::vec3 n = glm::cross(e0, e1);
+			const float area = glm::length(n);
+
+			if (area < 1e-12f)
+			{
+				continue;
+			}
+
+			faces[i / 3] = n / area;
+
+			for (std::size_t k = 0; k < 3; ++k)
+			{
+				const glm::vec3 a = corners[i + (k + 1) % 3] - corners[i + k];
+				const glm::vec3 b = corners[i + (k + 2) % 3] - corners[i + k];
+				const float lengths = glm::length(a) * glm::length(b);
+				// By the corner's angle, and a little by size: slivers do not steer the shading.
+				weights[i + k] = lengths > 1e-12f ? std::acos(std::clamp(glm::dot(a, b) / lengths, -1.0f, 1.0f)) * std::sqrt(area) : 0.0f;
+			}
+		}
+
+		// Corners at one point are chained through an open-addressed table.
+		std::size_t slots = 16;
+
+		while (slots < count * 2)
+		{
+			slots *= 2;
+		}
+
+		constexpr std::uint32_t None = 0xffffffffu;
+		std::vector<std::uint32_t> table(slots, None);
+		std::vector<std::uint32_t> next(count, None);
+		std::vector<std::uint32_t> head(count, None);
+		const auto cell = [](const glm::vec3& p)
+		{
+			return glm::ivec3(glm::round(p * 5000.0f));
+		};
+
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			const glm::ivec3 q = cell(corners[i]);
+			std::size_t slot = (static_cast<std::uint32_t>(q.x) * 73856093u ^ static_cast<std::uint32_t>(q.y) * 19349663u ^ static_cast<std::uint32_t>(q.z) * 83492791u) * 2654435761u;
+			slot = (slot ^ (slot >> 15)) & (slots - 1);
+
+			while (table[slot] != None && cell(corners[table[slot]]) != q)
+			{
+				slot = (slot + 1) & (slots - 1);
+			}
+
+			if (table[slot] == None)
+			{
+				table[slot] = static_cast<std::uint32_t>(i);
+			}
+			else
+			{
+				next[i] = next[table[slot]];
+				next[table[slot]] = static_cast<std::uint32_t>(i);
+			}
+
+			head[i] = table[slot];
+		}
+
+		const float limit = std::cos(glm::radians(creaseDegrees));
+		std::vector<glm::vec3> normals(count, glm::vec3(0.0f, 1.0f, 0.0f));
+
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			const glm::vec3 own = faces[i / 3];
+			glm::vec3 sum(0.0f);
+
+			for (std::uint32_t k = head[i]; k != None; k = next[k])
+			{
+				if (glm::dot(faces[k / 3], own) > limit)
+				{
+					sum += faces[k / 3] * weights[k];
+				}
+			}
+
+			const float length = glm::length(sum);
+			normals[i] = length > 1e-9f ? sum / length : (glm::dot(own, own) > 0.5f ? own : glm::vec3(0.0f, 1.0f, 0.0f));
+		}
+
+		return normals;
+	}
+
+	void RecomputeCreaseNormals(ProceduralMeshes::MeshData& mesh, float creaseDegrees)
+	{
+		std::vector<glm::vec3> corners;
+		corners.reserve(mesh.Indices.size());
+
+		for (const std::uint32_t index : mesh.Indices)
+		{
+			corners.push_back(ToGlm(mesh.Vertices[index].Position));
+		}
+
+		const std::vector<glm::vec3> normals = CreaseNormals(corners, creaseDegrees);
+
+		for (std::size_t i = 0; i < normals.size(); ++i)
+		{
+			mesh.Vertices[mesh.Indices[i]].Normal = { normals[i].x, normals[i].y, normals[i].z };
+		}
+	}
+
 	std::size_t RemoveTriangles(ProceduralMeshes::MeshData& mesh,
 		const std::function<bool(const Swim::Render::StandardVertex&, const Swim::Render::StandardVertex&, const Swim::Render::StandardVertex&)>& remove)
 	{

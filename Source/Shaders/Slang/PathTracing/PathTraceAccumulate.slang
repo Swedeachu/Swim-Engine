@@ -19,6 +19,7 @@ struct AccumulateConstants
 	uint Height;
 	float MaxHistory;
 	uint Flags; // 1: history valid; 2: the view moved; 4: debug history length; 8: one frame as it is (a denoiser follows).
+	float CameraStep;
 };
 
 [[vk::push_constant]] ConstantBuffer<AccumulateConstants> Constants;
@@ -42,7 +43,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const float4 current = Radiance[pixel];
 	if (current.a <= 0.0)
 	{
-		OutHistory[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+		// With a denoiser after it this is its picture from before the see-through layers.
+		OutHistory[pixel] = (c.Flags & 8u) != 0 ? float4(Color[pixel].rgb, 0.0) : float4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 
@@ -67,7 +69,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 			const int2 previousPixel = int2(previousUv * size);
 			const float4 previousSurface = HistorySurface[previousPixel];
 			const bool sameSurface = previousSurface.w > 0.0 && dot(previousSurface.xyz, surface.xyz) > 0.85 &&
-				abs(previousSurface.w - surface.w) < 0.05 * surface.w + 0.05;
+				abs(previousSurface.w - surface.w) < 0.05 * surface.w + 0.05 + c.CameraStep;
 			if (sameSurface)
 			{
 				const float4 history = History.SampleLevel(LinearSampler, previousUv, 0.0);

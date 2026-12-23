@@ -3,7 +3,9 @@
 #include "Engine/Commands/CommandRegistry.h"
 #include "Engine/Systems/Audio/AudioEffects.h"
 #include "Engine/Systems/Scene/Scene.h"
+#include "Game/Racing/BreakSounds.h"
 #include "Game/Racing/RaceSounds.h"
+#include "Game/Racing/SceneryProps.h"
 
 #include <algorithm>
 #include <array>
@@ -357,24 +359,67 @@ namespace Game::Racing
 		audio->Play(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), params);
 	}
 
-	void RaceAudio::ShotAt(const char* name, const glm::vec3& position, float volume, float pitch)
+	float RaceAudio::Bang(float volume)
+	{
+		const float share = volume / (1.0f + 2.2f * bangs);
+		bangs += volume;
+		return share;
+	}
+
+	void RaceAudio::ShotAt(const char* name, const glm::vec3& position, float volume, float pitch, float reach, const glm::vec3& velocity)
 	{
 		if (!audio || folder.empty())
 		{
 			return;
 		}
 
+		// Sound takes its time over the distance, as thunder does.
+		constexpr float SpeedOfSound = 340.0f;
+		const Later sound{ name, position, velocity, volume, pitch, reach, glm::distance(position, ear) / SpeedOfSound };
+
+		if (sound.In < 0.06f)
+		{
+			PlayAt(sound);
+			return;
+		}
+
+		later.push_back(sound);
+	}
+
+	void RaceAudio::PlayAt(const Later& sound)
+	{
 		Engine::PlayParams params;
 		params.Bus = Engine::AudioBus::World;
-		params.Volume = volume;
-		params.Pitch = pitch * (1.0f - 0.35f * slowSmooth);
-		params.Position = position;
-		params.Attenuation.MinDistance = 6.0f;
-		params.Attenuation.MaxDistance = 160.0f;
+		params.Volume = sound.Volume;
+		params.Pitch = sound.Pitch * (1.0f - 0.35f * slowSmooth);
+		params.Position = sound.At;
+		params.Velocity = sound.Velocity;
+		params.Attenuation.MinDistance = sound.Reach;
+		params.Attenuation.MaxDistance = sound.Reach * 28.0f;
 		params.Load = Engine::SoundLoad::Decoded;
 		params.Priority = 10;
-		const std::u8string text = (folder / name).u8string();
-		audio->Play(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), params);
+
+		// The air takes the treble out of what is far away.
+		if (const float distance = glm::distance(sound.At, ear); distance > 25.0f)
+		{
+			if (auto air = audio->CreateEffectChain())
+			{
+				Engine::AudioEffectSettings dull;
+				dull.Effect = "lowpass";
+				dull.Enabled = true;
+				dull.Values = { std::max(19000.0f * std::exp(-(distance - 25.0f) / 90.0f), 1100.0f), 0.7f };
+				air->Set({ &dull, 1 });
+				params.Effects = std::move(air);
+			}
+		}
+
+		const std::u8string text = (folder / sound.Name).u8string();
+		const Engine::VoiceHandle voice = audio->Play(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), params);
+
+		if (voice && glm::dot(sound.Velocity, sound.Velocity) > 1.0f)
+		{
+			moving.push_back({ voice, sound.At, sound.Velocity, 9.0f });
+		}
 	}
 
 	void RaceAudio::Start(Engine::Scene& scene, const RaceDirector& race)
@@ -473,13 +518,17 @@ namespace Game::Racing
 		}
 
 		rivals.clear();
+		later.clear();
+		moving.clear();
 		audio->SetBusEffects(Engine::AudioBus::Master, nullptr);
 		space.reset();
 		audio = nullptr;
 	}
 
-	void RaceAudio::Update(float dt, const RaceDirector& race, float tunnel, float air, float slow)
+	void RaceAudio::Update(float dt, const RaceDirector& race, const glm::vec3& listener, float tunnel, float air, float slow)
 	{
+		ear = listener;
+
 		if (!audio)
 		{
 			return;
@@ -606,12 +655,36 @@ namespace Game::Racing
 			audio->SetPitch(rivals[i], (0.6f + 1.3f * std::clamp(car.EngineRpm, 0.0f, 1.0f)) * timeBend);
 		}
 
+		bangs = std::max(0.0f, bangs - dt * 1.4f);
+
+		for (std::size_t i = 0; i < later.size();)
+		{
+			if ((later[i].In -= dt) > 0.0f)
+			{
+				++i;
+				continue;
+			}
+
+			const Later sound = later[i];
+			later.erase(later.begin() + static_cast<std::ptrdiff_t>(i));
+			PlayAt(sound);
+		}
+
+		for (Moving& sound : moving)
+		{
+			sound.Left -= dt;
+			sound.At += sound.Velocity * dt;
+			audio->SetPosition(sound.Voice, sound.At, sound.Velocity);
+		}
+
+		std::erase_if(moving, [](const Moving& sound) { return sound.Left <= 0.0f; });
+
 		// The space: tunnels echo; air time and slow motion muffle everything like a pressure drop.
 		if (space)
 		{
 			const float muffle = std::max(airSmooth, slowSmooth * 0.8f);
 			const float cutoff = 20000.0f * std::pow(600.0f / 20000.0f, std::clamp(muffle, 0.0f, 1.0f));
-			std::array<Engine::AudioEffectSettings, 3> chain;
+			std::array<Engine::AudioEffectSettings, 4> chain;
 			chain[0].Effect = "lowpass";
 			chain[0].Enabled = muffle > 0.01f;
 			chain[0].Values = { cutoff, 0.9f };
@@ -623,7 +696,89 @@ namespace Game::Racing
 			chain[2].Effect = "delay";
 			chain[2].Enabled = tunnelSmooth > 0.01f;
 			chain[2].Values = { 115.0f, 0.323f, 0.204f * tunnelSmooth, 1.0f, 5000.0f };
+			// The last word on how loud anything gets.
+			chain[3].Effect = "limiter";
+			chain[3].Enabled = true;
+			chain[3].Values = { 0.0f, -3.0f, 140.0f };
 			space->Set(chain);
+		}
+	}
+
+	void RaceAudio::Smashed(const glm::vec3& position, LooseKind kind, bool mine)
+	{
+		rng = rng * 1664525u + 1013904223u;
+		const float pitch = 0.92f + 0.16f * static_cast<float>((rng >> 16) & 255u) / 255.0f;
+		BreakKind what = BreakKind::Planks;
+
+		switch (kind)
+		{
+		case LooseKind::Board:
+			what = BreakKind::Billboard;
+			break;
+		case LooseKind::HotDogCart:
+		case LooseKind::ToolCart:
+			what = BreakKind::Cart;
+			break;
+		case LooseKind::Barrels:
+			what = BreakKind::Drums;
+			break;
+		case LooseKind::Boxes:
+			what = BreakKind::Boxes;
+			break;
+		case LooseKind::Hay:
+			what = BreakKind::Straw;
+			break;
+		case LooseKind::Cafe:
+			what = BreakKind::Cafe;
+			break;
+		default:
+			break;
+		}
+
+		// Never the same take twice running.
+		breakTake = (breakTake + 1 + static_cast<int>((rng >> 8) & 1u)) % BreakTakes;
+		const char* sound = RaceSound::Breaks[static_cast<std::size_t>(what)][breakTake];
+
+		// Where it stood: it is left behind there as the car drives on. The bigger, the further it carries.
+		ShotAt(sound, position, mine ? (kind == LooseKind::Board ? 1.0f : 0.85f) : 0.7f, pitch, kind == LooseKind::Board ? 16.0f : 11.0f);
+	}
+
+	void RaceAudio::Show(const SceneryBurst& burst)
+	{
+		rng = rng * 1664525u + 1013904223u;
+		const float pitch = 0.88f + 0.24f * static_cast<float>((rng >> 16) & 255u) / 255.0f;
+
+		switch (burst.Kind)
+		{
+		case SceneryBurst::Splash:
+			ShotAt(RaceSound::Splash, burst.Position, std::min(0.4f + 0.2f * burst.Size, 1.0f), pitch * (burst.Size > 2.0f ? 0.8f : 1.05f));
+			break;
+		case SceneryBurst::Fire:
+			ShotAt(RaceSound::BoostStart, burst.Position, 0.7f, pitch * 0.7f);
+			break;
+		case SceneryBurst::Blast:
+			ShotAt(RaceSound::Crash2, burst.Position, 0.85f, pitch * 0.75f, 16.0f);
+			break;
+		case SceneryBurst::Sparks:
+			ShotAt(RaceSound::Hit, burst.Position, 0.3f, pitch * 1.5f);
+			break;
+		case SceneryBurst::Firework:
+			ShotAt(RaceSound::Firework, burst.Position, 0.75f, pitch, 26.0f);
+			break;
+		case SceneryBurst::Roar:
+			ShotAt(RaceSound::Roar, burst.Position, 0.95f * burst.Size, pitch, 30.0f);
+			break;
+		case SceneryBurst::Rumble:
+			ShotAt(RaceSound::Rumble, burst.Position, 1.0f * burst.Size, 1.0f, 45.0f);
+			break;
+		case SceneryBurst::Horn:
+			ShotAt(RaceSound::TrainHorn, burst.Position, 1.0f, 1.0f, 20.0f);
+			break;
+		case SceneryBurst::Jet:
+			ShotAt(RaceSound::Jet, burst.Position, 1.0f * burst.Size, 1.0f, 38.0f, burst.Velocity);
+			break;
+		default:
+			break;
 		}
 	}
 
@@ -652,15 +807,15 @@ namespace Game::Racing
 		case RaceEventKind::Takedown:
 			if (mine)
 			{
-				Shot(RaceSound::Takedown, 0.95f);
+				Shot(RaceSound::Takedown, Bang(0.95f));
 			}
 			else if (onMe)
 			{
-				Shot(crashes[pick], 1.0f);
+				ShotAt(crashes[pick], event.Position, Bang(1.0f), 1.0f, 14.0f);
 			}
 			else
 			{
-				ShotAt(crashes[pick], event.Position, 0.9f);
+				ShotAt(crashes[pick], event.Position, Bang(0.9f), 1.0f, 12.0f);
 			}
 
 			break;
@@ -673,31 +828,30 @@ namespace Game::Racing
 			break;
 		case RaceEventKind::CrashBreaker:
 			// A deep boom: two crashes pitched down under the takedown sting.
-			Shot(crashes[pick], 1.0f, 0.62f);
-			Shot(crashes[(pick + 1) % std::size(crashes)], 0.9f, 0.8f);
-			Shot(RaceSound::Takedown, 0.8f);
+			ShotAt(crashes[pick], event.Position, Bang(0.9f), 0.72f, 22.0f);
+			ShotAt(crashes[(pick + 1) % std::size(crashes)], event.Position, Bang(0.8f), 1.0f, 16.0f);
 			break;
 		case RaceEventKind::Wrecked:
 			if (mine)
 			{
 				if (event.Cause != WreckCause::Takedown)
 				{
-					Shot(crashes[pick], 1.0f);
+					ShotAt(crashes[pick], event.Position, Bang(1.0f), 1.0f, 14.0f);
 				}
 
 				Shot(RaceSound::SlowIn, 0.7f);
-				Shot(RaceSound::Glass, 0.5f);
+				ShotAt(RaceSound::Glass, event.Position, 0.6f, 1.0f, 10.0f);
 			}
 			else if (event.Cause != WreckCause::Takedown)
 			{
-				ShotAt(crashes[pick], event.Position, 0.8f);
+				ShotAt(crashes[pick], event.Position, Bang(0.8f), 1.0f, 12.0f);
 			}
 
 			break;
 		case RaceEventKind::TrafficCheck:
 			if (mine)
 			{
-				Shot(RaceSound::Hit, 0.8f, 0.95f);
+				ShotAt(RaceSound::Hit, event.Position, 0.9f, 0.95f, 11.0f);
 			}
 			else
 			{
@@ -749,13 +903,20 @@ namespace Game::Racing
 			}
 
 			break;
+		case RaceEventKind::BoostChain:
+			if (mine)
+			{
+				Shot(RaceSound::BoostFull, 0.7f, 1.25f);
+			}
+
+			break;
 		case RaceEventKind::BoostFull:
 			Shot(RaceSound::BoostFull, 0.45f);
 			break;
 		case RaceEventKind::Shunt:
 			if (mine || onMe)
 			{
-				Shot(RaceSound::Thud, 0.7f);
+				ShotAt(RaceSound::Thud, event.Position, 0.8f, 1.0f, 10.0f);
 			}
 
 			break;

@@ -232,6 +232,20 @@ namespace Swim::Render
 		resources.LocalCount = header.LocalCount;
 		resources.FirstLocalRow = header.FirstLocalRow;
 		resources.RowCount = directionalCapacity + localCapacity;
+
+		if (keepRows)
+		{
+			const auto first = mirror.begin() + header.FirstLocalRow;
+			resources.LocalRows.assign(first, first + header.LocalCount);
+			resources.LocalOwners.reserve(header.LocalCount);
+
+			for (std::uint32_t i = 0; i < header.LocalCount; ++i)
+			{
+				const auto owner = rowOwners[header.FirstLocalRow + i];
+				resources.LocalOwners.push_back(std::uint64_t(slots[owner].Generation) << 32 | owner);
+			}
+		}
+
 		lastRows = lastRuns = 0;
 		lastBytes = 0;
 		lastHeader = false;

@@ -75,6 +75,10 @@ namespace Engine
 		// keeps drawing until its replacement is resident, so the name never draws nothing.
 		MeshHandle Register(std::string_view name, const ProceduralMeshes::MeshData& mesh);
 
+		// The same for an asset made ahead of time (ProceduralMeshes::ToMeshAsset, on any
+		// thread): only publishing it is left to do here.
+		MeshHandle Register(std::string_view name, Swim::Assets::MeshAsset mesh);
+
 		MeshHandle Find(std::string_view name) const;
 
 		// Drops a registered procedural mesh. Its GPU data is retired by the next
@@ -94,6 +98,9 @@ namespace Engine
 		// thin cut-out details intact at a distance) and cooked ones.
 		TextureHandle RegisterTexture(std::string_view name, std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8,
 			bool srgb = true, bool mips = true);
+
+		// The same for an asset made ahead of time (MakeTextureAsset, on any thread).
+		TextureHandle RegisterTexture(std::string_view name, Swim::Assets::TextureAsset texture);
 
 		TextureHandle FindTexture(std::string_view name) const;
 
@@ -252,6 +259,7 @@ namespace Engine
 
 	// A full RGBA8 mip chain (box filtered; sRGB images are filtered in linear space).
 	Swim::Assets::TextureAsset MakeTextureAsset(
-		std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8, bool srgb, bool mips = true);
+		std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba8, bool srgb, bool mips = true,
+		std::uint32_t mostLevels = 32); // Fewer levels for an atlas: past the size of its cells they run together.
 
 } // namespace Engine

@@ -234,7 +234,7 @@ namespace
 					for (std::uint32_t binding = 0; binding < writes.size(); ++binding)
 					{
 						const auto range = c.GetRange(buffers[binding]);
-						writes[binding] = { binding, 0, range.Buffer, nullptr, nullptr, range.Offset, range.Size };
+						writes[binding] = { binding, 0, range.Buffer, nullptr, nullptr, nullptr, range.Offset, range.Size };
 					}
 
 					table->Write(writes);

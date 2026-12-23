@@ -14,7 +14,8 @@ namespace Engine
 	{
 
 		constexpr std::uint32_t MaxChannels = 8;
-		constexpr std::uint32_t Block = 32; // Frames between parameter glides and coefficient updates.
+		constexpr std::size_t MaxParams = 16;
+		constexpr std::uint32_t Block = 16; // Frames between parameter glides and coefficient updates.
 		constexpr float Pi = std::numbers::pi_v<float>;
 
 		AudioEffectParamSpec P(
@@ -113,15 +114,6 @@ namespace Engine
 
 				switch (type)
 				{
-				case AudioEffectType::LowPass:
-					b0 = (1 - cw) / 2, b1 = 1 - cw, b2 = (1 - cw) / 2, a0 = 1 + alpha, a1 = -2 * cw, a2 = 1 - alpha;
-					break;
-				case AudioEffectType::HighPass:
-					b0 = (1 + cw) / 2, b1 = -(1 + cw), b2 = (1 + cw) / 2, a0 = 1 + alpha, a1 = -2 * cw, a2 = 1 - alpha;
-					break;
-				case AudioEffectType::BandPass:
-					b0 = alpha, b1 = 0, b2 = -alpha, a0 = 1 + alpha, a1 = -2 * cw, a2 = 1 - alpha;
-					break;
 				case AudioEffectType::Peak:
 					b0 = 1 + alpha * a, b1 = -2 * cw, b2 = 1 - alpha * a, a0 = 1 + alpha / a, a1 = -2 * cw, a2 = 1 - alpha / a;
 					break;
@@ -151,6 +143,40 @@ namespace Engine
 				Z1[c] = B1 * x - A1 * y + Z2[c];
 				Z2[c] = B2 * x - A2 * y;
 				return y;
+			}
+		};
+
+		// The same low, high and band pass, in the form whose state stays right while the cutoff moves: a
+		// biquad's coefficients changed under it make it jump.
+		struct Sweepable
+		{
+			float G = -1.0f;
+			std::array<float, MaxChannels> A{};
+			std::array<float, MaxChannels> B{};
+
+			void Run(AudioEffectType type, float* frames, std::uint32_t count, std::uint32_t channels, float rate, float frequency, float q)
+			{
+				const float to = std::tan(Pi * std::clamp(frequency, 10.0f, rate * 0.49f) / rate);
+				const float from = G < 0.0f ? to : G;
+				const float k = 1.0f / std::max(q, 0.05f);
+				G = to;
+
+				for (std::uint32_t i = 0; i < count; ++i)
+				{
+					const float g = from + (to - from) * static_cast<float>(i + 1) / static_cast<float>(count);
+					const float a1 = 1.0f / (1.0f + g * (g + k));
+
+					for (std::uint32_t c = 0; c < channels; ++c)
+					{
+						float& x = frames[i * channels + c];
+						const float v3 = x - B[c];
+						const float v1 = a1 * (A[c] + g * v3);
+						const float v2 = B[c] + g * v1;
+						A[c] = 2.0f * v1 - A[c];
+						B[c] = 2.0f * v2 - B[c];
+						x = type == AudioEffectType::LowPass ? v2 : type == AudioEffectType::HighPass ? x - k * v1 - v2 : k * v1;
+					}
+				}
 			}
 		};
 
@@ -224,12 +250,14 @@ namespace Engine
 		struct Unit
 		{
 			const AudioEffectSpec* Spec = nullptr;
-			bool Enabled = true;
-			std::vector<float> Target;
+			// Written by whoever sets the chain, read by the audio thread, with no lock between them.
+			std::atomic<bool> Enabled{ true };
+			std::array<std::atomic<float>, MaxParams> Target{};
+			float Blend = 1.0f; // How much of it is heard: glides, so turning it on or off never clicks.
 			std::vector<float> Current;
-			bool Fresh = true;
 
 			Biquad Filter;
+			Sweepable Sweep;
 			std::array<DelayLine, MaxChannels> Lines;
 			std::array<float, MaxChannels> Low{};
 			std::array<std::array<Comb, 8>, 2> Combs;
@@ -289,6 +317,7 @@ namespace Engine
 
 		void Clear(Unit& unit)
 		{
+			unit.Sweep = {};
 			unit.Filter.Z1 = {};
 			unit.Filter.Z2 = {};
 
@@ -339,16 +368,21 @@ namespace Engine
 		}
 
 		// One block (at most Block frames) of one effect, its parameters already glided.
-		void Run(Unit& unit, float* frames, std::uint32_t count, std::uint32_t channels, float rate)
+		void Run(Unit& unit, float* frames, std::uint32_t count, std::uint32_t channels, float rate, float from = 1.0f, float to = 1.0f)
 		{
 			const auto& v = unit.Current;
 			const std::uint32_t stereo = std::min(channels, 2u);
+			// What an echo is fed comes in with the effect: fed at full from its first sample, the first
+			// echo would start with a click however softly the effect itself was turned up.
+			const auto feed = [&](std::uint32_t i) { return from + (to - from) * static_cast<float>(i + 1) / static_cast<float>(count); };
 
 			switch (unit.Spec->Type)
 			{
 			case AudioEffectType::LowPass:
 			case AudioEffectType::HighPass:
 			case AudioEffectType::BandPass:
+				unit.Sweep.Run(unit.Spec->Type, frames, count, channels, rate, v[0], v[1]);
+				return;
 			case AudioEffectType::LowShelf:
 			case AudioEffectType::HighShelf:
 			case AudioEffectType::Peak:
@@ -382,7 +416,7 @@ namespace Engine
 				for (std::uint32_t i = 0; i < count; ++i)
 				{
 					float* f = frames + i * channels;
-					const float input = (f[0] + f[stereo - 1]) * 0.015f;
+					const float input = (f[0] + f[stereo - 1]) * 0.015f * feed(i);
 					float out[2] = { 0.0f, 0.0f };
 
 					for (int side = 0; side < 2; ++side)
@@ -437,7 +471,7 @@ namespace Engine
 					{
 						const float input = pingPong ? (c == 0 ? (f[0] + f[1]) * 0.5f : 0.0f) : f[c];
 						const float fed = pingPong && c < 2 ? echoes[1 - c] : echoes[c];
-						unit.Lines[c].Push(input + fed * feedback);
+						unit.Lines[c].Push(input * feed(i) + fed * feedback);
 						f[c] = f[c] * (1.0f - mix) + echoes[c] * mix;
 					}
 				}
@@ -694,124 +728,125 @@ namespace Engine
 		std::vector<std::unique_ptr<Unit>> Units;
 		std::atomic<bool> Empty{ true };
 		float Glide = 0.0f;
+		float Fade = 0.0f; // Of Blend, a block.
+		std::mutex SetLock; // One Set at a time. Lock is only for changing which effects there are.
 	};
 
 	AudioEffectChain::AudioEffectChain(std::uint32_t sampleRate, std::uint32_t channels) : impl(std::make_unique<Impl>())
 	{
 		impl->Rate = std::max(sampleRate, 8000u);
 		impl->Channels = std::clamp(channels, 1u, MaxChannels);
-		// About 10 ms to reach a new value.
-		impl->Glide = 1.0f - std::exp(-static_cast<float>(Block) / (0.01f * static_cast<float>(impl->Rate)));
+		// Some 25 ms to reach a new value.
+		impl->Fade = static_cast<float>(Block) / (0.02f * static_cast<float>(impl->Rate));
+		impl->Glide = 1.0f - std::exp(-static_cast<float>(Block) / (0.025f * static_cast<float>(impl->Rate)));
 	}
 
 	AudioEffectChain::~AudioEffectChain() = default;
 
 	void AudioEffectChain::Set(std::span<const AudioEffectSettings> effects)
 	{
-		std::vector<std::unique_ptr<Unit>> created(effects.size());
+		std::lock_guard setting(impl->SetLock);
+		std::vector<std::pair<const AudioEffectSpec*, const AudioEffectSettings*>> wanted;
+		wanted.reserve(effects.size());
 
-		// Units for new effects are built before taking the lock (their buffers allocate).
+		for (const auto& settings : effects)
 		{
-			std::lock_guard lock(impl->Lock);
-
-			for (std::size_t i = 0; i < effects.size(); ++i)
+			if (const auto* spec = FindAudioEffect(settings.Effect); spec && spec->Params.size() <= MaxParams)
 			{
-				const auto* spec = FindAudioEffect(effects[i].Effect);
-
-				if (spec && (i >= impl->Units.size() || impl->Units[i]->Spec != spec))
-				{
-					created[i] = std::make_unique<Unit>();
-					created[i]->Spec = spec;
-				}
+				wanted.push_back({ spec, &settings });
 			}
 		}
 
-		for (auto& unit : created)
+		bool same = wanted.size() == impl->Units.size();
+
+		for (std::size_t i = 0; i < wanted.size() && same; ++i)
 		{
-			if (unit)
-			{
-				Prepare(*unit, impl->Rate, impl->Channels);
-			}
+			same = impl->Units[i]->Spec == wanted[i].first;
 		}
 
-		std::vector<std::unique_ptr<Unit>> retired;
-		std::lock_guard lock(impl->Lock);
-		std::vector<std::unique_ptr<Unit>> units;
+		std::vector<std::unique_ptr<Unit>> created(wanted.size());
 		bool empty = true;
 
-		for (std::size_t i = 0; i < effects.size(); ++i)
+		for (std::size_t i = 0; i < wanted.size(); ++i)
 		{
-			const auto* spec = FindAudioEffect(effects[i].Effect);
+			const auto& [spec, settings] = wanted[i];
+			Unit* unit = i < impl->Units.size() && impl->Units[i]->Spec == spec ? impl->Units[i].get() : nullptr;
+			const bool fresh = unit == nullptr;
 
-			if (!spec)
+			if (fresh)
 			{
-				continue;
+				created[i] = std::make_unique<Unit>();
+				unit = created[i].get();
+				unit->Spec = spec;
+				Prepare(*unit, impl->Rate, impl->Channels);
 			}
 
-			std::unique_ptr<Unit> unit;
+			auto values = AudioEffectDefaults(*spec);
 
-			if (created[i])
-			{
-				unit = std::move(created[i]);
-			}
-			else if (i < impl->Units.size() && impl->Units[i] && impl->Units[i]->Spec == spec)
-			{
-				unit = std::move(impl->Units[i]);
-			}
-			else
-			{
-				continue;
-			}
-
-			unit->Enabled = effects[i].Enabled;
-			unit->Target = AudioEffectDefaults(*spec);
-
-			for (std::size_t p = 0; p < unit->Target.size() && p < effects[i].Values.size(); ++p)
+			for (std::size_t p = 0; p < values.size() && p < settings->Values.size(); ++p)
 			{
 				const auto& param = spec->Params[p];
-				unit->Target[p] =
-					std::clamp(std::isfinite(effects[i].Values[p]) ? effects[i].Values[p] : param.Default, param.Min, param.Max);
+				values[p] = std::clamp(std::isfinite(settings->Values[p]) ? settings->Values[p] : param.Default, param.Min, param.Max);
 			}
 
-			if (unit->Fresh)
+			for (std::size_t p = 0; p < values.size(); ++p)
 			{
-				unit->Current = unit->Target;
-				unit->Fresh = false;
+				unit->Target[p].store(values[p], std::memory_order_relaxed);
 			}
 
-			empty = empty && !unit->Enabled;
-			units.push_back(std::move(unit));
+			unit->Enabled.store(settings->Enabled, std::memory_order_relaxed);
+
+			if (fresh)
+			{
+				unit->Current = std::move(values);
+				unit->Blend = settings->Enabled ? 1.0f : 0.0f;
+			}
+
+			empty = empty && !settings->Enabled;
 		}
 
-		retired = std::move(impl->Units);
-		impl->Units = std::move(units);
+		if (!same)
+		{
+			std::vector<std::unique_ptr<Unit>> retired; // Freed after the lock is let go.
+			{
+				std::lock_guard lock(impl->Lock);
+
+				for (std::size_t i = 0; i < created.size(); ++i)
+				{
+					if (!created[i])
+					{
+						created[i] = std::move(impl->Units[i]);
+					}
+				}
+
+				retired = std::move(impl->Units);
+				impl->Units = std::move(created);
+			}
+		}
+
 		impl->Empty.store(empty, std::memory_order_release);
 	}
 
 	void AudioEffectChain::Process(float* frames, std::uint32_t frameCount)
 	{
-		if (impl->Empty.load(std::memory_order_acquire))
-		{
-			return;
-		}
-
-		std::unique_lock lock(impl->Lock, std::try_to_lock);
-
-		if (!lock.owns_lock())
-		{
-			return;
-		}
-
+		// Held elsewhere only for a few pointer moves, when the effects themselves change. (It used to
+		// let the block through untouched then: a click, every time.)
+		std::lock_guard lock(impl->Lock);
 		const auto rate = static_cast<float>(impl->Rate);
 		const auto channels = impl->Channels;
+		std::array<float, Block * MaxChannels> dry;
 
 		for (std::uint32_t at = 0; at < frameCount; at += Block)
 		{
 			const std::uint32_t count = std::min(Block, frameCount - at);
+			float* block = frames + std::size_t(at) * channels;
 
 			for (auto& unit : impl->Units)
 			{
-				if (!unit->Enabled)
+				const float goal = unit->Enabled.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+				const float from = unit->Blend;
+
+				if (from == 0.0f && goal == 0.0f)
 				{
 					continue;
 				}
@@ -819,22 +854,56 @@ namespace Engine
 				for (std::size_t p = 0; p < unit->Current.size(); ++p)
 				{
 					auto& current = unit->Current[p];
-					current = unit->Spec->Params[p].Integer ? unit->Target[p] : current + (unit->Target[p] - current) * impl->Glide;
+					const float target = unit->Target[p].load(std::memory_order_relaxed);
+					// Silent until now: it starts where it is wanted.
+					current = unit->Spec->Params[p].Integer || from == 0.0f ? target : current + (target - current) * impl->Glide;
 				}
 
-				Run(*unit, frames + std::size_t(at) * channels, count, channels, rate);
+				const float to = goal > from ? std::min(from + impl->Fade, goal) : std::max(from - impl->Fade, goal);
+				unit->Blend = to;
+
+				if (from == 1.0f && to == 1.0f)
+				{
+					Run(*unit, block, count, channels, rate);
+					continue;
+				}
+
+				std::copy_n(block, std::size_t(count) * channels, dry.data());
+				Run(*unit, block, count, channels, rate, from, to);
+
+				for (std::uint32_t i = 0; i < count; ++i)
+				{
+					const float wet = from + (to - from) * static_cast<float>(i + 1) / static_cast<float>(count);
+
+					for (std::uint32_t c = 0; c < channels; ++c)
+					{
+						float& x = block[i * channels + c];
+						x = dry[i * channels + c] + (x - dry[i * channels + c]) * wet;
+					}
+				}
+
+				if (to == 0.0f)
+				{
+					Clear(*unit); // No old tail when it comes back.
+				}
 			}
 		}
 	}
 
 	void AudioEffectChain::Reset()
 	{
+		std::lock_guard setting(impl->SetLock);
 		std::lock_guard lock(impl->Lock);
 
 		for (auto& unit : impl->Units)
 		{
 			Clear(*unit);
-			unit->Current = unit->Target;
+			unit->Blend = unit->Enabled.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+
+			for (std::size_t p = 0; p < unit->Current.size(); ++p)
+			{
+				unit->Current[p] = unit->Target[p].load(std::memory_order_relaxed);
+			}
 		}
 	}
 

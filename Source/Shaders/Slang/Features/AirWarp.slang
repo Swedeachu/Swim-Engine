@@ -6,7 +6,7 @@
 struct WarpRecord
 {
 	float4 Center; // w: radius.
-	float4 Params; // x: strength, below zero outward; y: twist.
+	float4 Params; // x: strength, below zero outward; y: twist; z: heat.
 };
 
 struct WarpConstants
@@ -69,6 +69,30 @@ ForwardTransparentTargets fragmentMain(VertexOutput input)
 	if (mask <= 0.0 || abs(turned) < 1.0e-12)
 	{
 		discard;
+	}
+
+	if (warp.Params.z > 0.0)
+	{
+		// Hot air: ripples that climb, wider ones carrying finer ones, a centimetre or two either way.
+		// The pattern goes along with its source: tied to the world it would race past a moving one.
+		const float2 metres = float2(p.x, p.y) * warp.Center.w;
+		const float t = Constants.Time;
+		const float wide = sin(metres.y * 9.0 - t * 4.0 + sin(metres.x * 7.0 + t * 1.3) * 1.4);
+		const float fineWave = sin(metres.y * 21.0 - t * 7.0 + sin(metres.x * 15.0 - t * 1.9) * 1.8);
+		const float across = sin(metres.x * 12.0 + t * 2.1 + sin(metres.y * 10.0 - t * 4.0) * 1.6);
+		const float2 sway = float2(wide * 0.65 + fineWave * 0.35, across * 0.45) * warp.Params.x * warp.Params.z * 0.045 / warp.Center.w;
+		const float2 shift = float2(sway.x * alongY.y - sway.y * alongY.x, sway.y * alongX.x - sway.x * alongX.y) / turned;
+		const float2 from = saturate((input.Position.xy + clamp(shift, -6.0, 6.0)) / Constants.Size);
+		const float2 at = SceneDepth.SampleLevel(SceneSampler, from, 0.0) > input.Position.z ? input.Position.xy / Constants.Size : from;
+		const float soft = smoothstep(1.0, 0.35, reach) * smoothstep(0.5, 2.2, away);
+		ForwardTransparentTargets hot;
+		// Only the difference is added, so that a flame drawn before it still burns through.
+		const float3 still = SceneColor.SampleLevel(SceneSampler, input.Position.xy / Constants.Size, 0.0).rgb;
+		hot.Color = float4((min(SceneColor.SampleLevel(SceneSampler, at, 0.0).rgb, 64.0) - min(still, 64.0)) * soft, 0.0);
+		hot.Indirect = float4(0.0, 0.0, 0.0, 0.0);
+		hot.Reflectance = hot.Indirect;
+		hot.Specular = hot.Indirect;
+		return hot;
 	}
 
 	// Rings run inward (or out), bent by arms that turn around the middle.

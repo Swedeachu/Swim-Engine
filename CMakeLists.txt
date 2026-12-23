@@ -1687,6 +1687,16 @@ if(SWIM_TEXT_DEPENDENCIES_AVAILABLE)
 	target_link_libraries(SwimEngineRuntime PRIVATE Swim::TextDependencies)
 endif()
 
+# The film while the engine loads (Engine/Runtime/StartupFilm.cpp): libraries every Windows has.
+if(WIN32 AND NOT SWIM_OFFLINE_DEPENDENCY_STUBS)
+	target_link_libraries(SwimEngineRuntime PRIVATE d3d11 dxgi dcomp d2d1 dwrite mfuuid shlwapi ole32 oleaut32)
+	target_compile_definitions(SwimEngineRuntime PRIVATE SWIM_STARTUP_FILM=1)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SWIM_FFMPEG_DECODERS AND SWIM_AUDIO_AVAILABLE AND SWIM_TEXT_DEPENDENCIES_AVAILABLE)
+	# X11 and Wayland are loaded at run time; SDL already needs the X11 headers.
+	target_link_libraries(SwimEngineRuntime PRIVATE Swim::FFmpeg ${CMAKE_DL_LIBS})
+	target_compile_definitions(SwimEngineRuntime PRIVATE SWIM_STARTUP_FILM=1)
+endif()
+
 # Video export encoders (cmake/VideoDependencies.cmake).
 if(SWIM_MEDIA_FOUNDATION_AVAILABLE)
 	target_link_libraries(SwimEngineRuntime PRIVATE mfplat mfreadwrite mfuuid d3d11)
@@ -1876,15 +1886,36 @@ if(SWIM_BUILD_SANDBOX)
 	# Built on request: cmake --build --preset <preset> --target TakedownRushTools
 	add_executable(TakedownRushTools EXCLUDE_FROM_ALL
 		Source/Tools/RacingTools/RacingToolsMain.cpp
+		Source/Game/Racing/CarBody.cpp
+		Source/Game/Racing/SceneryTextures.cpp
+		Source/Game/Racing/CarDamage.cpp
 		Source/Game/Racing/CarModel.cpp
+		Source/Engine/Systems/Renderer/Runtime/MeshDeform.cpp
+		Source/Engine/Systems/Renderer/Runtime/SculptMesh.cpp
+		Source/Game/MeshDetail.cpp
 		Source/Game/Racing/FlatMesh.cpp
 		Source/Game/Racing/RaceTypes.cpp
 		Source/Game/Racing/RacingTextures.cpp
+		Source/Game/Racing/RacingWork.cpp
 		Source/Game/Racing/Track.cpp
 		Source/Game/Racing/TrackMap.cpp
-		Source/Game/Racing/TrackThemes.cpp
+		Source/Game/Racing/CourseAudit.cpp
+		Source/Game/Racing/ClipCheck.cpp
+		Source/Game/Racing/FlickerCheck.cpp
+		Source/Game/Racing/BoostMeterArt.cpp
+		Source/Game/Racing/ZFightCheck.cpp
+		Source/Game/Racing/DriveCheck.cpp
+		Source/Game/Racing/CourseFile.cpp
+		Source/Game/Racing/TrackLand.cpp
 		Source/Game/Racing/TrackScenery.cpp
 		Source/Game/Racing/SceneryProps.cpp
+		Source/Game/Racing/SceneryLandmarks.cpp
+		Source/Game/Racing/SetPieces.cpp
+		Source/Game/Racing/SetPieceModels.cpp
+		Source/Game/Racing/Tunnels.cpp
+		Source/Game/Racing/Byways.cpp
+		Source/Game/Racing/LocalPlaces.cpp
+		Source/Game/Racing/SceneryLife.cpp
 		Source/Game/Racing/RacingContent.cpp
 	)
 	target_link_libraries(TakedownRushTools PRIVATE Swim::Engine)
@@ -1895,6 +1926,54 @@ if(SWIM_BUILD_SANDBOX)
 	)
 	swim_apply_engine_compile_options(TakedownRushTools)
 	swim_set_solution_folder(TakedownRushTools "Tools")
+
+	# Cinema: the offline renderer that shoots the engine's films (Assets/Intro) from their
+	# source: modelling, a liquid solver, a path tracer and sound. docs/Cinema.md.
+	# Built on request: cmake --build --preset <preset> --target SwimCinema
+	if(SWIM_WITH_VIDEO_EXPORT)
+		# Its programs are its own: staged apart from the runtime set, SPIR-V only.
+		set(SWIM_CINEMA_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Shaders/Cinema")
+		set(SWIM_CINEMA_SHADERS "")
+		function(swim_add_cinema_shader name source)
+			set(SWIM_SLANG_DXC_DIR "")
+			swim_add_slang_program(${name}
+				SOURCE "Source/Shaders/Slang/Cinema/${source}"
+				OUTPUT_DIRECTORY "${SWIM_CINEMA_SHADER_DIR}"
+				PROFILE spirv_1_5
+				DEFINES ${ARGN}
+			)
+			set(SWIM_CINEMA_SHADERS ${SWIM_CINEMA_SHADERS} "${${name}_SPIRV}" "${${name}_REFLECTION}" PARENT_SCOPE)
+		endfunction()
+		foreach(pass IN ITEMS Clear:0 Mass:1 Momentum:2 Grid:3 Move:4 Snapshot:5 FieldClear:6 Splat:7 Smooth:8 Vertices:9 Triangles:10 Wet:11 Drops:12)
+			string(REPLACE ":" ";" pass "${pass}")
+			list(GET pass 0 pass_name)
+			list(GET pass 1 pass_index)
+			swim_add_cinema_shader(CinemaWater${pass_name} CinemaWater.slang CINEMA_PASS=${pass_index})
+		endforeach()
+		foreach(pass IN ITEMS Resolve:0 Haze:1 Variance:2 Denoise:3 BloomDown:4 BloomUp:5 Grade:6)
+			string(REPLACE ":" ";" pass "${pass}")
+			list(GET pass 0 pass_name)
+			list(GET pass 1 pass_index)
+			swim_add_cinema_shader(Cinema${pass_name} CinemaFinish.slang CINEMA_PASS=${pass_index})
+		endforeach()
+		swim_add_cinema_shader(CinemaTrace CinemaTrace.slang)
+		swim_add_cinema_shader(CinemaClear CinemaClear.slang)
+		add_custom_target(SwimCinemaShaders DEPENDS ${SWIM_CINEMA_SHADERS})
+		swim_set_solution_folder(SwimCinemaShaders "Tools")
+		file(GLOB_RECURSE SWIM_CINEMA_SOURCES "${PROJECT_SOURCE_DIR}/Source/Tools/Cinema/*.cpp" "${PROJECT_SOURCE_DIR}/Source/Tools/Cinema/*.h")
+		add_executable(SwimCinema EXCLUDE_FROM_ALL ${SWIM_CINEMA_SOURCES})
+		add_dependencies(SwimCinema SwimCinemaShaders)
+		target_link_libraries(SwimCinema PRIVATE Swim::Engine)
+		target_include_directories(SwimCinema PRIVATE ${PROJECT_SOURCE_DIR}/Source)
+		target_compile_definitions(SwimCinema PRIVATE
+			SWIM_CINEMA_SHADER_DIR="${SWIM_CINEMA_SHADER_DIR}"
+			_CRT_SECURE_NO_WARNINGS
+			$<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
+			$<$<PLATFORM_ID:Windows>:NOMINMAX>
+		)
+		swim_apply_engine_compile_options(SwimCinema)
+		swim_set_solution_folder(SwimCinema "Tools")
+	endif()
 endif()
 
 # The full configure has the widest dependency surface (EnTT, GLM, the physics

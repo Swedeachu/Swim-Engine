@@ -205,7 +205,7 @@ namespace Engine
 		systemDesc.Checks.Synchronization = desc.Validation && desc.SyncValidation;
 		systemDesc.EchoDiagnostics = true;
 		systemDesc.HighPriorityGraphicsQueue = desc.HighPriority;
-		systemDesc.Upscalers = desc.Upscalers && desc.Window;
+		systemDesc.Upscalers = desc.Upscalers && (desc.Window || desc.HeadlessUpscalers);
 		systemDesc.UpscalerFeatures = desc.UpscalerFeatures;
 		const auto displayLuid = DisplayAdapterLuid(window);
 

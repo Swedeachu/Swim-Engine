@@ -4,11 +4,9 @@
 #include "Game/ThemedPause.h"
 
 #include "Engine/Systems/Scene/Scene.h"
-#include "Engine/Systems/Scene/SceneLook.h"
 #include "Engine/Systems/UI/UiDocument.h"
 
 #include <array>
-#include <future>
 #include <memory>
 #include <random>
 
@@ -103,6 +101,10 @@ namespace Game::ManCat
 
 		using ManCatGame::ManCatGame;
 
+		// Makes him and the sky ahead of time, a little a frame. True once this scene would show the reel
+		// from its first frame on (the scene before it stays up until then).
+		static bool Warm(Engine::Scene& scene);
+
 		int Init() override;
 
 		void Update(double dt) override;
@@ -111,7 +113,7 @@ namespace Game::ManCat
 
 	  private:
 
-		void ShowTip(int index);
+		void StartReel();
 		void BuildReel();
 		void PlaceBlock(std::size_t index, float z);
 		void UpdateReel(float dt);
@@ -146,20 +148,8 @@ namespace Game::ManCat
 		float reelTime = 0.0f;
 		int shotIndex = -1;
 		bool reel = false;
-		std::future<std::shared_ptr<const CityData>> building;
-		std::shared_ptr<Swim::UI::UiDocument> document;
-		Swim::UI::UiNodeId tipKind{};
-		Swim::UI::UiNodeId tipTitle{};
-		Swim::UI::UiNodeId tipText{};
-		Swim::UI::UiNodeId status{};
-		Swim::UI::UiNodeId fill{};
-		std::array<Swim::UI::UiNodeId, 3> dots{};
-		Swim::UI::UiNodeId emblem{};
-		std::mt19937 random{ 77u };
-		int tip = 0;
 		float time = 0.0f;
-		float tipTime = 0.0f;
-		float shown = 0.0f;
+		bool firstLook = false;
 		bool ready = false;
 		bool leaving = false;
 

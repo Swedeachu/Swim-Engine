@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 namespace Game::Racing
 {
@@ -35,21 +36,33 @@ namespace Game::Racing
 		{
 			const char* Name;
 			glm::vec3 Color;
+			PaintFinish Finish = PaintFinish::Gloss;
+			RimColor Rims = RimColor::Silver;
 		};
 
-		constexpr PaintDef Paints[PaintCount] = {
-			{ "Signal Yellow", { 1.0f, 0.82f, 0.05f } },
-			{ "Race Red", { 0.86f, 0.06f, 0.08f } },
-			{ "Burnt Orange", { 1.0f, 0.42f, 0.02f } },
-			{ "Hyper Blue", { 0.08f, 0.35f, 1.0f } },
-			{ "Grape", { 0.55f, 0.08f, 0.62f } },
-			{ "Toxic Green", { 0.25f, 0.85f, 0.12f } },
-			{ "Teal", { 0.02f, 0.62f, 0.66f } },
-			{ "Pearl White", { 0.95f, 0.95f, 0.97f } },
-			{ "Gunmetal", { 0.3f, 0.32f, 0.36f } },
-			{ "Midnight", { 0.06f, 0.06f, 0.08f } },
-			{ "Hot Pink", { 1.0f, 0.18f, 0.55f } },
-			{ "Gold", { 0.95f, 0.66f, 0.15f } },
+		constexpr PaintDef Paints[PaintCount + WonPaintCount] = {
+			{ "Signal Yellow", { 1.0f, 0.82f, 0.05f }, PaintFinish::Gloss, RimColor::Black },
+			{ "Race Red", { 0.86f, 0.06f, 0.08f }, PaintFinish::Candy, RimColor::Gunmetal },
+			{ "Burnt Orange", { 1.0f, 0.42f, 0.02f }, PaintFinish::Metallic, RimColor::Black },
+			{ "Hyper Blue", { 0.08f, 0.35f, 1.0f }, PaintFinish::Metallic, RimColor::Gold },
+			{ "Grape", { 0.55f, 0.08f, 0.62f }, PaintFinish::Candy, RimColor::Silver },
+			{ "Toxic Green", { 0.25f, 0.85f, 0.12f }, PaintFinish::Pearl, RimColor::Black },
+			{ "Teal", { 0.02f, 0.62f, 0.66f }, PaintFinish::Metallic, RimColor::Bronze },
+			{ "Pearl White", { 0.95f, 0.95f, 0.97f }, PaintFinish::Pearl, RimColor::Gold },
+			{ "Gunmetal", { 0.3f, 0.32f, 0.36f }, PaintFinish::Satin, RimColor::Accent },
+			{ "Midnight", { 0.06f, 0.06f, 0.08f }, PaintFinish::Gloss, RimColor::Silver },
+			{ "Hot Pink", { 1.0f, 0.18f, 0.55f }, PaintFinish::Pearl, RimColor::Silver },
+			{ "Gold", { 0.95f, 0.66f, 0.15f }, PaintFinish::Chrome, RimColor::Black },
+			{ "Sunset Coral", { 1.0f, 0.36f, 0.27f }, PaintFinish::Pearl, RimColor::Silver },
+			{ "Storm Slate", { 0.16f, 0.26f, 0.36f }, PaintFinish::Satin, RimColor::Silver },
+			{ "Canyon Copper", { 0.72f, 0.3f, 0.1f }, PaintFinish::Metallic, RimColor::Bronze },
+			{ "Glacier Ice", { 0.62f, 0.88f, 0.98f }, PaintFinish::Pearl, RimColor::Silver },
+			{ "Lantern Crimson", { 0.6f, 0.01f, 0.05f }, PaintFinish::Candy, RimColor::Gold },
+			{ "Lagoon", { 0.0f, 0.78f, 0.7f }, PaintFinish::Shift, RimColor::Gunmetal },
+			{ "Hazard Rust", { 0.85f, 0.5f, 0.0f }, PaintFinish::Matte, RimColor::Black },
+			{ "Ranger Green", { 0.1f, 0.3f, 0.12f }, PaintFinish::Matte, RimColor::Bronze },
+			{ "Vino Rosso", { 0.36f, 0.03f, 0.14f }, PaintFinish::Candy, RimColor::Gold },
+			{ "Neon Violet", { 0.48f, 0.12f, 1.0f }, PaintFinish::Shift, RimColor::Black },
 		};
 
 		bool mph = false;
@@ -69,6 +82,19 @@ namespace Game::Racing
 		}
 
 		return "RACE";
+	}
+
+	std::string EventName(const Session& session)
+	{
+		const GrandPrix& cup = session.Cup;
+
+		if (!cup.On)
+		{
+			return ModeName(session.Mode);
+		}
+
+		const int races = static_cast<int>(cup.Rounds.size());
+		return "GRAND PRIX  -  RACE " + std::to_string(std::min(cup.Current + 1, races)) + " OF " + std::to_string(races);
 	}
 
 	float& CarStats::operator[](int index)
@@ -106,12 +132,67 @@ namespace Game::Racing
 
 	glm::vec3 GetPaint(int index)
 	{
-		return Paints[((index % PaintCount) + PaintCount) % PaintCount].Color;
+		return Paints[std::clamp(index, 0, PaintCount + WonPaintCount - 1)].Color;
 	}
 
 	const char* PaintName(int index)
 	{
-		return Paints[((index % PaintCount) + PaintCount) % PaintCount].Name;
+		return Paints[std::clamp(index, 0, PaintCount + WonPaintCount - 1)].Name;
+	}
+
+	namespace
+	{
+
+		const PaintDef& PaintOf(const CarLook& look) { return Paints[std::clamp(look.Paint, 0, PaintCount + WonPaintCount - 1)]; }
+
+	} // namespace
+
+	PaintFinish FinishOf(const CarLook& look)
+	{
+		return look.Finish >= 0 && look.Finish < static_cast<int>(PaintFinish::Count) ? static_cast<PaintFinish>(look.Finish) : PaintOf(look).Finish;
+	}
+
+	RimColor RimsOf(const CarLook& look)
+	{
+		return look.Rims >= 0 && look.Rims < static_cast<int>(RimColor::Count) ? static_cast<RimColor>(look.Rims) : PaintOf(look).Rims;
+	}
+
+	glm::vec3 AccentColorOf(const CarLook& look)
+	{
+		if (look.AccentPaint >= 0)
+		{
+			return GetPaint(look.AccentPaint);
+		}
+
+		const float luminance = glm::dot(GetPaint(look.Paint), glm::vec3(0.3f, 0.59f, 0.11f));
+		return luminance > 0.45f ? glm::vec3(0.035f, 0.035f, 0.04f) : glm::vec3(0.92f, 0.92f, 0.9f);
+	}
+
+	std::string LookKey(const CarLook& look)
+	{
+		return "paint" + std::to_string(look.Paint) + "-" + std::to_string(look.Finish) + "-" + std::to_string(static_cast<int>(look.Accents)) + "-" +
+			std::to_string(look.AccentPaint) + "-" + std::to_string(look.Rims);
+	}
+
+	const char* FinishName(PaintFinish finish)
+	{
+		constexpr const char* names[] = { "Gloss", "Metallic", "Pearl", "Candy", "Satin", "Matte", "Chrome", "Colour Shift" };
+		static_assert(std::size(names) == static_cast<std::size_t>(PaintFinish::Count));
+		return names[std::min(static_cast<std::size_t>(finish), std::size(names) - 1)];
+	}
+
+	const char* AccentsName(CarAccents accents)
+	{
+		constexpr const char* names[] = { "Factory", "None", "Racing Stripes", "Side Flash", "Two-Tone", "Stripes and Flash" };
+		static_assert(std::size(names) == static_cast<std::size_t>(CarAccents::Count));
+		return names[std::min(static_cast<std::size_t>(accents), std::size(names) - 1)];
+	}
+
+	const char* RimName(RimColor rims)
+	{
+		constexpr const char* names[] = { "Silver", "Gunmetal", "Black", "Gold", "Bronze", "Body Colour", "Accent Colour" };
+		static_assert(std::size(names) == static_cast<std::size_t>(RimColor::Count));
+		return names[std::min(static_cast<std::size_t>(rims), std::size(names) - 1)];
 	}
 
 	glm::vec3 BodyHalfExtents(BodyStyle style)
@@ -194,8 +275,8 @@ namespace Game::Racing
 		const float volume = t.HalfExtents.x * t.HalfExtents.z;
 		t.Mass = 780.0f * volume * (0.8f + s(stats.Strength) * 0.06f);
 		t.TakedownPower = 0.6f + s(stats.Strength) * 0.09f;
-		t.BoostFill = 0.7f + s(stats.Boost) * 0.07f;
-		t.BoostDrain = 0.34f - s(stats.Boost) * 0.015f;
+		t.BoostFill = 0.85f + s(stats.Boost) * 0.07f;
+		t.BoostDrain = 0.225f - s(stats.Boost) * 0.008f; // A full bar burns for five or six seconds.
 		return t;
 	}
 

@@ -21,12 +21,6 @@
 namespace Swim::Rhi
 {
 
-	enum class AccelerationStructureType : std::uint8_t
-	{
-		BottomLevel,
-		TopLevel
-	};
-
 	enum class AccelerationStructureBuildFlags : std::uint32_t
 	{
 		None = 0,
@@ -100,24 +94,6 @@ namespace Swim::Rhi
 		std::uint64_t Result = 0;
 		std::uint64_t BuildScratch = 0;
 		std::uint64_t UpdateScratch = 0;
-	};
-
-	struct AccelerationStructureDesc
-	{
-		AccelerationStructureType Type = AccelerationStructureType::BottomLevel;
-		std::uint64_t Size = 0; // AccelerationStructureSizes::Result.
-		std::string_view DebugName;
-	};
-
-	// Owns its storage; released on the GPU timeline like buffers.
-	class AccelerationStructure : public RhiObject
-	{
-
-	  public:
-		virtual const AccelerationStructureDesc& GetDesc() const = 0;
-
-		// The address an AccelerationStructureInstance references.
-		virtual std::uint64_t GetGpuAddress() const = 0;
 	};
 
 	struct AccelerationStructureBuild

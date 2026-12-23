@@ -1,5 +1,7 @@
 #include "Game/ThemedPause.h"
 
+#include "Game/GameGraphics.h"
+
 #include "Game/DemoMenu.h"
 
 #include "Engine/Components/UiCanvas.h"
@@ -31,6 +33,8 @@ namespace Game
 		constexpr float Left = 120.0f;	 // The page's left margin (reference 1080 high).
 		constexpr float RowWidth = 780.0f;
 		constexpr float RowHeight = 56.0f;
+		constexpr float RowGap = 4.0f;
+		constexpr float DetailHeight = 116.0f; // The description's box where it sits under the rows.
 		constexpr float SideWidth = 520.0f;
 		constexpr float TrackWidth = 230.0f;
 
@@ -179,13 +183,19 @@ namespace Game
 		UiStyle box;
 		box.Flow = UiFlow::Row;
 		box.AlignItems = UiAlign::Center;
-		box.Height = UiLength::Pixels(data.Type == PauseRow::Kind::Info ? RowHeight * 0.78f : RowHeight);
+		// A long page closes its rows up, and sets them smaller, so that the last still sits above the
+		// key legend (and the description, where that is under the rows).
+		const float room = 1080.0f - theme.RowsTop - (theme.SidePanel ? 90.0f : 90.0f + DetailHeight + 14.0f);
+		const float height = std::min(RowHeight, std::floor(room / static_cast<float>(pages[p].Rows.size())) - RowGap);
+		const float rowSize = std::min(theme.RowSize, height * 0.62f);
+		box.Height = UiLength::Pixels(data.Type == PauseRow::Kind::Info ? std::min(RowHeight * 0.78f, height) : height);
 		box.Width = UiLength::Pixels(RowWidth - theme.Lean * static_cast<float>(r));
 		box.Margin = { theme.Lean * static_cast<float>(r), 0, 0, 0 };
 		box.Padding = { 26, 0, 18, 0 };
 		box.Gap = 14.0f;
 		box.HitTest = true;
 		box.TransitionSeconds = 0.08f;
+		nodesForRow.TextSize = rowSize;
 		nodesForRow.Box = CreateStyledNode(*document, column, box);
 
 		// Anchors measure from the content box, so pull the mark back over the left padding:
@@ -203,11 +213,11 @@ namespace Game
 		grow.Grow = 1.0f;
 		const bool info = data.Type == PauseRow::Kind::Info;
 		nodesForRow.Label = MakeLabel(nodesForRow.Box, info ? theme.Small : theme.Label,
-			info ? data.Label : Spaced(data.Label, false), info ? theme.RowSize * 0.85f : theme.RowSize, info ? theme.Muted : theme.Body, &grow);
+			info ? data.Label : Spaced(data.Label, false), info ? rowSize * 0.85f : rowSize, info ? theme.Muted : theme.Body, &grow);
 
 		if (data.Type == PauseRow::Kind::Slider)
 		{
-			nodesForRow.Less = MakeLabel(nodesForRow.Box, theme.Label, "<", theme.RowSize, theme.Muted);
+			nodesForRow.Less = MakeLabel(nodesForRow.Box, theme.Label, "<", rowSize, theme.Muted);
 			UiStyle track;
 			track.Width = UiLength::Pixels(TrackWidth);
 			track.Height = UiLength::Pixels(8.0f);
@@ -221,11 +231,11 @@ namespace Game
 			fill.BackgroundEnd = UiSrgbHex(theme.Accent);
 			fill.Gradient = UiGradient::Horizontal;
 			nodesForRow.Fill = CreateStyledNode(*document, nodesForRow.Track, fill);
-			nodesForRow.More = MakeLabel(nodesForRow.Box, theme.Label, ">", theme.RowSize, theme.Muted);
+			nodesForRow.More = MakeLabel(nodesForRow.Box, theme.Label, ">", rowSize, theme.Muted);
 			UiStyle number;
-			number.Width = UiLength::Pixels(74.0f);
+			number.Width = UiLength::Pixels(data.Format ? 220.0f : 74.0f);
 			number.TextAlign = Swim::Text::TextAlign::End;
-			nodesForRow.Value = MakeLabel(nodesForRow.Box, theme.Small, " ", theme.RowSize * 0.85f, theme.Body, &number);
+			nodesForRow.Value = MakeLabel(nodesForRow.Box, theme.Small, " ", rowSize * 0.85f, theme.Body, &number);
 			document->On(nodesForRow.Track, UiEventKind::Click,
 				[this, p, r, track = nodesForRow.Track](const UiEvent& event)
 				{
@@ -264,11 +274,11 @@ namespace Game
 			UiStyle value;
 			value.Width = UiLength::Pixels(110.0f);
 			value.TextAlign = Swim::Text::TextAlign::End;
-			nodesForRow.Value = MakeLabel(nodesForRow.Box, theme.Label, " ", theme.RowSize * 0.9f, theme.Body, &value);
+			nodesForRow.Value = MakeLabel(nodesForRow.Box, theme.Label, " ", rowSize * 0.9f, theme.Body, &value);
 		}
 		else if (data.Text || (info && !data.Detail.empty()))
 		{
-			nodesForRow.Value = MakeLabel(nodesForRow.Box, theme.Small, data.Text ? std::string(" ") : data.Detail, theme.RowSize * 0.85f, theme.Body);
+			nodesForRow.Value = MakeLabel(nodesForRow.Box, theme.Small, data.Text ? std::string(" ") : data.Detail, rowSize * 0.85f, theme.Body);
 		}
 
 		document->On(nodesForRow.Box, UiEventKind::Enter,
@@ -324,8 +334,12 @@ namespace Game
 		// A wash behind the rows that fades out to the right, and a thin accent edge.
 		UiStyle wash = Pin(0, 0, 0, 0, 0, 0);
 		wash.AnchorMax = { 0, 1 };
-		wash.Width = UiLength::Pixels(Left + RowWidth + 260.0f);
-		wash.Background = UiSrgbHex(theme.Panel, 0.82f);
+		// Even behind the rows (the values at their right end have to read over a bright scene).
+		wash.Width = UiLength::Pixels(Left + RowWidth);
+		wash.Background = UiSrgbHex(theme.Panel, 0.8f);
+		CreateStyledNode(*document, root, wash);
+		wash.Offset.X = Left + RowWidth;
+		wash.Width = UiLength::Pixels(320.0f);
 		wash.BackgroundEnd = UiSrgbHex(theme.Panel, 0.0f);
 		wash.Gradient = UiGradient::Horizontal;
 		CreateStyledNode(*document, root, wash);
@@ -359,27 +373,44 @@ namespace Game
 		const auto tabRow = CreateStyledNode(*document, root, tabs);
 
 		// The side panel.
-		UiStyle side = theme.SidePanel ? Pin(1, 0, 1, 0, -120.0f, theme.RowsTop) : Pin(0, 1, 0, 1, Left, -110.0f);
-		side.Width = UiLength::Pixels(theme.SidePanel ? SideWidth : RowWidth * 0.8f);
-		side.Gap = 14.0f;
-		side.Padding = { 28, 24, 28, 26 };
+		UiStyle side = theme.SidePanel ? Pin(1, 0, 1, 0, -120.0f, theme.RowsTop) : Pin(0, 1, 0, 1, Left, -90.0f);
+		const float sideWidth = theme.SidePanel ? SideWidth : RowWidth;
+		side.Width = UiLength::Pixels(sideWidth);
+		side.Gap = theme.SidePanel ? 14.0f : 0.0f;
+		side.Padding = theme.SidePanel ? UiEdges{ 28, 24, 28, 26 } : UiEdges{ 26, 14, 26, 14 };
 		side.Background = UiSrgbHex(theme.Panel, 0.78f);
 		side.BorderWidth = 1.0f;
 		side.BorderColor = UiSrgbHex(theme.Accent, 0.28f);
+
+		if (!theme.SidePanel)
+		{
+			side.Height = UiLength::Pixels(DetailHeight); // The rows end above it (MakeRow).
+			side.Justify = UiJustify::Center;
+		}
+
 		const auto sideBox = CreateStyledNode(*document, root, side);
-		UiStyle bar;
-		bar.Width = UiLength::Pixels(64.0f);
-		bar.Height = UiLength::Pixels(3.0f);
-		bar.Background = UiSrgbHex(theme.Accent);
-		bar.BackgroundEnd = UiSrgbHex(theme.Accent2);
-		bar.Gradient = UiGradient::Horizontal;
-		CreateStyledNode(*document, sideBox, bar);
-		detailTitle = MakeLabel(sideBox, theme.Label, " ", 30.0f, theme.Highlight);
+
+		if (theme.SidePanel)
+		{
+			UiStyle bar;
+			bar.Width = UiLength::Pixels(64.0f);
+			bar.Height = UiLength::Pixels(3.0f);
+			bar.Background = UiSrgbHex(theme.Accent);
+			bar.BackgroundEnd = UiSrgbHex(theme.Accent2);
+			bar.Gradient = UiGradient::Horizontal;
+			CreateStyledNode(*document, sideBox, bar);
+			detailTitle = MakeLabel(sideBox, theme.Label, " ", 30.0f, theme.Highlight);
+		}
+		else
+		{
+			detailTitle = {}; // The highlighted row says it.
+		}
+
 		UiStyle wrap;
-		wrap.Width = UiLength::Pixels((theme.SidePanel ? SideWidth : RowWidth * 0.8f) - 56.0f);
+		wrap.Width = UiLength::Pixels(sideWidth - side.Padding.Left - side.Padding.Right);
 		wrap.TextWrap = Swim::Text::TextWrap::Word;
 		wrap.LineSpacing = 1.15f;
-		detailText = MakeLabel(sideBox, theme.Small, " ", 22.0f, theme.Body, &wrap);
+		detailText = MakeLabel(sideBox, theme.Small, " ", theme.SidePanel ? 22.0f : 20.0f, theme.Body, &wrap);
 
 		// The key legend.
 		const UiStyle foot = Pin(0, 1, 0, 1, Left, -56.0f);
@@ -409,7 +440,7 @@ namespace Game
 
 			UiStyle column = Pin(0, 0, 0, 0, Left, theme.RowsTop);
 			column.Width = UiLength::Pixels(RowWidth);
-			column.Gap = 4.0f;
+			column.Gap = RowGap;
 			column.Visible = false;
 			pageNodes.Column = CreateStyledNode(*document, root, column);
 
@@ -484,6 +515,30 @@ namespace Game
 		}
 	}
 
+	PausePage MakeGraphicsPage(Graphics::Game game, std::string name)
+	{
+		PausePage page;
+		page.Name = std::move(name);
+		const auto& options = Graphics::Options(game);
+
+		for (int i = 0; i < static_cast<int>(options.size()); ++i)
+		{
+			const auto& option = options[static_cast<std::size_t>(i)];
+			const float last = static_cast<float>(option.Count - 1);
+			PauseRow row;
+			row.Type = PauseRow::Kind::Slider;
+			row.Label = option.Label;
+			row.Detail = option.Detail;
+			row.Step = 1.0f / last;
+			row.Get = [&option, last] { return static_cast<float>(option.Get()) / last; };
+			row.Set = [&option, last](float value) { option.Set(static_cast<int>(value * last + 0.5f)); };
+			row.Format = [&option, last](float value) { return option.Name(static_cast<int>(value * last + 0.5f)); };
+			page.Rows.push_back(std::move(row));
+		}
+
+		return page;
+	}
+
 	void ThemedPause::Refresh()
 	{
 		if (!document || nodes.size() != pages.size())
@@ -507,7 +562,7 @@ namespace Game
 			const bool info = data.Type == PauseRow::Kind::Info;
 			auto box = document->GetStyle(n.Box);
 			const UiColor from = picked ? UiSrgbHex(theme.Accent, info ? 0.10f : 0.26f) : UiSrgbHex(theme.Panel, 0.0f);
-			const UiColor to = picked ? UiSrgbHex(theme.Accent, 0.0f) : UiSrgbHex(theme.Panel, 0.0f);
+			const UiColor to = picked ? UiSrgbHex(theme.Accent, info ? 0.0f : 0.07f) : UiSrgbHex(theme.Panel, 0.0f);
 
 			if (box.Background.A != from.A || box.Background.R != from.R)
 			{
@@ -539,7 +594,7 @@ namespace Game
 					document->SetStyle(n.Fill, fill);
 				}
 
-				SetLabel(n.Value, theme.Small, data.Format ? data.Format(value) : Percent(value), theme.RowSize * 0.85f);
+				SetLabel(n.Value, theme.Small, data.Format ? data.Format(value) : Percent(value), n.TextSize * 0.85f);
 				SetColour(n.Less, picked ? theme.Accent : theme.Muted, picked ? 1.0f : 0.5f);
 				SetColour(n.More, picked ? theme.Accent : theme.Muted, picked ? 1.0f : 0.5f);
 				SetColour(n.Value, picked ? theme.Highlight : theme.Body);
@@ -547,20 +602,25 @@ namespace Game
 			else if (data.Text)
 			{
 				std::string text = data.Text();
-				SetLabel(n.Value, theme.Small, text.empty() ? std::string(" ") : text, theme.RowSize * 0.85f);
+				SetLabel(n.Value, theme.Small, text.empty() ? std::string(" ") : text, n.TextSize * 0.85f);
 				SetColour(n.Value, picked ? theme.Accent : theme.Body);
 			}
 			else if (data.Type == PauseRow::Kind::Toggle && data.Get)
 			{
 				const bool on = data.Get() > 0.5f;
-				SetLabel(n.Value, theme.Label, on ? "ON" : "OFF", theme.RowSize * 0.9f);
+				SetLabel(n.Value, theme.Label, on ? "ON" : "OFF", n.TextSize * 0.9f);
 				SetColour(n.Value, on ? theme.Accent : theme.Muted);
 			}
 		}
 
 		const PauseRow* data = rows.empty() ? nullptr : &rows[row];
-		SetLabel(detailTitle, theme.Label, data ? (data->Type == PauseRow::Kind::Info ? pages[page].Name : data->Label) : pages[page].Name, 30.0f);
-		SetLabel(detailText, theme.Small, data && data->Type != PauseRow::Kind::Info && !data->Detail.empty() ? data->Detail : " ", 22.0f);
+
+		if (theme.SidePanel)
+		{
+			SetLabel(detailTitle, theme.Label, data ? (data->Type == PauseRow::Kind::Info ? pages[page].Name : data->Label) : pages[page].Name, 30.0f);
+		}
+
+		SetLabel(detailText, theme.Small, data && data->Type != PauseRow::Kind::Info && !data->Detail.empty() ? data->Detail : " ", theme.SidePanel ? 22.0f : 20.0f);
 
 		std::string keys;
 
@@ -671,6 +731,7 @@ namespace Game
 				component.BlocksPointer = true;
 				component.Order = 1000;
 				component.ReferenceHeight = 1080.0f;
+				component.ReferenceWidth = theme.SidePanel ? 1600.0f : 1240.0f; // What its columns take.
 				registry.emplace_or_replace<Engine::UiCanvas>(canvas, std::move(component));
 			}
 			else
@@ -759,6 +820,13 @@ namespace Game
 	{
 		SetOpen(scene, false);
 		scene.DispatchCommand("play");
+
+		if (OnLeave)
+		{
+			OnLeave(command);
+			return;
+		}
+
 		scene.DispatchCommand(command);
 	}
 

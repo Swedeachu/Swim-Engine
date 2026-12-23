@@ -352,7 +352,17 @@ namespace Swim::Render
 		mutable std::array<std::optional<GraphTexture>, NullTextureCount> nullHandles;
 		Rhi::Device* device = nullptr;
 		mutable std::mutex retainedMutex;
-		mutable std::unordered_map<std::string, std::unique_ptr<GpuRetainedBuffer>> retained;
+
+		// One graph may record the same named frame several times (a probe captures up to six
+		// faces a frame): each recording takes the next buffer, since a graph imports a buffer once.
+		struct RetainedSet
+		{
+			std::vector<std::unique_ptr<GpuRetainedBuffer>> Buffers;
+			std::uint64_t Graph = 0;
+			std::size_t Used = 0;
+		};
+
+		mutable std::unordered_map<std::string, RetainedSet> retained;
 
 	};
 

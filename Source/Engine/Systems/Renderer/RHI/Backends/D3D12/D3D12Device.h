@@ -63,6 +63,9 @@ namespace Swim::RhiD3D12
 		std::unique_ptr<Rhi::QueryPool> CreateQueryPool(const Rhi::QueryPoolDesc& desc) override;
 		void WaitIdle() override;
 
+		// Removes the device, as a driver reset does.
+		bool SimulateLoss() override;
+
 		const std::shared_ptr<D3D12DeviceState>& GetState() const { return state; }
 
 		D3D12Queue& GetDirectQueue() { return *queues[0]; }

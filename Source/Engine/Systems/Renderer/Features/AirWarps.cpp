@@ -14,7 +14,7 @@ namespace Engine
 		struct WarpRecord
 		{
 			std::array<float, 4> Center; // w: radius.
-			std::array<float, 4> Params; // x: strength; y: twist.
+			std::array<float, 4> Params; // x: strength; y: twist; z: heat.
 		};
 
 		struct Constants
@@ -44,7 +44,7 @@ namespace Engine
 		for (const Warp& warp : std::span(Warps).first(count))
 		{
 			records.push_back({ { warp.Center[0], warp.Center[1], warp.Center[2], std::max(warp.Radius, 0.01f) },
-				{ warp.Strength, warp.Twist, 0.0f, 0.0f } });
+				{ warp.Strength, warp.Twist, warp.Heat, 0.0f } });
 		}
 
 		buffer = context.Graph().CreateUpload(

@@ -43,6 +43,10 @@ namespace Engine
 		{
 			switch (volume.Kind)
 			{
+			case PyroVolumes::Type::Blaze:
+				return std::sqrt(volume.Height * volume.Height * 0.25f + volume.Radius * volume.Radius) + volume.Radius * 0.35f;
+			case PyroVolumes::Type::Billow:
+				return std::sqrt(volume.Height * volume.Height * 0.25f + volume.Radius * volume.Radius) + volume.Height * 0.3f;
 			case PyroVolumes::Type::Flame:
 				// The haze above the flame reaches past its tip.
 				return std::sqrt(volume.Height * volume.Height * 0.25f + volume.Radius * volume.Radius) + volume.Radius * 1.2f;
@@ -83,7 +87,7 @@ namespace Engine
 			record.Extra[2] = std::clamp(Finite(volume.SmokeAlbedo, 0.35f), 0.0f, 1.0f);
 			record.Extra[3] = std::clamp(Finite(volume.SmokeGlowStrength, 0.0f), 0.0f, 100.0f);
 
-			if (volume.Kind == Type::Smoke)
+			if (volume.Kind == Type::Smoke || volume.Kind == Type::Billow)
 			{
 				for (int c = 0; c < 3; ++c)
 				{

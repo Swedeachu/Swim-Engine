@@ -2,6 +2,7 @@
 
 #include "Engine/Runtime/PauseMenu.h"
 #include "Engine/Systems/UI/UiDocument.h"
+#include "Game/GameGraphics.h"
 
 #include <entt/entt.hpp>
 
@@ -89,6 +90,9 @@ namespace Game
 	// The kept volumes: master, music, effects, ambience and interface (see DemoMenu.h).
 	PausePage MakeAudioPage(Engine::Scene& scene, std::string name = "AUDIO");
 
+	// The graphics profile, the options one by one and the picture style (see GameGraphics.h).
+	PausePage MakeGraphicsPage(Graphics::Game game, std::string name = "GRAPHICS");
+
 	class ThemedPause
 	{
 
@@ -120,6 +124,7 @@ namespace Game
 
 		// Every move, change and press, for the game's own sounds (true: a press).
 		std::function<void(bool press)> OnSound;
+		std::function<void(const std::string& command)> OnLeave; // Instead of running it at once.
 
 		// The row picked changed (page, row).
 		std::function<void(int page, int row)> OnHighlight;
@@ -129,6 +134,7 @@ namespace Game
 		struct RowNodes
 		{
 			Swim::UI::UiNodeId Box, Mark, Label, Value, Track, Fill, Less, More;
+			float TextSize = 26.0f;
 		};
 
 		struct PageNodes

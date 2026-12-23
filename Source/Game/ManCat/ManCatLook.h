@@ -24,6 +24,9 @@ namespace Engine
 namespace Game::ManCat
 {
 
+	// Paints the storm's sky ahead of time (any thread, once per process; NightCity::Enter waits for it).
+	void PrepareSky();
+
 	// The storm over Port Feline, shared by the title screen and the game: night sky, rain and
 	// wet streets, lightning over the sea and its thunder, the sea round the island, and the
 	// grade (cold blue shadows, sodium-orange highlights, a heavy vignette).

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Engine/Systems/Scene/Scene.h"
-#include "Engine/Systems/Scene/SceneLook.h"
+#include "Game/GameGraphics.h"
 #include "Engine/Systems/UI/UiDocument.h"
 #include "Game/Racing/RaceInput.h"
 #include "Game/Racing/ShowCar.h"
@@ -36,11 +36,14 @@ namespace Game
 		enum class Page
 		{
 			Main,
+			Cup,
+			Graphics,
 			Track,
 			Car,
 			Event,
 			Options,
 			Audio,
+			Count
 		};
 
 		struct Row
@@ -75,6 +78,8 @@ namespace Game
 
 		void StartRace();
 
+		void WarmCourse();
+
 		// The garage set (lamps, the turntable camera, its own picture) on the car page; the
 		// reel everywhere else.
 		void ShowGarage(bool on);
@@ -85,7 +90,7 @@ namespace Game
 
 		void EndFolderEdit(bool apply);
 
-		Engine::SceneLook look;
+		Graphics::Look look{ Graphics::Game::Racing };
 		Racing::RaceInput input;
 		Racing::ShowCar car;
 		Racing::Showreel reel;
@@ -93,6 +98,9 @@ namespace Game
 		Swim::UI::UiNodeId pressStart{};
 		Swim::UI::UiNodeId hintNode{};
 		bool garage = false;
+		float cardOpacity = 0.0f; // The loading card, until the reel is ready.
+		float cardTime = 0.0f;
+		bool mapPending = false; // The track page is up without its map.
 		bool attract = false; // The title screen: "press start" over the reel.
 		std::shared_ptr<Swim::UI::UiDocument> document;
 		std::shared_ptr<Swim::UI::UiDocument> fieldDocument;
@@ -106,13 +114,15 @@ namespace Game
 		std::vector<Row> rows;
 		std::vector<Swim::UI::UiNodeId> rowNodes;
 		Page page = Page::Main;
-		int selected[6]{};
+		int selected[static_cast<int>(Page::Count)]{};
 		int shownCarType = -1;
-		int shownPaint = -1;
+		Racing::CarLook shownLook;
 		float time = 0.0f;
 		float spin = 0.0f;
 		bool editingFolder = false;
 		bool leaving = false;
+		bool toRace = false; // Leaving for one, as soon as its loading screen can be shown.
+		int shownFor = 0;	 // Frames.
 		struct PendingArt
 		{
 			Swim::UI::UiNodeId Node;

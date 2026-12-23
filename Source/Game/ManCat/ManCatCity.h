@@ -182,4 +182,20 @@ namespace Game::ManCat
 
 	CharacterMaterials EnsureCharacterAssets(Engine::Scene& scene);
 
+	// --- Loading behind the loading screen (main thread) -----------------------------------------
+
+	// Starts making everything on helper threads: the city, its textures with their mips, its
+	// meshes, the characters and the sky. Once per process; later calls do nothing.
+	void StartContent(Engine::Scene& scene);
+
+	// The characters and the sky are made: EnsureCharacterAssets and NightCity::Enter will not wait.
+	bool AreCharactersMade();
+
+	// Once a frame: hands what is made to the GPU, a few milliseconds' worth at a time. True once
+	// all of it is there, so the next scene only has to place it.
+	bool UpdateContent(Engine::Scene& scene);
+
+	// 0..1 of UpdateContent.
+	float GetContentProgress();
+
 } // namespace Game::ManCat

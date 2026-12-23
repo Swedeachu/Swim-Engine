@@ -32,7 +32,7 @@ namespace Swim::Render
 		// Reservoirs reused from the previous frame (temporal ReSTIR DI): far fewer shadow rays
 		// for many lights at the same noise.
 		bool TemporalLightReuse = true;
-		std::uint32_t MaxLightHistory = 20; // Temporal reservoir M cap.
+		std::uint32_t MaxLightHistory = 8; // Temporal reservoir M cap.
 		// Frames accumulated per pixel: high while the view is still (converges), lower in motion.
 		std::uint32_t MaxHistory = 64;
 		std::uint32_t MaxHistoryMoving = 12;
@@ -52,7 +52,10 @@ namespace Swim::Render
 		bool Accumulate = true; // Temporal accumulation (the denoiser fallback).
 		bool ReferenceMode = false; // No clamps, history never capped (ground truth while the view is still).
 		PathTracingDebugView Debug = PathTracingDebugView::None;
-		std::uint32_t BlasBuildsPerFrame = 64; // New bottom-level structures built per frame.
+		// New bottom-level structures built per frame, while most of the scene has its own (a new scene
+		// gets all of them at once).
+		std::uint32_t BlasBuildsPerFrame = 256;
+		std::uint64_t BlasIndicesPerFrame = 3'000'000;
 		std::uint64_t GeometryPoolBytes = 256ull << 20; // Vertices and indices of every ray tracing mesh.
 		std::uint32_t MaxInstances = 65536;
 	};

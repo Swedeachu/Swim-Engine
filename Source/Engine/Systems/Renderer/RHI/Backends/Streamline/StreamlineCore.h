@@ -629,7 +629,8 @@ namespace Swim::RhiStreamline
 			const auto renderExtent = ToExtent(d.RenderSize);
 			const auto outputExtent = ToExtent(d.OutputSize);
 			constexpr auto valid = sl::ResourceLifecycle::eValidUntilEvaluate;
-			sl::ResourceTag tags[8] = {
+			auto before = g.ColorBeforeTransparency ? ToResource(*g.ColorBeforeTransparency, Rhi::ResourceState::ShaderRead) : color;
+			sl::ResourceTag tags[9] = {
 				sl::ResourceTag(&color, sl::kBufferTypeScalingInputColor, valid, &renderExtent),
 				sl::ResourceTag(&depth, sl::kBufferTypeDepth, valid, &renderExtent),
 				sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, valid, &renderExtent),
@@ -637,10 +638,11 @@ namespace Swim::RhiStreamline
 				sl::ResourceTag(&diffuse, sl::kBufferTypeAlbedo, valid, &renderExtent),
 				sl::ResourceTag(&specular, sl::kBufferTypeSpecularAlbedo, valid, &renderExtent),
 				sl::ResourceTag(&normals, sl::kBufferTypeNormalRoughness, valid, &renderExtent),
+				sl::ResourceTag(&before, sl::kBufferTypeColorBeforeTransparency, valid, &renderExtent),
 				sl::ResourceTag(&hitDistance, sl::kBufferTypeSpecularHitDistance, valid, &renderExtent),
 			};
 			auto* native = NativeList(commands);
-			runtime->SetTagForFrame(*token, Viewport, tags, g.SpecularHitDistance ? 8u : 7u, native);
+			runtime->SetTagForFrame(*token, Viewport, tags, g.SpecularHitDistance ? 9u : 8u, native);
 			const sl::BaseStructure* inputs[] = { &Viewport };
 			const auto result = runtime->EvaluateFeature(sl::kFeatureDLSS_RR, *token, inputs, 1, native);
 			RestoreList(commands);

@@ -345,6 +345,7 @@ namespace Engine
 		}
 
 		forwardFrame.View.GlintSource = in.Glint.Source;
+		forwardFrame.View.Rain = { settings.Rain.Wetness, settings.Rain.Rate, in.Glint.Motion[3], settings.Rain.Puddles };
 
 		// RenderSettings::SurfaceFog (off: all zero, the shaders skip it).
 		{

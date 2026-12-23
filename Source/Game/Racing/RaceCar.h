@@ -57,8 +57,7 @@ namespace Game::Racing
 		int CarType = 0;
 		BodyStyle Style = BodyStyle::Coupe;
 		CarStats Stats;
-		glm::vec3 Paint{ 0.8f, 0.1f, 0.1f };
-		std::string PaintKey; // Names the paint material.
+		CarLook Look;
 		bool Player = false;
 	};
 
@@ -116,6 +115,11 @@ namespace Game::Racing
 		float Boost = 0.3f; // 0..1
 		bool Boosting = false;
 		float BoostTime = 0.0f; // Seconds of the current burn.
+		// Burning a full bar right down without letting go, and earning on the way, fills it again.
+		bool BurnFromFull = false;
+		float BurnEarned = 0.0f;
+		int BoostChain = 0;		  // Bars burnt back to back.
+		bool BoostChained = false; // Just now (the race takes it).
 		bool Drifting = false;
 		float DriftDirection = 0.0f;
 		float DriftTime = 0.0f;
@@ -123,6 +127,7 @@ namespace Game::Racing
 		int WheelsDown = 0;
 		bool Grounded = false;
 		float AirTime = 0.0f;
+		bool FlightSet = false; // This flight's arc is settled (Track::LimitRise).
 		float LastAirTime = 0.0f; // Length of the last jump (set on landing).
 		bool JustLanded = false;
 		glm::vec3 GroundNormal{ 0, 1, 0 };
@@ -135,6 +140,10 @@ namespace Game::Racing
 		std::array<float, 4> WheelForce{}; // Last suspension force per wheel (N, debug).
 		float LaunchLogged = 0.0f; // Debug: time of the last launch report.
 		float LastYawSet = 0.0f;   // Yaw rate (about the ground normal) the drive model set last step.
+		// Sliding along a barrier: which one (1 right, -1 left, 0 none) and how far from the road's
+		// edge the car was when it touched it.
+		int WallSide = 0;
+		float WallEdge = 0.0f;
 		float BumpTimer = 0.0f;	   // Seconds of strong heading assist left after a knock.
 		float BumpKick = 0.0f;	   // Debug: the last knock's yaw spin (rad/s) before absorbing.
 		float BumpLogged = 0.0f;   // Debug: time of the last bump report.
@@ -142,7 +151,7 @@ namespace Game::Racing
 		float HandsOff = 0.0f;	   // Seconds the steering input has been centred.
 
 		bool Wrecked = false;
-		bool Charred = false; // Blown up by the crash breaker (crushed, burnt black).
+		bool Charred = false; // Burnt out: crushed and black (WreckFires, the crash breaker).
 		float WreckTime = 0.0f;
 		WreckCause Cause = WreckCause::None;
 		int Wrecks = 0;
@@ -158,6 +167,11 @@ namespace Game::Racing
 
 		TrackLocation Location;
 		int FollowPath = 0; // The path the car is on (or committed to).
+		// Where two roads split or join and the car is on both: the steering help follows the one the
+		// car is pointed down, and only a little, so that neither pulls it off the other.
+		bool Junction = false;
+		bool OwnWay = false; // The player near a fork: nothing touches the steering but the player.
+		glm::vec3 RoadForward{ 0.0f, 0.0f, -1.0f };
 		float MainDistance = 0.0f;
 		int Lap = 0;
 		float Progress = 0.0f; // Laps x length + main distance.
@@ -174,6 +188,9 @@ namespace Game::Racing
 
 		// The visible car.
 		entt::entity BodyEntity = entt::null;
+		entt::entity HeadlightEntity = entt::null;
+		bool Dark = false; // Night, heavy weather or a tunnel: the headlights are on.
+		float Beam = 1.0f; // How bright they are.
 		std::array<entt::entity, 4> WheelEntities{ entt::null, entt::null, entt::null, entt::null };
 		std::array<float, 4> Compression{};
 		float WheelSpin = 0.0f;

@@ -81,9 +81,13 @@ namespace Engine
 		// Depth holds the opaque geometry only. A feature that sets a new colour has it
 		// copied back into the scene colour.
 		BeforeTransparent = 3,
+		// The whole screen (RGBA8Unorm sRGB-encoded values, window-sized) with the UI on it, just
+		// before it is captured and presented: what takes the menus along, such as a swipe from one
+		// screen to the next. Runs without a 3D scene as well.
+		AfterUi = 4,
 	};
 
-	inline constexpr std::uint32_t RenderFeatureStageCount = 4;
+	inline constexpr std::uint32_t RenderFeatureStageCount = 5;
 
 	// The view a frame is rendered from, as features need it. Matrices are row-major
 	// (clip = M * v) and unjittered; the projection is infinite reverse-Z.

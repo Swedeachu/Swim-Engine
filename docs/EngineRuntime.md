@@ -71,6 +71,8 @@ Until all parts are done, `SceneSystem` skips the scene's `Update` and `FixedUpd
 
 `LoadingScreen` (`Runtime/LoadingScreen.*`) is an engine overlay below the console. `load <scene> [title]` fades it in over the old scene, switches, shows the loader's text and progress, and fades out once frames are steady. It also appears, without fading in, when a scene that was reached some other way has something to load. It has the pointer and the keyboard until it fades out.
 
+A loading card that shows the 3D scene behind it calls `UiRuntime::SetSceneOpacity`, which fades the scene's own screen canvases with the card, so the old scene's menu or HUD never shows under it.
+
 Work of seconds must not be a `JobSystem` job: a thread that waits for a job may run other ones, so the renderer could get stuck in it. `Swim::Jobs::BackgroundTask<T>` (`Jobs/BackgroundTask.h`) has its own thread, a flag for cancelling, and a result or an error to take. Materials made in code use `PaintSurfaceMaps` (`Renderer/Runtime/SurfaceMaps.h`), which turns one function of u and v into color, normal and roughness pixels on any thread. `RegisterSurfaceMaps` then uploads them on the main thread.
 
 ## Rendering (Phase 23)
@@ -108,6 +110,16 @@ Scenes feed the renderer through components that the `SceneRenderBridge` reads:
 
 The indirect draw path uses `DrawIndexedIndirectCount` when the device supports it. It falls back to zero-filled `DrawIndexedIndirect` on SwiftShader (vendor 0x1AE0), with `SWIM_FORCE_INDIRECT_FALLBACK=1`, or with `FrameRendererDesc::ForceIndirectFallback`.
 
+## Path tracing: scenes, lights and small print
+
+- **New scenes.** On a camera cut or a scene change, or when more than a fifth of the geometry has no acceleration structure, all missing ones are built in that frame, largest first. Otherwise a budget spreads them (`BlasBuildsPerFrame`, `BlasIndicesPerFrame`). When the pool is full the old scene's go first.
+- **Lights.** Each pixel picks lamps by how much they may add there, and keeps its pick over frames. A lamp that is hidden from the surface counts as none at once; it must not stay in the history, or its pixels go black. Picks are only taken over from the same surface.
+- **Textures.** Hits choose their mip by the width of the ray. Bumps finer than that make the surface rougher instead, or wet asphalt glitters.
+- **Ray starts.** A ray leaves the surface by a distance that grows with the largest coordinate, not with each axis' own: roads lie at height 0 far out in the world.
+- **Denoiser.** Ray reconstruction also gets the picture before smoke, fire and glass were drawn.
+
+`MaterialDesc::Atlas` is for textures that hold many small cells: no anisotropic filtering, which reaches into the next cells at low angles. Limit the mips as well (`MakeTextureAsset`, `mostLevels`), to 8 texels a cell.
+
 ## Pipelined rendering
 
 `EngineConfig::PipelinedRendering` is off by default. When on, each tick renders the frame simulated in the previous tick on a blocking job, while the main thread simulates the next frame. The displayed frame is one simulation step behind.
@@ -123,6 +135,10 @@ Order of a tick:
 With no job system, the frame renders in order on the main thread.
 
 UI documents are painted on the main thread when a pipelined frame is prepared, and the render job draws those copies (`UiDrawItem::Painted`): the next tick's update lays the documents out and edits them while the frame renders, and painting them on the job raced with that and corrupted the heap.
+
+The tick that enters another scene launches no render: its frame would be the old scene's, UI and camera included. The last picture stays up for that tick (`SceneSystem::GetEnterCount`).
+
+Glyphs that are not in the atlas yet are drawn on every core before a document paints (`UiDocument::Paint` with a `parallelFor`), so a new screen's text does not stop the frame.
 
 Moved transforms reach the GPU scene through the scene's moved-transform list, which each extraction reads. With a renderer, the list restarts right after every extraction (in step 3 when pipelined, at the end of the tick otherwise), not at the start of the tick, so moves made anywhere between two extractions are kept. Restarting it at the start of a pipelined tick emptied it before the extraction read it, and moving objects only updated when something else refreshed them.
 
@@ -195,6 +211,7 @@ Swim Engine [options]
   --size=<W>x<H>, --vsync=on|off      Window (vsync is off by default)
   --validation[=on|off]               GPU validation layers (on by default in Debug)
   --fixed-rate=<hz>, --time-scale=<x> Simulation clock
+  --intro=on|off|<file>               The film while the engine loads (docs/Cinema.md)
   --headless                          Render offscreen without a window
   --no-render                         Run without a GPU (simulation and UI logic only)
   --frames=<n>, --fixed-delta=<s>     Automation

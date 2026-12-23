@@ -1,7 +1,10 @@
 #pragma once
 
+#include <entt/entt.hpp>
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -12,6 +15,7 @@ namespace Engine
 	class Scene;
 	class VfxDirector;
 	class PyroVolumes;
+	class AirWarps;
 } // namespace Engine
 
 // Particles for the show: sparks off metal, tyre smoke, boost flames, crash bursts (glass,
@@ -53,11 +57,31 @@ namespace Game::Racing
 		// Tyre smoke where the wheels slide (call each frame while sliding).
 		void TyreSmoke(const glm::vec3& position, const glm::vec3& velocity, float amount, float dt);
 
-		// Exhaust flame while boosting (call each frame).
-		void BoostFlame(const glm::vec3& position, const glm::vec3& backward, float dt);
+		// Boost: blue flame out of a car's own exhaust pipes, with a bright star at each mouth and
+		// its light on the road. Call every frame for every car near the camera with the body's
+		// shown place; `boosting` lights and puts it out (it catches and dies over a moment).
+		void BoostFlame(Engine::Scene& scene, int car, const std::vector<glm::vec3>& pipes, const glm::vec3& position, const glm::quat& rotation, bool boosting,
+			const glm::vec3& camera, float dt);
+
+		// Fire standing at a place this frame (`height` and `radius` in metres), and the smoke of
+		// burning tyres and oil over it. Call before Update, every frame it burns.
+		void Flame(const glm::vec3& base, float height, float radius, float seed, float strength = 1.0f);
+		void BlackSmoke(const glm::vec3& base, float height, float radius, float amount, float seed);
+
+		// What something on fire leaves behind it as it flies. `owed` keeps count between frames.
+		void FlameTrail(const glm::vec3& position, const glm::vec3& velocity, float amount, float& owed, float dt);
+
+		// The sparks and flying bits of a tank going up (the fire itself: Flame).
+		void Fireball(const glm::vec3& position, const glm::vec3& velocity);
+
+		// Air that shimmers with heat at a place, this frame (call before Update; the nearest ones show).
+		void Heat(const glm::vec3& position, float radius, float amount);
 
 		// Water thrown up by the wheels on wet roads.
 		void Spray(const glm::vec3& position, const glm::vec3& velocity, float amount, float dt);
+
+		// What a stunt's show throws up (SceneryProps.h).
+		void Show(const struct SceneryBurst& burst);
 
 		void Firework(const glm::vec3& position, const glm::vec3& color);
 
@@ -65,6 +89,24 @@ namespace Game::Racing
 		float Shake() const;
 
 	  private:
+
+		struct Jet
+		{
+			int Car = -1;
+			float Power = 0.0f; // 0 out, 1 burning, over 1 as it catches.
+			float Kick = 0.0f;
+			bool Seen = false;
+			std::array<entt::entity, 4> Jets{ entt::null, entt::null, entt::null, entt::null };
+			std::array<entt::entity, 4> Stars{ entt::null, entt::null, entt::null, entt::null };
+			entt::entity Light = entt::null;
+		};
+
+		void HideFlame(Engine::Scene& scene, Jet& flame);
+
+		std::array<Jet, 6> flames;
+		std::array<std::uint32_t, 3> jetMaterials{};
+		std::uint32_t starMaterial = 0;
+		float flameClock = 0.0f;
 
 		struct ScreenBurst
 		{
@@ -80,8 +122,12 @@ namespace Game::Racing
 		Engine::RenderSettings* settings = nullptr;
 		std::vector<ScreenBurst> bursts;
 		std::shared_ptr<Engine::PyroVolumes> pyro;
+		std::shared_ptr<Engine::AirWarps> air;
+		struct Standing;
+		std::vector<Standing> standing; // Fires and smoke of this frame.
+		std::vector<glm::vec4> heat; // w: radius...
+		std::vector<float> heatAmount;
 		float smokeBudget = 0.0f;
-		float flameBudget = 0.0f;
 		float sprayBudget = 0.0f;
 		std::uint32_t seed = 1;
 	};

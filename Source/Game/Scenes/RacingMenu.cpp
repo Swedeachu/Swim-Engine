@@ -1,4 +1,5 @@
 #include "Game/Scenes/RacingMenu.h"
+#include "Game/GameGraphics.h"
 
 #include "Engine/Commands/CommandRegistry.h"
 #include "Engine/Components/Light.h"
@@ -6,8 +7,8 @@
 #include "Engine/Components/Transform.h"
 #include "Engine/Components/UiCanvas.h"
 #include "Engine/Input/InputSystem.h"
+#include "Engine/Platform/FileSystem.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
-#include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/UiRuntime.h"
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
@@ -15,9 +16,14 @@
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 #include "Engine/Systems/UI/UiWidgets.h"
 #include "Game/DemoMenu.h"
+#include "Game/ScreenSwipe.h"
+#include "Game/Racing/CourseFile.h"
 #include "Game/Racing/RaceAudio.h"
 #include "Game/Racing/RaceCommands.h"
+#include "Game/Racing/PreparedTrack.h"
 #include "Game/Racing/RaceFonts.h"
+#include "Game/Racing/RaceProgress.h"
+#include "Game/Racing/RaceLoadingCard.h"
 #include "Game/Racing/RaceSounds.h"
 #include "Game/Racing/RacingContent.h"
 #include "Game/Racing/Track.h"
@@ -44,25 +50,10 @@ namespace Game
 		constexpr std::uint32_t Dark = 0x0b0a09;
 		constexpr std::uint32_t Gold = 0xf2c14e;
 
-		const glm::vec3 ReelOrigin(4000.0f, 0.0f, 0.0f);
+		const glm::vec3 ReelOrigin(1000.0f, 0.0f, 0.0f); // No further than it must be: a float has the more digits left.
 
 		constexpr float TrafficLevels[] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f };
 		constexpr const char* TrafficNames[] = { "OFF", "LIGHT", "NORMAL", "HEAVY", "RUSH HOUR" };
-
-		// Track previews, generated once each.
-		const Track& PreviewTrack(int index)
-		{
-			static std::array<std::unique_ptr<Track>, TrackCount> tracks;
-			auto& slot = tracks[static_cast<std::size_t>(index)];
-
-			if (!slot)
-			{
-				slot = std::make_unique<Track>();
-				slot->Generate(GetTrackTheme(index));
-			}
-
-			return *slot;
-		}
 
 		int Wrap(int value, int count) { return ((value % count) + count) % count; }
 
@@ -135,28 +126,61 @@ namespace Game
 
 	int RacingMenu::Init()
 	{
+		LoadTimer timer("menu");
 		ApplyVolume(*this);
 		const bool first = look.Enter(*this);
+		const Graphics::FrameScope graphics(*this);
 		time = 0.0f;
-		leaving = false;
+		leaving = toRace = false;
 		editingFolder = false;
 		// Back from a race (or the pause menu): always the title page, not where we left off.
 		page = Page::Main;
-		shownCarType = shownPaint = -1;
+		shownCarType = -1;
 		trackPanel = {};
 		CurrentSession().Autopilot = false; // A test-run switch for tools (racing_race), not a menu option.
 
 		(void)first;
 		BuildGarage();
+		timer.Mark("garage");
 		BuildUi();
 		Music().Attach(*this);
+		timer.Mark("ui and music");
 		// Behind the menu: the reel, a long way from the garage.
-		reel.Build(*this, Showreel::Mode::Title, ReelOrigin, CurrentSession().CarType, CurrentSession().Paint, CurrentSession().Track);
+		FindTrackPreview(0); // Starts on the maps.
+		reel.Build(*this, Showreel::Mode::Title, ReelOrigin, CurrentSession().CarType, CurrentSession().Look, CurrentSession().Track);
+		timer.Mark("reel");
+		cardOpacity = cardTime = 0.0f;
+		shownFor = 0;
+		ScreenSwipe::Prepare(*this);
+		timer.Mark("swipe");
+
+		if (auto* render = GetRenderServices(); !reel.Complete() && render && render->HasRenderer() && render->Ui)
+		{
+			LoadingCard::Hold(*render->Ui, true, "RacingMenu"); // Until there is something to see behind the menu.
+			LoadingCard::SetBacking(true);
+			cardOpacity = 1.0f;
+		}
+
+		timer.Mark("card");
 		garage = false;
 		static bool titleShown = false;
 		SetAttract(!titleShown);
 		titleShown = true;
+
+		if (const std::string wanted = TakeMenuPage(); !wanted.empty())
+		{
+			constexpr std::pair<const char*, Page> pages[] = { { "cup", Page::Cup }, { "track", Page::Track }, { "event", Page::Event }, { "car", Page::Car }, { "options", Page::Options },
+				{ "graphics", Page::Graphics }, { "audio", Page::Audio } };
+			SetAttract(false);
+
+			for (const auto& [name, which] : pages)
+			{
+				page = wanted == name ? which : page;
+			}
+		}
+
 		Rebuild();
+		timer.Mark("rows");
 		return 0;
 	}
 
@@ -175,14 +199,21 @@ namespace Game
 			settings.Effects = decltype(settings.Effects){};
 			settings.Grade = decltype(settings.Grade){};
 			settings.Post.Grading = decltype(settings.Post.Grading){};
-			settings.Post.Exposure.Compensation = 0.0f;
+			settings.Post.Exposure.Compensation = 1.15f;
 			settings.Post.Bloom = decltype(settings.Post.Bloom){};
 			settings.SkyBackground = false;
 			settings.ClearColor = { 0.03f, 0.028f, 0.026f };
 			settings.EnvironmentIntensity = 0.8f;
-			settings.Ambient = { 0.11f, 0.105f, 0.1f };
+			settings.Ambient = { 0.2f, 0.2f, 0.205f };
 			settings.Post.ToneMap.Operator = Swim::Render::ToneMapper::Aces;
 			settings.Post.Exposure.Mode = Swim::Render::ExposureMode::Automatic;
+			// One car on a plain floor: there is time to trace every pixel, or the turntable's edge
+			// shows as a saw in the doors.
+			auto& ssr = settings.ScreenSpace.Reflections;
+			ssr.HalfResolution = false;
+			ssr.Stride = std::min(ssr.Stride, 1.5f);
+			ssr.MaxSteps = std::max(ssr.MaxSteps, 64u);
+			ssr.RefineSteps = std::max(ssr.RefineSteps, 6u);
 			settings.Post.Exposure.MinEv100 = -2.0f;
 			settings.Post.Bloom.Enabled = true;
 			settings.Post.Bloom.Intensity = 0.1f;
@@ -195,7 +226,7 @@ namespace Game
 		if (auto* cameras = GetCameraSystem(); on && cameras)
 		{
 			cameras->GetCamera().SetFieldOfView(40.0f);
-			cameras->GetCamera().LookAt({ -3.2f, 2.0f, 9.5f }, { -1.6f, 0.9f, 0.0f });
+			cameras->GetCamera().LookAt({ -3.2f, 2.0f, 9.5f }, { -1.35f, 0.95f, 0.0f });
 			cameras->RequestCameraCut();
 		}
 	}
@@ -233,10 +264,11 @@ namespace Game
 			light.CastShadows = true;
 			AddComponent<Engine::Light>(entity, light);
 		};
-		lamp({ 0.5f, 5.0f, 2.0f }, { 1.0f, 0.9f, 0.75f }, 900.0f, 18.0f);
-		lamp({ -3.0f, 3.0f, 6.0f }, { 1.0f, 0.95f, 0.9f }, 500.0f, 16.0f);
-		lamp({ 5.0f, 2.0f, 3.0f }, { 1.0f, 0.45f, 0.15f }, 320.0f, 14.0f);
-		lamp({ -2.0f, 2.5f, -4.0f }, { 0.4f, 0.55f, 1.0f }, 360.0f, 14.0f);
+		// White from above and from the camera's side, a warm and a cold edge from behind.
+		lamp({ 0.5f, 4.4f, 1.5f }, { 1.0f, 0.97f, 0.92f }, 1500.0f, 18.0f);
+		lamp({ -4.0f, 3.2f, 6.5f }, { 1.0f, 0.97f, 0.93f }, 1500.0f, 18.0f);
+		lamp({ 5.5f, 2.6f, 5.0f }, { 1.0f, 0.66f, 0.4f }, 900.0f, 16.0f);
+		lamp({ -3.0f, 2.8f, -4.0f }, { 0.5f, 0.65f, 1.0f }, 700.0f, 15.0f);
 
 		auto* render = GetRenderServices();
 
@@ -256,9 +288,29 @@ namespace Game
 		Box(*this, *render, { 0.6f, 0.06f, 0.0f }, { 6.2f, 0.12f, 6.2f }, steel, Engine::BuiltinMesh::Cylinder);
 		Box(*this, *render, { 0.6f, 0.02f, 0.0f }, { 6.8f, 0.04f, 6.8f }, hazard, Engine::BuiltinMesh::Cylinder);
 
-		for (int i = 0; i < 3; ++i)
+		// Strip lights over the turntable, end to end with the car, and light panels where the camera
+		// does not look: they are what the paint reflects.
+		for (int i = 0; i < 5; ++i)
 		{
-			Box(*this, *render, { -4.0f + float(i) * 4.5f, 6.2f, -1.0f + float(i % 2) * 2.0f }, { 2.4f, 0.08f, 0.18f }, tube);
+			Box(*this, *render, { -3.8f + float(i) * 2.2f, 5.6f, -0.5f }, { 0.3f, 0.08f, 9.0f }, tube);
+		}
+
+		const std::uint32_t panel = MakeColorMaterial(*render, "Garage panel", glm::vec3(0.1f), 0.0f, 0.5f, glm::vec3(16.0f, 16.5f, 17.5f));
+
+		for (int i = 0; i < 4; ++i)
+		{
+			Box(*this, *render, { -7.0f + float(i) * 4.6f, 2.6f, 13.0f }, { 3.4f, 2.6f, 0.2f }, panel);
+		}
+
+		Box(*this, *render, { -11.0f, 2.4f, 0.0f }, { 0.2f, 1.2f, 12.0f }, panel);
+
+		// Lines of light on the walls behind: the bonnet and the roof mirror these.
+		const std::uint32_t line = MakeColorMaterial(*render, "Garage line", glm::vec3(0.1f), 0.0f, 0.5f, glm::vec3(9.0f, 9.6f, 11.0f));
+
+		for (const float y : { 2.55f, 3.5f })
+		{
+			Box(*this, *render, { 1.5f, y, -6.7f }, { 14.0f, 0.09f, 0.08f }, line);
+			Box(*this, *render, { 8.7f, y, 0.0f }, { 0.08f, 0.09f, 13.0f }, line);
 		}
 
 		// Tyre stacks and oil drums in the gloom.
@@ -278,14 +330,15 @@ namespace Game
 	{
 		const Session& session = CurrentSession();
 
-		if (session.CarType == shownCarType && session.Paint == shownPaint && car.Valid())
+		if (session.CarType == shownCarType && session.Look == shownLook && car.Valid())
 		{
 			return;
 		}
 
 		shownCarType = session.CarType;
-		shownPaint = session.Paint;
-		car.Spawn(*this, GetCarType(session.CarType).Style, GetPaint(session.Paint), "menu" + std::to_string(session.Paint));
+		shownLook = session.Look;
+		car.SetMirrors(true); // The garage's lights slide over the paint.
+		car.Spawn(*this, GetCarType(session.CarType).Style, session.Look);
 	}
 
 	void RacingMenu::BuildUi()
@@ -342,7 +395,7 @@ namespace Game
 		logo.TextColor = UiSrgbHex(Yellow);
 		UiStyle strap;
 		strap.TextColor = UiSrgbHex(Gold);
-		strap.Margin = { 4, -6, 0, 18 };
+		strap.Margin = { 4, 0, 0, 18 };
 		ArcadeLabel(*document, panel, RaceFonts(ui).Label, "ARCADE CRASH RACING", 22.0f, strap);
 		UiStyle holder;
 		holder.Gap = 6.0f;
@@ -383,7 +436,6 @@ namespace Game
 			ArcadeLabel(*document, logo, RaceFonts(ui).Display, "TAKEDOWN RUSH", 132.0f, name);
 			UiStyle tag;
 			tag.TextColor = UiSrgbHex(Gold);
-			tag.Margin = { 0, -10, 0, 0 };
 			ArcadeLabel(*document, logo, RaceFonts(ui).Label, "ARCADE CRASH RACING", 30.0f, tag);
 			UiStyle bottom;
 			bottom.Absolute = true;
@@ -402,6 +454,7 @@ namespace Game
 		Engine::UiCanvas canvas;
 		canvas.Document = document;
 		canvas.ReferenceHeight = 1080.0f;
+		canvas.ReferenceWidth = 1600.0f;
 		canvas.Interactive = true; // The mouse points at and clicks the rows.
 		AddComponent<Engine::UiCanvas>(CreateEntity("Racing menu"), canvas);
 
@@ -430,6 +483,7 @@ namespace Game
 		Engine::UiCanvas fieldCanvas;
 		fieldCanvas.Document = fieldDocument;
 		fieldCanvas.ReferenceHeight = 1080.0f;
+		fieldCanvas.ReferenceWidth = 1600.0f;
 		fieldCanvas.Interactive = true;
 		fieldCanvas.Order = 10;
 		AddComponent<Engine::UiCanvas>(CreateEntity("Music folder field"), fieldCanvas);
@@ -460,17 +514,42 @@ namespace Game
 				row.Activate = [this, value]
 				{
 					CurrentSession().Mode = value;
+					CurrentSession().Cup.On = false;
 					Go(Page::Track);
 				};
 				list.push_back(std::move(row));
 			};
 			mode("RACE", "3 laps, first past the flag", GameMode::Race);
+			Row prix;
+			prix.Label = "GRAND PRIX";
+			prix.Value = "a run of races, points win it";
+			prix.Activate = [this]
+			{
+				Session& s = CurrentSession();
+				s.Mode = GameMode::Race;
+				s.Cup.On = true;
+				s.Cup.Rounds.clear();
+				s.Cup.Current = 0;
+				s.Cup.Table.clear();
+
+				if (std::all_of(s.Cup.Picks.begin(), s.Cup.Picks.end(), [](const GrandPrix::Round& r) { return r.Track == 0 && r.Route == 0; }))
+				{
+					DefaultPicks(s.Cup);
+				}
+
+				Go(Page::Cup);
+			};
+			list.push_back(std::move(prix));
 			mode("ROAD RAGE", "takedown target, wreck them all", GameMode::RoadRage);
 			mode("ELIMINATOR", "last place is out every lap", GameMode::Eliminator);
 			Row options;
 			options.Label = "OPTIONS";
 			options.Activate = [this] { Go(Page::Options); };
 			list.push_back(std::move(options));
+			Row graphicsRow;
+			graphicsRow.Label = "GRAPHICS";
+			graphicsRow.Activate = [this] { Go(Page::Graphics); };
+			list.push_back(std::move(graphicsRow));
 			Row sound;
 			sound.Label = "AUDIO";
 			sound.Activate = [this] { Go(Page::Audio); };
@@ -481,9 +560,54 @@ namespace Game
 			{
 				leaving = true;
 				Music().Stop();
-				DispatchCommand("load MainMenu");
+				ScreenSwipe::Go(*this, "load MainMenu");
 			};
 			list.push_back(std::move(leave));
+			break;
+		}
+		case Page::Cup:
+		{
+			GrandPrix& cup = session.Cup;
+			header("GRAND PRIX  -  10, 7, 5, 3, 1 POINTS");
+			Row races;
+			races.Label = "RACES";
+			races.Value = std::to_string(cup.Races);
+			races.Adjust = [](int step) { CurrentSession().Cup.Races = std::clamp(CurrentSession().Cup.Races + step, 1, GrandPrix::MostRaces); };
+			list.push_back(std::move(races));
+			Row where;
+			where.Label = "MAPS";
+			where.Value = VenueName(cup.Where);
+			where.Adjust = [](int step) { CurrentSession().Cup.Where = static_cast<GrandPrix::Venue>(Wrap(static_cast<int>(CurrentSession().Cup.Where) + step, 3)); };
+			list.push_back(std::move(where));
+
+			// One map: which. Several: each race's, left and right through every route of every map.
+			const int picks = cup.Where == GrandPrix::Venue::OneMap ? 1 : cup.Where == GrandPrix::Venue::Several ? cup.Races : 0;
+
+			for (int i = 0; i < picks; ++i)
+			{
+				const bool one = cup.Where == GrandPrix::Venue::OneMap;
+				const GrandPrix::Round& pick = cup.Picks[static_cast<std::size_t>(i)];
+				Row row;
+				row.Label = one ? "TRACK" : "RACE " + std::to_string(i + 1);
+				row.Value = Upper(GetTrackTheme(pick.Track).Name) + (one ? std::string() : " - " + Upper(GetCourse(pick.Track + pick.Route * TrackCount).RouteName));
+				row.Adjust = [i, one](int step)
+				{
+					GrandPrix::Round& at = CurrentSession().Cup.Picks[static_cast<std::size_t>(i)];
+					at.Route += one ? 0 : step;
+
+					if (one || at.Route < 0 || at.Route >= std::min(GetRouteCount(at.Track), RoutesMax))
+					{
+						at.Track = Wrap(at.Track + step, TrackCount);
+						at.Route = one || step > 0 ? 0 : std::min(GetRouteCount(at.Track), RoutesMax) - 1;
+					}
+				};
+				list.push_back(std::move(row));
+			}
+
+			Row next;
+			next.Label = "CONTINUE";
+			next.Activate = [this] { Go(Page::Event); };
+			list.push_back(std::move(next));
 			break;
 		}
 		case Page::Track:
@@ -492,14 +616,27 @@ namespace Game
 			Row track;
 			track.Label = "TRACK";
 			track.Value = Upper(GetTrackTheme(session.Track).Name);
-			track.Adjust = [](int step) { CurrentSession().Track = Wrap(CurrentSession().Track + step, TrackCount); };
+			track.Adjust = [](int step)
+			{
+				CurrentSession().Track = Wrap(CurrentSession().Track + step, TrackCount);
+				CurrentSession().Route = 0;
+			};
 			track.Activate = [this] { Go(Page::Event); };
 			list.push_back(std::move(track));
+			const int routes = std::min(GetRouteCount(session.Track), RoutesMax);
+			session.Route = std::clamp(session.Route, 0, routes - 1);
+			Row route;
+			route.Label = "ROUTE";
+			route.Value = Upper(GetCourse(session.Track + session.Route * TrackCount).RouteName);
+			route.Adjust = [routes](int step) { CurrentSession().Route = Wrap(CurrentSession().Route + step, routes); };
+			route.Activate = [this] { Go(Page::Event); };
+			list.push_back(std::move(route));
 			Row random;
 			random.Label = "RANDOM TRACK";
 			random.Activate = [this]
 			{
 				CurrentSession().Track = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch().count() % TrackCount);
+				CurrentSession().Route = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch().count() / 1000 % std::min(GetRouteCount(CurrentSession().Track), RoutesMax));
 				Go(Page::Event);
 			};
 			list.push_back(std::move(random));
@@ -515,17 +652,61 @@ namespace Game
 			carRow.Adjust = [](int step)
 			{
 				Session& s = CurrentSession();
+				// Each comes in its own paint (they are in the same order), until another is picked.
+				const bool untouched = s.Look == CarLook{ s.CarType };
 				s.CarType = Wrap(s.CarType + step, CarTypeCount);
+				s.Look = untouched ? CarLook{ s.CarType } : s.Look;
 				s.Stats = GetCarType(s.CarType).Stats;
 			};
 			carRow.Activate = [this] { StartRace(); };
 			list.push_back(std::move(carRow));
 			Row paint;
 			paint.Label = "PAINT";
-			paint.Value = Upper(PaintName(session.Paint));
-			paint.Adjust = [](int step) { CurrentSession().Paint = Wrap(CurrentSession().Paint + step, PaintCount); };
+			paint.Value = Upper(PaintName(session.Look.Paint));
+			paint.Adjust = [](int step) { 
+				constexpr int All = PaintCount + WonPaintCount;
+				int& paint = CurrentSession().Look.Paint;
+
+				do
+				{
+					paint = Wrap(paint + step, All);
+				} while (!PaintOwned(paint)); };
 			paint.Activate = [this] { StartRace(); };
 			list.push_back(std::move(paint));
+
+			// The rest of the paint job; the first choice of each is what suits the paint or the car.
+			const CarLook& look = session.Look;
+			const auto choose = [&](const char* label, std::string value, const std::function<void(CarLook&, int)>& change)
+			{
+				Row row;
+				row.Label = label;
+				row.Value = Upper(value);
+				row.Adjust = [change](int step) { change(CurrentSession().Look, step); };
+				row.Activate = [this] { StartRace(); };
+				list.push_back(std::move(row));
+			};
+			choose("FINISH", FinishName(FinishOf(look)),
+				[](CarLook& l, int step)
+				{
+					l.Finish = Wrap(static_cast<int>(FinishOf(l)) + step, static_cast<int>(PaintFinish::Count));
+					l.Finish = l.Finish == static_cast<int>(FinishOf(CarLook{ l.Paint })) ? -1 : l.Finish;
+				});
+			choose("ACCENTS", AccentsName(look.Accents),
+				[](CarLook& l, int step) { l.Accents = static_cast<CarAccents>(Wrap(static_cast<int>(l.Accents) + step, static_cast<int>(CarAccents::Count))); });
+			choose("ACCENT COLOUR", look.AccentPaint < 0 ? "Matching" : PaintName(look.AccentPaint),
+				[](CarLook& l, int step)
+				{
+					do
+					{
+						l.AccentPaint = Wrap(l.AccentPaint + 1 + step, PaintCount + WonPaintCount + 1) - 1;
+					} while (l.AccentPaint >= 0 && !PaintOwned(l.AccentPaint));
+				});
+			choose("WHEELS", RimName(RimsOf(look)),
+				[](CarLook& l, int step)
+				{
+					l.Rims = Wrap(static_cast<int>(RimsOf(l)) + step, static_cast<int>(RimColor::Count));
+					l.Rims = l.Rims == static_cast<int>(RimsOf(CarLook{ l.Paint })) ? -1 : l.Rims;
+				});
 			const float budget = type.Stats.Total();
 			const int left = static_cast<int>(std::lround(budget - session.Stats.Total()));
 
@@ -570,7 +751,7 @@ namespace Game
 		}
 		case Page::Event:
 		{
-			header(std::string("EVENT SETTINGS  -  ") + ModeName(session.Mode));
+			header(std::string("EVENT SETTINGS  -  ") + (session.Cup.On ? "GRAND PRIX" : ModeName(session.Mode)));
 
 			if (session.Mode == GameMode::Race)
 			{
@@ -660,6 +841,28 @@ namespace Game
 			list.push_back(std::move(back));
 			break;
 		}
+		case Page::Graphics:
+		{
+			header("GRAPHICS");
+			const auto& options = Graphics::Options(Graphics::Game::Racing);
+
+			for (int i = 0; i < static_cast<int>(options.size()); ++i)
+			{
+				const auto& option = options[static_cast<std::size_t>(i)];
+				Row row;
+				row.Label = option.Label;
+				std::transform(row.Label.begin(), row.Label.end(), row.Label.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+				row.Value = option.Name(option.Get());
+				row.Adjust = [&option](int step) { option.Set(Wrap(option.Get() + step, option.Count)); };
+				list.push_back(std::move(row));
+			}
+
+			Row back;
+			back.Label = "BACK";
+			back.Activate = [this] { Back(); };
+			list.push_back(std::move(back));
+			break;
+		}
 		case Page::Audio:
 		{
 			header("AUDIO");
@@ -713,6 +916,8 @@ namespace Game
 			list.push_back(std::move(back));
 			break;
 		}
+		case Page::Count:
+			break;
 		}
 
 		return list;
@@ -722,8 +927,9 @@ namespace Game
 	{
 		auto& ui = *GetRenderServices()->Ui;
 		const Session& session = CurrentSession();
-		const Track& track = PreviewTrack(session.Track);
-		const TrackTheme& theme = track.GetTheme();
+		const Track* preview = FindTrackPreview(session.Track + session.Route * TrackCount);
+		mapPending = !preview; // Update builds the page again once the maps are made.
+		const TrackTheme& theme = GetTrackTheme(session.Track + session.Route * TrackCount);
 		UiStyle panel;
 		panel.Absolute = true;
 		panel.AnchorMin = panel.AnchorMax = { 1.0f, 0.5f };
@@ -751,6 +957,13 @@ namespace Game
 		mapStyle.Margin = { 0, 8, 0, 8 };
 		mapStyle.Background = UiSrgbHex(0x000000, 0.4f);
 		const UiNodeId map = CreateStyledNode(*document, node, mapStyle);
+
+		if (!preview)
+		{
+			return;
+		}
+
+		const Track& track = *preview;
 		glm::vec2 lo(1e9f), hi(-1e9f);
 
 		for (const TrackSample& sample : track.Main().Samples)
@@ -763,7 +976,7 @@ namespace Game
 		const float scale = (size - 40.0f) / std::max(std::max(extent.x, extent.y), 1.0f);
 		const glm::vec2 origin = lo - (glm::vec2(std::max(extent.x, extent.y)) - extent) * 0.5f;
 
-		for (int p = track.GetPathCount() - 1; p >= 0; --p)
+		for (int p = track.GetRoadCount() - 1; p >= 0; --p)
 		{
 			const TrackPath& path = track.GetPath(p);
 			const int every = std::max(1, static_cast<int>(3.0f / scale / path.Spacing));
@@ -771,7 +984,7 @@ namespace Game
 			for (std::size_t i = 0; i < path.Samples.size(); i += static_cast<std::size_t>(every))
 			{
 				const TrackSample& sample = path.Samples[i];
-				const float dot = p == 0 ? 6.0f : 5.0f;
+				const float dot = path.Shut ? 3.0f : p == 0 ? 6.0f : 5.0f;
 				UiStyle style;
 				style.Absolute = true;
 				style.Pivot = { 0.5f, 0.5f };
@@ -779,7 +992,7 @@ namespace Game
 				style.Width = style.Height = UiLength::Pixels(dot);
 				style.CornerRadius = dot * 0.5f;
 				const bool covered = (sample.Flags & TrackTunnel) != 0;
-				style.Background = p == 0 ? UiSrgbHex(covered ? 0x7a7166u : 0xe8e0d0u) : UiSrgbHex(0x8ec4ffu, 0.85f);
+				style.Background = path.Shut ? UiSrgbHex(0x6a6a6a, 0.6f) : p == 0 ? UiSrgbHex(covered ? 0x7a7166u : 0xe8e0d0u) : UiSrgbHex(0x8ec4ffu, 0.85f);
 				CreateStyledNode(*document, map, style);
 			}
 		}
@@ -802,7 +1015,17 @@ namespace Game
 		for (const std::string& line : { std::string(length) + "   " + std::to_string(theme.LanesPerSide * 2) + " LANES",
 				 std::to_string(track.GetPathCount() - 1) + " SHORTCUTS   " + std::to_string(theme.Tunnels) + " TUNNELS   " + std::to_string(theme.Jumps) +
 					 " JUMPS",
-				 weather + (theme.Night ? "   NIGHT" : "   DAY") })
+				 weather + (theme.Night ? "   NIGHT" : "   DAY"),
+				 [&]
+				 {
+					 const auto part = [&](const char* what, Find kind)
+					 {
+						 const FindCount count = CountFinds(session.Track, kind);
+						 return std::string(what) + " " + std::to_string(count.Found) + "/" + std::to_string(count.Total) + "   ";
+					 };
+					 return part("BILLBOARDS", Find::Board) + part("TAKEDOWN SPOTS", Find::Target) + part("BIG JUMP", Find::Jump);
+				 }(),
+				 std::string(MapComplete(session.Track) ? "PAINT WON: " : "FIND ALL TO WIN: ") + Upper(PaintName(PaintCount + session.Track)) })
 		{
 			ArcadeLabel(*document, node, RaceFonts(ui).Label, line, 19.0f, info);
 		}
@@ -829,6 +1052,18 @@ namespace Game
 		rows = MakeRows();
 		rowNodes.assign(rows.size(), UiNodeId{});
 		int& choice = selected[static_cast<int>(page)];
+
+		// The map beside a Grand Prix's list is the race pointed at.
+		const auto showPick = [&]
+		{
+			if (GrandPrix& cup = CurrentSession().Cup; page == Page::Cup && cup.Where != GrandPrix::Venue::Random)
+			{
+				const int picks = cup.Where == GrandPrix::Venue::OneMap ? 1 : cup.Races;
+				const GrandPrix::Round& pick = cup.Picks[static_cast<std::size_t>(std::clamp(choice - 3, 0, picks - 1))];
+				CurrentSession().Track = pick.Track;
+				CurrentSession().Route = pick.Route;
+			}
+		};
 
 		// Keep the choice on a selectable row.
 		choice = std::clamp(choice, 0, static_cast<int>(rows.size()) - 1);
@@ -964,13 +1199,17 @@ namespace Game
 			rowNodes[i] = node;
 		}
 
-		if (page == Page::Track)
+		showPick();
+		const bool map = page == Page::Track || (page == Page::Cup && CurrentSession().Cup.Where != GrandPrix::Venue::Random);
+		mapPending = false;
+
+		if (map)
 		{
 			BuildTrackPanel(root);
 		}
 
 		// The car on the turntable is in the garage behind every page but the track map.
-		if (page != Page::Track)
+		if (!map)
 		{
 			ShowCarModel();
 		}
@@ -1017,7 +1256,9 @@ namespace Game
 		switch (page)
 		{
 		case Page::Track:
+		case Page::Cup:
 		case Page::Options:
+		case Page::Graphics:
 		case Page::Audio:
 			page = Page::Main;
 			break;
@@ -1025,8 +1266,10 @@ namespace Game
 			page = Page::Event;
 			break;
 		case Page::Event:
-			page = Page::Track;
+			page = CurrentSession().Cup.On ? Page::Cup : Page::Track;
 			break;
+		case Page::Count:
+			return;
 		case Page::Main:
 			SetAttract(true);
 			RaceAudio::PlayUi(GetAudio(), RaceSound::Back, 0.6f);
@@ -1041,10 +1284,29 @@ namespace Game
 	{
 		Session& session = CurrentSession();
 		session.Seed = static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff) | 1u;
-		leaving = true;
+
+		if (session.Cup.On)
+		{
+			StartCup(session, session.Seed);
+		}
+
+		leaving = toRace = true; // As soon as the loading screen's place is there: it is, as a rule.
 		RaceAudio::PlayUi(GetAudio(), RaceSound::Go, 0.8f);
-		Engine::LoadingScreen::PlainNext(); // Our own loading screen is the next scene.
-		DispatchCommand("load RacingLoading");
+	}
+
+	// The course is worked out while the last choices are made.
+	void RacingMenu::WarmCourse()
+	{
+		auto* render = GetRenderServices();
+		const Session& session = CurrentSession();
+
+		if (!render || !render->HasRenderer() || session.Cup.On || (page != Page::Event && page != Page::Car) || !VehicleContent::IsReady())
+		{
+			return;
+		}
+
+		CourseLoader::Begin(render, GetFileSystem().ResolveAssetPath("Textures/Racing"), session.Track + session.Route * TrackCount);
+		CourseLoader::Update(render);
 	}
 
 	void RacingMenu::BeginFolderEdit()
@@ -1094,9 +1356,58 @@ namespace Game
 
 	void RacingMenu::Update(double dt)
 	{
+		const Graphics::FrameScope graphics(*this, garage);
 		(void)dt;
 		const float realDt = static_cast<float>(GetTime().RealDelta);
 		time += realDt;
+		ScreenSwipe::Update(*this, realDt);
+
+		if (++shownFor >= 3 && (reel.Complete() || shownFor > 20)) // Not for long: the card comes in then.
+		{
+			ScreenSwipe::Arrive(*this);
+		}
+
+		if (!ScreenSwipe::Active())
+		{
+			Showreel::WarmAll(*this);
+			WarmCourse();
+		}
+
+		if (!leaving && shownFor > 3 && TakeRaceStart())
+		{
+			StartRace();
+		}
+
+		if (toRace && Showreel::Warm(*this, CurrentSession().Track))
+		{
+			toRace = false;
+			ScreenSwipe::Go(*this, "load RacingRace");
+		}
+
+		if (auto* render = GetRenderServices(); cardOpacity > 0.0f && render && render->Ui)
+		{
+			cardTime += realDt;
+
+			if (reel.Complete() || cardTime > 20.0f)
+			{
+				LoadingCard::SetBacking(false);
+				cardOpacity -= realDt * 2.5f;
+			}
+
+			LoadingCard::Update(*this, realDt, reel.Complete() ? 1.0f : 1.0f - std::exp(-cardTime * 0.6f), false, std::max(cardOpacity, 0.0f));
+
+			if (cardOpacity <= 0.0f)
+			{
+				LoadingCard::Hold(*render->Ui, false);
+			}
+			else
+			{
+				Music().Update();
+				reel.Update(*this, realDt, true);
+				return; // Nothing to press yet.
+			}
+		}
+
 		Music().Update();
 
 		if (editingFolder)
@@ -1119,6 +1430,11 @@ namespace Game
 		input.Poll(*this, realDt);
 
 		// The art, once its textures are on the GPU.
+		if (mapPending && FindTrackPreview(CurrentSession().Track + CurrentSession().Route * TrackCount))
+		{
+			Rebuild();
+		}
+
 		if (auto* render = GetRenderServices(); render && render->Meshes && render->Materials && (hazardIndex == 0 || grungeIndex == 0))
 		{
 			const auto hazard = render->Meshes->FindTexture(Racing::HazardTextureName);
@@ -1129,6 +1445,7 @@ namespace Game
 				hazardIndex = render->Meshes->GetBindlessIndex(hazard);
 				grungeIndex = render->Meshes->GetBindlessIndex(grunge);
 				artSampler = render->Materials->GetSamplerIndex(false);
+				LoadingCard::SetArt(hazardIndex, artSampler);
 				const auto pending = std::move(pendingArt);
 				pendingArt.clear();
 
@@ -1159,7 +1476,7 @@ namespace Game
 			if (auto* cameras = GetCameraSystem())
 			{
 				const glm::vec3 eye(-3.2f + 0.2f * std::sin(time * 0.3f), 2.0f + 0.1f * std::sin(time * 0.23f), 9.5f);
-				cameras->GetCamera().LookAt(eye, { -1.6f, 0.9f, 0.0f });
+				cameras->GetCamera().LookAt(eye, { -1.35f, 0.95f, 0.0f });
 			}
 		}
 		else
@@ -1301,6 +1618,11 @@ namespace Game
 
 	int RacingMenu::Exit()
 	{
+		if (auto* render = GetRenderServices(); cardOpacity > 0.0f && render && render->Ui)
+		{
+			LoadingCard::Hold(*render->Ui, false);
+		}
+
 		car.Destroy(*this);
 		reel.Destroy(*this);
 		document.reset();

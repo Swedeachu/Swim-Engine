@@ -93,9 +93,12 @@ namespace Engine
 
 		SettingsData Settings;
 
+		// AfterUi: the pictures are the whole screen, menus and all.
+		RenderFeatureStage Stage = RenderFeatureStage::AfterPostProcess;
+
 		std::string_view GetName() const override { return "Screen transition"; }
 
-		RenderFeatureStage GetStage() const override { return RenderFeatureStage::AfterPostProcess; }
+		RenderFeatureStage GetStage() const override { return Stage; }
 
 		int GetOrder() const override { return 1000; } // After the other display-referred features.
 

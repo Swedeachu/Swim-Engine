@@ -49,6 +49,21 @@ namespace Game::Racing
 		inline constexpr const char* Road = "road.wav";			  // Loop: tyre roar on tarmac.
 		inline constexpr const char* Ambience = "ambience.wav";	  // Loop: the world's distant hum.
 		inline constexpr const char* PassBy = "pass_by.wav";	  // A car flashing past.
+		inline constexpr const char* Splash = "splash.wav";
+		inline constexpr const char* Roar = "roar.wav";			  // Something very large.
+		inline constexpr const char* Rumble = "rumble.wav";		  // A mountainside coming down.
+		inline constexpr const char* TrainHorn = "train_horn.wav";
+		inline constexpr const char* Jet = "jet.wav";			  // Right overhead.
+		// What stands in the way, by BreakKind (its first seven) and take.
+		inline constexpr const char* Breaks[7][3] = {
+			{ "break_planks_1.wav", "break_planks_2.wav", "break_planks_3.wav" },
+			{ "break_billboard_1.wav", "break_billboard_2.wav", "break_billboard_3.wav" },
+			{ "break_cart_1.wav", "break_cart_2.wav", "break_cart_3.wav" },
+			{ "break_drums_1.wav", "break_drums_2.wav", "break_drums_3.wav" },
+			{ "break_boxes_1.wav", "break_boxes_2.wav", "break_boxes_3.wav" },
+			{ "break_straw_1.wav", "break_straw_2.wav", "break_straw_3.wav" },
+			{ "break_cafe_1.wav", "break_cafe_2.wav", "break_cafe_3.wav" },
+		};
 	} // namespace RaceSound
 
 } // namespace Game::Racing

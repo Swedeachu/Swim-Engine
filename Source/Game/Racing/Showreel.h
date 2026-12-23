@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/Components/MeshRenderer.h"
+#include "Game/Racing/RaceFx.h"
 #include "Game/Racing/RaceLook.h"
 #include "Game/Racing/RacingContent.h"
 #include "Game/Racing/ShowCar.h"
@@ -20,7 +22,7 @@ namespace Engine
 
 // The attract-mode reel behind the loading and title screens: a car flat out down an endless
 // street, weaving through traffic (and past a rival), filmed from a set of camera setups that
-// cut, with a white flash, to a new place every few seconds. The street is a ring of tiles
+// cut to a new place every few seconds. The street is a ring of tiles
 // that leap ahead of the car as it passes them, so it never ends; each cut puts the car back
 // at the start in a new environment (a track theme's sky, sun and buildings).
 namespace Game::Racing
@@ -39,19 +41,31 @@ namespace Game::Racing
 
 		// `origin`: where the street starts (it runs along -Z from there). `themeIndex`: the
 		// first setup's environment (the next ones are picked at random).
-		void Build(Engine::Scene& scene, Mode mode, const glm::vec3& origin, int carType, int paint, int themeIndex);
+		void Build(Engine::Scene& scene, Mode mode, const glm::vec3& origin, int carType, const CarLook& look, int themeIndex);
 
 		void Destroy(Engine::Scene& scene);
 
-		// Moves everything; with `ownsCamera` it also films it (camera, blur, shake, flash).
+		// Makes the cars and the street ahead of Build, a little a frame; true once a reel would be up at
+		// once (the scene before it stays on screen until then).
+		static bool Warm(Engine::Scene& scene, int themeIndex);
+
+		// Goes on making the other places, one after another, so that no loading screen waits for its
+		// own. Once a frame while there is time.
+		static void WarmAll(Engine::Scene& scene);
+
+		// All of the picture is there. Before that something would be seen to appear.
+		bool Complete() const { return built && !waiting; }
+
+		// Moves everything; with `ownsCamera` it also films it (camera, blur, shake).
 		void Update(Engine::Scene& scene, float dt, bool ownsCamera);
 
 		// The reel's sun, sky and grade on or off (off while another set is on screen).
 		void ShowLook(Engine::Scene& scene, bool on);
 
 		// The hero car's paint job / model, when the player changes it.
-		void SetCar(Engine::Scene& scene, int carType, int paint);
+		void SetCar(Engine::Scene& scene, int carType, const CarLook& look);
 
+		// The cars and the street are there (until then, only the sky; see VehicleContent).
 		bool Built() const { return built; }
 
 		// The current environment's name (for a caption).
@@ -85,6 +99,13 @@ namespace Game::Racing
 			float Z = 0.0f;
 			float Speed = 20.0f; // Along -Z; oncoming cars go the other way.
 			bool Oncoming = false;
+			// Hit: thrown, tumbling, until it is far behind.
+			bool Loose = false;
+			float Y = 0.0f; // Above where it stands.
+			glm::vec3 Velocity{ 0.0f };
+			glm::vec3 Tumble{ 0.0f };
+			glm::quat Turn{ 1.0f, 0.0f, 0.0f, 0.0f };
+			float LastHit = -1.0f;
 		};
 
 		struct Racer
@@ -100,11 +121,20 @@ namespace Game::Racing
 			float Spin = 0.0f; // Wheel roll angle.
 		};
 
+		// Its materials in three parts, made on helper threads together with the cars.
+		static std::vector<PreparedMaterial> PrepareMaterials(int part);
+
+		// The rest of Build, once its content is made.
+		void Finish(Engine::Scene& scene);
+
 		void MakeContent(Engine::Scene& scene);
 
 		void Setup(Engine::Scene& scene, bool first);
 
 		void PlaceTile(Engine::Scene& scene, Tile& tile);
+
+		// The land, trees and rocks of the map, made in the background; true once they can be used.
+		bool Landscape(Engine::Scene& scene);
 
 		void Respawn(Traffic& car, float aheadOf);
 
@@ -113,6 +143,12 @@ namespace Game::Racing
 
 
 		void Drive(Racer& racer, float dt, float z, bool rival);
+
+		// Nothing passes through anything: racers lean on each other, whatever else they reach is sent
+		// flying, and that takes the next car along.
+		void Collide(float dt);
+
+		void Knock(Traffic& car, const glm::vec3& velocity, const glm::vec3& at);
 
 		// Seconds until a car in lane `x` at `z` would run into traffic (99: never).
 		float TimeToHit(float x, float z) const;
@@ -142,20 +178,26 @@ namespace Game::Racing
 		Mode mode = Mode::Loading;
 		glm::vec3 origin{ 0.0f };
 		bool built = false;
+		bool pending = false; // Built as soon as its content is ready.
 		bool lookOn = false;
 		RaceLook look;
 		TrackTheme theme{};
+		std::vector<std::vector<Engine::MeshRendererPart>> roadside; // Of this theme; none for a street.
+		std::uint32_t landMaterial = 0;
+		bool waiting = false; // For them.
 		int themeIndex = 0;
 		int setupCount = 0;
 		std::mt19937 random{ 7u };
 		ShowCar hero;
 		ShowCar rival;
 		int heroType = 0;
-		int heroPaint = 0;
+		CarLook heroLook;
 		std::vector<Tile> tiles;
 		std::vector<Traffic> traffic;
 		Racer heroDrive;
 		Racer rivalDrive;
+		RaceFx fx;
+		float lastShunt = -1.0f;
 		float distance = 0.0f; // How far the car has gone since the cut.
 		float shotTime = 0.0f;
 		float shotLength = 10.0f;
@@ -166,7 +208,6 @@ namespace Game::Racing
 		ClosePlan plan;
 		std::array<int, 3> recentShots{ -1, -1, -1 };
 		int shot = 0;
-		float flash = 0.0f;
 		float kick = 0.0f;
 		bool cut = true;
 		glm::vec3 eyeSmooth{ 0.0f };

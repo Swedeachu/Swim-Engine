@@ -1,4 +1,5 @@
 #include "Game/Scenes/RacingPodium.h"
+#include "Game/GameGraphics.h"
 
 #include "Engine/Components/Light.h"
 #include "Engine/Components/MeshRenderer.h"
@@ -8,7 +9,10 @@
 #include "Engine/Systems/Camera/CameraSystem.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 #include "Engine/Systems/UI/UiWidgets.h"
+#include "Engine/Platform/FileSystem.h"
 #include "Game/DemoMenu.h"
+#include "Game/ScreenSwipe.h"
+#include "Game/Racing/CourseFile.h"
 #include "Game/Racing/RaceCommands.h"
 #include "Game/Racing/Track.h"
 #include "Game/Racing/RaceAudio.h"
@@ -33,20 +37,32 @@ namespace Game
 		constexpr std::array<float, 3> BlockX{ 0.0f, -6.2f, 6.2f };
 		constexpr std::array<float, 3> BlockHeight{ 1.8f, 1.2f, 0.75f };
 
-		void Block(Engine::Scene& scene, Engine::RenderServices& render, const glm::vec3& centre, const glm::vec3& size, std::uint32_t material)
+		// Where the podium stands on the course: +Z looks out of the winners' windscreens, back down the
+		// start straight, with the start line and its gantry behind them.
+		struct Spot
 		{
-			const entt::entity entity = scene.CreateEntity("Podium block");
-			scene.AddComponent<Engine::Transform>(entity, Engine::Transform(centre, size));
+			glm::vec3 At{ 0.0f };
+			glm::quat Turn{ 1.0f, 0.0f, 0.0f, 0.0f };
+
+			glm::vec3 operator()(const glm::vec3& local) const { return At + Turn * local; }
+		};
+
+		constexpr float BeforeTheLine = 26.0f;
+
+		void Block(Engine::Scene& scene, Engine::RenderServices& render, const Spot& spot, const glm::vec3& centre, const glm::vec3& size, std::uint32_t material)
+		{
+			const entt::entity entity = scene.CreateEntity("Podium");
+			scene.AddComponent<Engine::Transform>(entity, Engine::Transform(spot(centre), size, spot.Turn));
 			Engine::MeshRenderer renderer;
 			renderer.Parts.push_back({ GetCubeMesh(render), material });
 			renderer.Flags = Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
 			scene.AddComponent<Engine::MeshRenderer>(entity, std::move(renderer));
 		}
 
-		void Lamp(Engine::Scene& scene, const glm::vec3& position, const glm::vec3& color, float intensity, float range)
+		void Lamp(Engine::Scene& scene, const Spot& spot, const glm::vec3& position, const glm::vec3& color, float intensity, float range)
 		{
 			const entt::entity lamp = scene.CreateEntity("Podium lamp");
-			scene.AddComponent<Engine::Transform>(lamp, Engine::Transform(position, glm::vec3(1.0f)));
+			scene.AddComponent<Engine::Transform>(lamp, Engine::Transform(spot(position), glm::vec3(1.0f)));
 			Engine::Light light;
 			light.Color = { color.r, color.g, color.b };
 			light.Intensity = intensity;
@@ -54,41 +70,51 @@ namespace Game
 			scene.AddComponent<Engine::Light>(lamp, light);
 		}
 
+		// 1, 2 or 3 out of glowing bars, on the front of a block.
+		void Number(Engine::Scene& scene, Engine::RenderServices& render, const Spot& spot, const glm::vec3& centre, float height, int number, std::uint32_t material)
+		{
+			const float w = height * 0.5f;
+			const float t = height * 0.15f;
+			const auto bar = [&](float x, float y, float width, float tall) { Block(scene, render, spot, centre + glm::vec3(x, y, 0.0f), { width, tall, 0.08f }, material); };
+
+			if (number == 1)
+			{
+				bar(0.0f, 0.0f, t * 1.3f, height);
+				bar(-t * 1.0f, height * 0.5f - t, t, t);
+				bar(0.0f, -height * 0.5f + t * 0.5f, t * 4.0f, t);
+				return;
+			}
+
+			for (const float y : { -0.5f, 0.0f, 0.5f })
+			{
+				bar(0.0f, y * (height - t), w, t);
+			}
+
+			bar((w - t) * 0.5f, height * 0.25f, t, height * 0.5f);
+			bar((w - t) * (number == 2 ? -0.5f : 0.5f), -height * 0.25f, t, height * 0.5f);
+		}
+
 	} // namespace
 
 	int RacingPodium::Init()
 	{
 		ApplyVolume(*this);
-		const bool first = look.Enter(*this);
+		look.Enter(*this);
+		const Graphics::FrameScope graphics(*this, true);
 		time = 0.0f;
+		shownFor = 0;
 		nextFirework = 0.8f;
 		leaving = false;
-		auto* render = GetRenderServices();
 
-		if (first && render && render->Settings)
-		{
-			// A floodlit stadium at dusk.
-			auto& settings = *render->Settings;
-			settings.SkyBackground = true;
-			settings.Sky.ZenithColor = { 0.02f, 0.025f, 0.06f };
-			settings.Sky.HorizonColor = { 0.32f, 0.16f, 0.1f };
-			settings.Sky.GroundColor = { 0.03f, 0.03f, 0.03f };
-			settings.Sky.SunDirection = { 0.4f, 0.05f, -0.9f };
-			settings.Sky.SunColor = { 1.0f, 0.5f, 0.25f };
-			settings.EnvironmentIntensity = 1.0f;
-			settings.Ambient = { 0.12f, 0.12f, 0.13f };
-			settings.Post.ToneMap.Operator = Swim::Render::ToneMapper::Aces;
-			settings.Post.Exposure.Mode = Swim::Render::ExposureMode::Automatic;
-			settings.Post.Exposure.MinEv100 = -2.0f;
-			settings.Post.Bloom.Enabled = true;
-			settings.Post.Bloom.Intensity = 0.12f;
-			settings.Post.Grading.Contrast = 1.12f;
-			settings.Grade.Grain = 0.05f;
-			settings.Effects.Vignette = 0.22f;
-			settings.ScreenSpace.Fog.Enabled = true;
-			settings.ScreenSpace.Fog.Density = 0.006f;
-			settings.ScreenSpace.Fog.Color = { 0.12f, 0.08f, 0.07f };
-		}
+		// On the course that was just raced: it is there already.
+		const int track = std::clamp(CurrentSession().Track, 0, TrackCount - 1);
+		course = CourseLoader::Take(GetRenderServices(), GetFileSystem().ResolveAssetPath("Textures/Racing"), track + std::clamp(CurrentSession().Route, 0, GetRouteCount(track) - 1) * TrackCount);
+		course->Scenery.Spawn(*this);
+		raceLook.Apply(*this, course->Road->GetTheme(), course->Scenery);
+		const TrackFrame start = course->Road->Sample(0, course->Road->GetLength() - BeforeTheLine);
+		const glm::vec3 back = glm::normalize(glm::vec3(-start.Forward.x, 0.0f, -start.Forward.z));
+		at = start.Position;
+		turn = glm::angleAxis(std::atan2(back.x, back.z), glm::vec3(0, 1, 0));
 
 		BuildStage();
 		BuildBanner();
@@ -116,43 +142,41 @@ namespace Game
 	{
 		auto* render = GetRenderServices();
 
-		const entt::entity sun = CreateEntity("Floodlight");
-		AddComponent<Engine::Transform>(sun,
-			Engine::Transform({ 0.0f, 30.0f, 0.0f }, glm::vec3(1.0f), glm::quat(glm::radians(glm::vec3(-50.0f, 20.0f, 0.0f)))));
-		Engine::Light light;
-		light.Kind = Engine::LightKind::Directional;
-		light.Color = { 1.0f, 0.93f, 0.82f };
-		light.Intensity = 4.5f;
-		light.CastShadows = true;
-		AddComponent<Engine::Light>(sun, light);
-		Lamp(*this, { -9.0f, 7.0f, 7.0f }, { 1.0f, 0.75f, 0.45f }, 900.0f, 30.0f);
-		Lamp(*this, { 9.0f, 7.0f, 7.0f }, { 0.6f, 0.75f, 1.0f }, 900.0f, 30.0f);
-		Lamp(*this, { 0.0f, 9.0f, -6.0f }, { 1.0f, 0.4f, 0.2f }, 700.0f, 30.0f);
+		const Spot spot{ at, turn };
+		const bool night = course->Road->GetTheme().Night;
+		const float glow = night ? 1.0f : 0.45f;
+		Lamp(*this, spot, { -9.0f, 6.0f, 8.0f }, { 1.0f, 0.82f, 0.6f }, 1100.0f * glow, 30.0f);
+		Lamp(*this, spot, { 9.0f, 6.0f, 8.0f }, { 0.75f, 0.85f, 1.0f }, 1100.0f * glow, 30.0f);
+		Lamp(*this, spot, { 0.0f, 7.0f, -7.0f }, { 1.0f, 0.45f, 0.2f }, 800.0f * glow, 26.0f);
 
 		if (!render || !render->HasRenderer())
 		{
 			return;
 		}
 
-		const std::uint32_t tarmac = MakeColorMaterial(*render, "Podium tarmac", glm::vec3(0.07f, 0.07f, 0.075f), 0.0f, 0.85f);
-		const std::uint32_t concrete = MakeColorMaterial(*render, "Podium concrete", glm::vec3(0.36f, 0.34f, 0.31f), 0.0f, 0.9f);
-		const std::uint32_t trim = MakeColorMaterial(*render, "Podium trim", glm::vec3(0.9f, 0.45f, 0.05f), 0.2f, 0.5f, glm::vec3(0.6f, 0.25f, 0.02f));
-		const std::uint32_t gold = MakeColorMaterial(*render, "Podium gold", glm::vec3(1.0f, 0.75f, 0.25f), 1.0f, 0.25f);
-		Block(*this, *render, { 0.0f, -0.5f, 0.0f }, { 120.0f, 1.0f, 120.0f }, tarmac);
+		const std::uint32_t deck = MakeColorMaterial(*render, "Podium deck", glm::vec3(0.025f, 0.026f, 0.03f), 0.1f, 0.22f);
+		const std::uint32_t side = MakeColorMaterial(*render, "Podium side", glm::vec3(0.55f, 0.035f, 0.02f), 0.0f, 0.38f);
+		const std::uint32_t steel = MakeColorMaterial(*render, "Podium steel", glm::vec3(0.42f, 0.43f, 0.45f), 1.0f, 0.35f);
+		const std::uint32_t trim = MakeColorMaterial(*render, "Podium trim", glm::vec3(0.9f, 0.5f, 0.05f), 0.0f, 0.5f, glm::vec3(5.0f, 2.3f, 0.25f));
+		const std::uint32_t white = MakeColorMaterial(*render, "Podium number", glm::vec3(0.9f), 0.0f, 0.5f, glm::vec3(3.2f, 3.1f, 2.9f));
 
 		for (int i = 0; i < 3; ++i)
 		{
+			const float x = BlockX[static_cast<std::size_t>(i)];
 			const float h = BlockHeight[static_cast<std::size_t>(i)];
-			Block(*this, *render, { BlockX[static_cast<std::size_t>(i)], h * 0.5f, 0.0f }, { 6.0f, h, 6.5f }, concrete);
-			Block(*this, *render, { BlockX[static_cast<std::size_t>(i)], h - 0.06f, 3.27f }, { 6.0f, 0.12f, 0.06f }, trim);
-		}
+			// A painted box between steel posts, a glossy deck with a lit edge, down into the road a
+			// little: that is not quite flat.
+			Block(*this, *render, spot, { x, h * 0.5f - 0.2f, 0.0f }, { 5.96f, h + 0.28f, 6.4f }, side);
+			Block(*this, *render, spot, { x, h - 0.05f, 0.0f }, { 6.1f, 0.1f, 6.6f }, deck);
+			Block(*this, *render, spot, { x, h - 0.15f, 3.27f }, { 6.0f, 0.07f, 0.06f }, trim);
+			Block(*this, *render, spot, { x, 0.07f, 3.24f }, { 6.0f, 0.14f, 0.1f }, steel);
 
-		// A wall of floodlit stands behind.
-		Block(*this, *render, { 0.0f, 4.0f, -16.0f }, { 60.0f, 8.0f, 1.0f }, concrete);
+			for (const float edge : { -1.0f, 1.0f })
+			{
+				Block(*this, *render, spot, { x + edge * 2.93f, h * 0.5f - 0.1f, 3.22f }, { 0.12f, h, 0.12f }, steel);
+			}
 
-		for (int i = -3; i <= 3; ++i)
-		{
-			Block(*this, *render, { float(i) * 8.0f, 8.6f, -15.6f }, { 2.2f, 0.4f, 0.4f }, trim);
+			Number(*this, *render, spot, { x, h * 0.5f - 0.03f, 3.24f }, h * 0.56f, i + 1, white);
 		}
 
 		const Session& session = CurrentSession();
@@ -160,15 +184,16 @@ namespace Game
 		for (std::size_t i = 0; i < 3 && i < session.Standings.size(); ++i)
 		{
 			const PodiumEntry& entry = session.Standings[i];
-			cars[i].Spawn(*this, entry.Style, entry.Paint, entry.PaintKey.empty() ? "podium" + std::to_string(i) : entry.PaintKey);
+			cars[i].Spawn(*this, entry.Style, entry.Look);
 			const float yaw = glm::radians(i == 0 ? 180.0f : (i == 1 ? 155.0f : 205.0f));
-			cars[i].Place(*this, { BlockX[i], BlockHeight[i], -0.3f }, glm::angleAxis(yaw, glm::vec3(0, 1, 0)));
+			cars[i].Place(*this, spot({ BlockX[i], BlockHeight[i], -0.3f }), turn * glm::angleAxis(yaw, glm::vec3(0, 1, 0)));
 		}
 
 		// The trophy, on a plinth in front of the winner.
-		Block(*this, *render, { 0.0f, 0.5f, 4.6f }, { 1.1f, 1.0f, 1.1f }, gold);
+		Block(*this, *render, spot, { 0.0f, 0.4f, 5.0f }, { 0.9f, 1.0f, 0.9f }, deck);
+		Block(*this, *render, spot, { 0.0f, 0.86f, 5.0f }, { 0.96f, 0.05f, 0.96f }, trim);
 		const entt::entity trophy = CreateEntity("Trophy");
-		AddComponent<Engine::Transform>(trophy, Engine::Transform({ 0.0f, 1.0f, 4.6f }, glm::vec3(1.6f)));
+		AddComponent<Engine::Transform>(trophy, Engine::Transform(spot({ 0.0f, 0.9f, 5.0f }), glm::vec3(1.3f), turn));
 		Engine::MeshRenderer renderer;
 		renderer.Parts.push_back({ GetTrophyMesh(*render, 0), GetTrophyMaterial(*render) });
 		renderer.Flags = Swim::Render::RenderObjectFlags::Visible | Swim::Render::RenderObjectFlags::CastShadows;
@@ -210,7 +235,7 @@ namespace Game
 		UiStyle white;
 		white.TextColor = UiSrgbHex(0xf4f1ea);
 		ArcadeLabel(*document, banner, RaceFonts(ui).Label, session.ResultHeadline.empty() ? "RESULTS" : session.ResultHeadline, 64.0f, yellow);
-		ArcadeLabel(*document, banner, RaceFonts(ui).Small, std::string(ModeName(session.Mode)) + "  -  " + GetTrackTheme(session.Track).Name, 22.0f, grey);
+		ArcadeLabel(*document, banner, RaceFonts(ui).Small, (session.Cup.On ? "GRAND PRIX  -  " + std::to_string(session.Cup.Rounds.size()) + (session.Cup.Rounds.size() == 1 ? " RACE" : " RACES") : std::string(ModeName(session.Mode)) + "  -  " + GetTrackTheme(session.Track).Name), 22.0f, grey);
 
 		UiStyle bottom;
 		bottom.Absolute = true;
@@ -232,7 +257,8 @@ namespace Game
 			ArcadeLabel(*document, node, RaceFonts(ui).Label, Ordinal(static_cast<int>(i) + 1), 40.0f, i == 0 ? yellow : white);
 			ArcadeLabel(*document, node, RaceFonts(ui).Label, entry.Name, 28.0f, entry.Player ? yellow : white);
 			ArcadeLabel(*document, node, RaceFonts(ui).Small,
-				session.Mode == GameMode::RoadRage ? std::to_string(entry.Takedowns) + " TAKEDOWNS" : (entry.Time > 0.0f ? FormatTime(entry.Time) : "DNF"), 20.0f,
+				session.Cup.On ? std::to_string(entry.Points) + " POINTS"
+							   : session.Mode == GameMode::RoadRage ? std::to_string(entry.Takedowns) + " TAKEDOWNS" : (entry.Time > 0.0f ? FormatTime(entry.Time) : "DNF"), 20.0f,
 				grey);
 		}
 
@@ -256,14 +282,26 @@ namespace Game
 		Engine::UiCanvas canvas;
 		canvas.Document = document;
 		canvas.ReferenceHeight = 1080.0f;
+		canvas.ReferenceWidth = 1600.0f;
 		canvas.Interactive = false;
 		AddComponent<Engine::UiCanvas>(CreateEntity("Podium banner"), canvas);
 	}
 
 	void RacingPodium::Update(double dt)
 	{
+		const Graphics::FrameScope graphics(*this, true);
+		const Spot spot{ at, turn };
+		raceLook.Update(*this, static_cast<float>(dt));
+		course->Scenery.Animate(*this, static_cast<float>(dt));
 		const float realDt = static_cast<float>(GetTime().RealDelta);
 		time += realDt;
+		ScreenSwipe::Update(*this, realDt);
+
+		if (++shownFor == 3)
+		{
+			ScreenSwipe::Arrive(*this);
+		}
+
 		input.Poll(*this, realDt);
 		Music().Update();
 
@@ -280,12 +318,12 @@ namespace Game
 		// Round the podium, slowly closing in.
 		if (auto* cameras = GetCameraSystem())
 		{
-			const float angle = 0.35f * std::sin(time * 0.16f) + time * 0.05f;
-			const float radius = 17.0f - 3.0f * std::min(time / 12.0f, 1.0f);
+			const float angle = 0.62f * std::sin(0.5f + time * 0.17f);
+			const float radius = 18.0f - 4.0f * std::min(time / 12.0f, 1.0f);
 			const glm::vec3 eye(std::sin(angle) * radius, 3.4f + 0.8f * std::sin(time * 0.2f), std::cos(angle) * radius);
 			auto& camera = cameras->GetCamera();
 			camera.SetFieldOfView(42.0f);
-			camera.LookAt(eye, { 0.0f, 2.0f, 0.0f });
+			camera.LookAt(spot(eye), spot({ 0.0f, 2.2f, 0.0f }));
 
 			if (time <= realDt)
 			{
@@ -293,7 +331,7 @@ namespace Game
 			}
 		}
 
-		// Fireworks over the stands.
+		// Fireworks over the start line.
 		nextFirework -= realDt;
 
 		if (nextFirework <= 0.0f)
@@ -301,8 +339,8 @@ namespace Game
 			std::uniform_real_distribution<float> unit(0.0f, 1.0f);
 			nextFirework = 0.35f + unit(random) * 0.9f;
 			const glm::vec3 colors[] = { { 1.0f, 0.75f, 0.2f }, { 1.0f, 0.25f, 0.1f }, { 0.3f, 0.7f, 1.0f }, { 1.0f, 1.0f, 0.9f }, { 0.7f, 1.0f, 0.3f } };
-			const glm::vec3 at((unit(random) - 0.5f) * 40.0f, 14.0f + unit(random) * 10.0f, -14.0f - unit(random) * 10.0f);
-			fx.Firework(at, colors[static_cast<std::size_t>(unit(random) * 4.99f)]);
+			const glm::vec3 burst = spot({ (unit(random) - 0.5f) * 50.0f, 18.0f + unit(random) * 12.0f, -34.0f - unit(random) * 20.0f });
+			fx.Firework(burst, colors[static_cast<std::size_t>(unit(random) * 4.99f)]);
 			RaceAudio::PlayUi(GetAudio(), RaceSound::Firework, 0.35f + unit(random) * 0.3f);
 		}
 
@@ -331,7 +369,7 @@ namespace Game
 			}
 			else
 			{
-				DispatchCommand("load RacingMenu Takedown Rush");
+				ScreenSwipe::Go(*this, "load RacingMenu Takedown Rush");
 			}
 		}
 	}
@@ -352,6 +390,14 @@ namespace Game
 		}
 
 		document.reset();
+		raceLook.Remove(*this);
+
+		if (course)
+		{
+			course->Scenery.Destroy(*this);
+			CourseLoader::Keep(std::move(course));
+		}
+
 		look.Leave(*this);
 		return 0;
 	}

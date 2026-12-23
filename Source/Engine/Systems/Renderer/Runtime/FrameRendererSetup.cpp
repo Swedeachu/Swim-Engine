@@ -280,6 +280,10 @@ namespace Engine
 				linearRepeat = Require(device.CreateSampler(repeat), "material sampler");
 			}
 
+			repeat.EnableAnisotropy = false;
+			repeat.DebugName = "Atlas material sampler";
+			atlasRepeat = Require(device.CreateSampler(repeat), "atlas material sampler");
+
 			S::SamplerDesc point{};
 			point.MinFilter = point.MagFilter = S::Filter::Nearest;
 			point.MaxLod = 4.0f; // Pixel-art tiles stop blending into their atlas neighbours.
@@ -322,6 +326,7 @@ namespace Engine
 		materialSampler = bindless->GetIndex(bindless->RegisterSampler(*linearRepeat));
 		pointMaterialSampler = bindless->GetIndex(bindless->RegisterSampler(*pointRepeat));
 		pixelArtMinifiedSampler = bindless->GetIndex(bindless->RegisterSampler(*pixelArtMinified));
+		atlasMaterialSampler = bindless->GetIndex(bindless->RegisterSampler(*atlasRepeat));
 	}
 
 	void FrameRenderer::Impl::CreateResidency(Swim::Assets::AssetSystem& assets, Swim::IO::AsyncIoService& io, Swim::Jobs::JobSystem* jobs)
@@ -348,7 +353,7 @@ namespace Engine
 		materialTable = std::make_unique<R::GpuMaterialTable>(
 			device, R::GpuMaterialTableDesc{ materialTemplate, desc.MaxMaterials, "Runtime materials" });
 		materials = std::make_unique<MaterialLibrary>(*materialTable, materialTemplate, *residency, materialSampler, pointMaterialSampler,
-			pixelArtMinifiedSampler);
+			pixelArtMinifiedSampler, atlasMaterialSampler);
 		meshes = std::make_unique<MeshLibrary>(assets, *residency, *geometry);
 		materials->SetTextureResolver(
 			[library = meshes.get()](MeshLibrary::TextureHandle texture)
@@ -573,14 +578,22 @@ namespace Engine
 		{
 		}
 
-		if (atlasTextures)
+		// On a lost device even asking what has completed throws. What is left then goes with its
+		// owners: native children of a lost device are destroyed without asking it anything.
+		try
 		{
-			atlasTextures->Drain();
-		}
+			if (atlasTextures)
+			{
+				atlasTextures->Drain();
+			}
 
-		if (viewports)
+			if (viewports)
+			{
+				viewports->Drain();
+			}
+		}
+		catch (const std::exception&)
 		{
-			viewports->Drain();
 		}
 	}
 

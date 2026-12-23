@@ -458,6 +458,15 @@ namespace Swim::RhiVulkan
 
 		void WaitIdle() override { WaitForVulkanDeviceIdle(*state); }
 
+		// Idle first: the real device lives on, and nothing may be destroyed while it is in use.
+		bool SimulateLoss() override
+		{
+			WaitIdle();
+			state->Diagnostics->TryRecordLoss("SimulateLoss", VK_ERROR_DEVICE_LOST);
+			state->Diagnostics->CompleteFaultCapture({});
+			return true;
+		}
+
 		std::uint64_t GetPipelineLayoutGeneration() const override { return state->PipelineLayoutGeneration.load(std::memory_order_relaxed); }
 
 		bool SetSubmissionThread(bool enabled) override

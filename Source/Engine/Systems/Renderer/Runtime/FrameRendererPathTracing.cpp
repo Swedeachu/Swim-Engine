@@ -2,9 +2,13 @@
 
 #include "Engine/Systems/Renderer/RHI/RhiRayTracing.h"
 
+#include <algorithm>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <unordered_map>
 
 namespace Engine
 {
@@ -33,11 +37,15 @@ namespace Engine
 			float SkyIntensity = 1.0f;
 			std::uint32_t MaxLightHistory = 20;
 			std::uint32_t EnvironmentMip = 0;
-			std::uint32_t Reserved0 = 0;
-			std::uint32_t Reserved1 = 0;
+			float RainRate = 0.0f;
+			float RainSeconds = 0.0f;
+			float TextureBias = 0.0f; // Added to the mip of what the camera sees: the upscaler sharpens it back.
+			float CameraStep = 0.0f;  // How far the camera went since the last frame.
+			float Reserved0 = 0.0f;
+			float Reserved1 = 0.0f;
 		};
 
-		static_assert(sizeof(PathTraceView) == 176);
+		static_assert(sizeof(PathTraceView) == 192);
 
 		struct AccumulateConstants
 		{
@@ -45,7 +53,76 @@ namespace Engine
 			std::uint32_t Height = 0;
 			float MaxHistory = 1.0f;
 			std::uint32_t Flags = 0;
+			float CameraStep = 0.0f;
 		};
+
+		// PathTrace.slang's LightGuide. Which lights matter from here: of the hundreds along a road
+		// a handful light what is on screen, and picking among all alike mostly picks the others
+		// (in a tunnel, black with sparks). Words: how many picks, lights and last frame's lights;
+		// the picks (rows, each as often as it matters); every light's chance; where each light of
+		// the last frame is now, as rows move when lights come and go.
+		std::vector<std::uint32_t> GuideLights(const R::GpuLightGraphResources& lights, const std::vector<std::uint64_t>& before, const RenderCamera& camera)
+		{
+			constexpr std::uint32_t Picks = 1024;
+			constexpr float Everywhere = 0.3f; // This part of the picks is from all lights alike.
+			const auto count = static_cast<std::uint32_t>(lights.LocalRows.size());
+			std::vector<double> weights(count);
+			double sum = 0.0;
+
+			for (std::uint32_t i = 0; i < count; ++i)
+			{
+				const auto& light = lights.LocalRows[i];
+				float squared = 0.0f;
+
+				for (int k = 0; k < 3; ++k)
+				{
+					// What the camera looks at lies some way ahead of it.
+					const float d = light.Position[k] - (camera.Position[k] + camera.Forward[k] * 12.0f);
+					squared += d * d;
+				}
+
+				const double bright = 0.2126 * light.Color[0] + 0.7152 * light.Color[1] + 0.0722 * light.Color[2];
+				weights[i] = std::max(bright, 0.0) / (squared + 100.0);
+				sum += weights[i];
+			}
+
+			std::vector<std::uint32_t> out(4 + Picks + count + before.size());
+			out[0] = count ? Picks : 0;
+			out[1] = count;
+			out[2] = static_cast<std::uint32_t>(before.size());
+			std::uint32_t next = 0;
+			double reached = 0.0;
+
+			for (std::uint32_t i = 0; i < count; ++i)
+			{
+				reached += sum > 0.0 ? weights[i] / sum : 1.0 / count;
+				const auto until = i + 1 == count ? Picks : std::min(static_cast<std::uint32_t>(reached * Picks + 0.5), Picks);
+				const auto from = next;
+
+				for (; next < until; ++next)
+				{
+					out[4 + next] = i;
+				}
+
+				const float chance = Everywhere / static_cast<float>(count) + (1.0f - Everywhere) * static_cast<float>(next - from) / Picks;
+				out[4 + Picks + i] = std::bit_cast<std::uint32_t>(chance);
+			}
+
+			std::unordered_map<std::uint64_t, std::uint32_t> now;
+
+			for (std::uint32_t i = 0; i < count; ++i)
+			{
+				now.emplace(lights.LocalOwners[i], i);
+			}
+
+			for (std::size_t i = 0; i < before.size(); ++i)
+			{
+				const auto found = now.find(before[i]);
+				out[4 + Picks + count + i] = found == now.end() ? UINT32_MAX : found->second;
+			}
+
+			return out;
+		}
 
 		constexpr std::uint32_t FlagKeepRaster = 1u << 0;
 		constexpr std::uint32_t FlagTemporalLights = 1u << 1;
@@ -229,7 +306,7 @@ namespace Engine
 			}
 
 			auto& rt = *state.Scene;
-			rt.BeginFrame(pt);
+			rt.BeginFrame(pt, in.Input.Camera.Cut);
 			rt.AddGpuScene(*scene, in.Scene.RowCount, *geometry, *materialTable);
 
 			// Lives until Record has run the fills that use it.
@@ -287,7 +364,11 @@ namespace Engine
 			}
 
 			const bool moved = Moved(state.PreviousViewProjection, in.ViewProjection) || in.Input.Camera.Cut;
-			const auto inverse = Inverse(in.ViewProjection);
+			// From the camera, not from the world's origin: a kilometre out a world position has too few
+			// digits left to aim a ray at a pixel.
+			auto turn = in.Input.Camera.View;
+			turn[3] = turn[7] = turn[11] = 0.0f;
+			const auto inverse = Inverse(R::MultiplyRowMajor(in.Input.Camera.Projection, turn));
 
 			if (!inverse)
 			{
@@ -302,7 +383,9 @@ namespace Engine
 			view.InverseViewProjection = *inverse;
 			const auto& camera = in.Input.Camera;
 			view.CameraPosition = { camera.Position[0], camera.Position[1], camera.Position[2], settings.EnvironmentRotation };
-			view.Jitter = { in.Jitter[0], in.Jitter[1], 0.0f, 0.0f };
+			view.Jitter = { in.Jitter[0], in.Jitter[1], settings.Rain.Wetness, settings.Rain.Puddles };
+			view.RainRate = settings.Rain.Rate;
+			view.RainSeconds = static_cast<float>(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 3600.0));
 			view.Ambient = { settings.Ambient[0], settings.Ambient[1], settings.Ambient[2], settings.EnvironmentIntensity };
 			view.Width = width;
 			view.Height = height;
@@ -318,6 +401,20 @@ namespace Engine
 			view.RayDistance = pt.RayDistance;
 			view.SkyIntensity = pt.SkyIntensity;
 			view.MaxLightHistory = pt.MaxLightHistory;
+
+			if (in.Upscale && in.Upscale->Active && in.Upscale->OutputWidth > 0)
+			{
+				view.TextureBias = std::log2(static_cast<float>(width) / static_cast<float>(in.Upscale->OutputWidth)) - 0.5f;
+			}
+
+			if (state.PreviousCamera && !camera.Cut)
+			{
+				const auto& was = *state.PreviousCamera;
+				view.CameraStep = std::hypot(camera.Position[0] - was[0], camera.Position[1] - was[1], camera.Position[2] - was[2]);
+			}
+
+			const auto guide = GuideLights(in.Lights, state.LightOwners, camera);
+			const auto guideBuffer = graph.CreateUpload(std::as_bytes(std::span(guide)), "Path trace light guide", S::BufferUsage::Storage, 16, sizeof(std::uint32_t));
 
 			const auto palette = rt.GetVoxelPalette();
 			const R::RtPaletteEntry defaultEntry{};
@@ -458,6 +555,7 @@ namespace Engine
 					b.Read(rasterNormal, S::ResourceState::ShaderRead);
 
 					b.Read(viewBuffer, S::ResourceState::ShaderRead);
+					b.Read(guideBuffer, S::ResourceState::ShaderRead);
 					b.Read(paletteBuffer, S::ResourceState::ShaderRead);
 
 					b.Read(voxelAlbedo.Texture, S::ResourceState::ShaderRead);
@@ -505,7 +603,7 @@ namespace Engine
 					};
 					const auto voxel = voxelAt("VoxelTextures", voxelAlbedo);
 
-					const std::array<S::DescriptorWrite, 27> writes{ voxelAt("VoxelSurface", voxelSurface), voxelAt("VoxelNormal", voxelNormal), scene, BufferAt(p, "RtVertices", c, rtVertices),
+					const std::array<S::DescriptorWrite, 28> writes{ BufferAt(p, "LightGuide", c, guideBuffer), voxelAt("VoxelSurface", voxelSurface), voxelAt("VoxelNormal", voxelNormal), scene, BufferAt(p, "RtVertices", c, rtVertices),
 						BufferAt(p, "RtIndices", c, rtIndices), instances, BufferAt(p, "Materials", c, materialsBuffer),
 						BufferAt(p, "Lights", c, lights.Lights), BufferAt(p, "LightHeader", c, lights.Header),
 						TextureAt(p, "Environment", c, environment.Prefiltered, S::Format::RGBA16Float, S::TextureAspect::Automatic,
@@ -559,6 +657,7 @@ namespace Engine
 			AccumulateConstants constants;
 			constants.Width = width;
 			constants.Height = height;
+			constants.CameraStep = view.CameraStep;
 			constants.MaxHistory = static_cast<float>(pt.ReferenceMode ? 1u << 20 : (moved ? pt.MaxHistoryMoving : pt.MaxHistory));
 			constants.Flags = (history ? 1u : 0u) | (moved ? 2u : 0u) |
 				(pt.Debug == R::PathTracingDebugView::HistoryLength ? 4u : 0u);
@@ -576,7 +675,7 @@ namespace Engine
 			if (denoise)
 			{
 				constants.Flags = 8u;
-				state.FrameGuides = PathTracingState::Guides{ radiance.Graph, albedo, specularAlbedo, normalRoughness, specularHitDistance };
+				state.FrameGuides = PathTracingState::Guides{ radiance.Graph, albedo, specularAlbedo, normalRoughness, specularHitDistance, historyOut };
 			}
 
 			const auto* accumulate = state.Accumulate.get();
@@ -632,6 +731,8 @@ namespace Engine
 			state.HistoryValid = true;
 			state.Current = previous;
 			state.PreviousViewProjection = in.ViewProjection;
+			state.PreviousCamera = camera.Position;
+			state.LightOwners = in.Lights.LocalOwners;
 			in.Stats.PathTraced = true;
 			in.Stats.PathTracingDenoised = denoise;
 		}

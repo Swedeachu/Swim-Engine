@@ -132,46 +132,56 @@ namespace Swim::UI
 
 	} // namespace
 
-	bool SanitizeUiStyle(UiStyle& s)
+	bool SanitizeUiStyle(UiStyle& s, std::string* fields)
 	{
+		bool c = false;
+		const auto note = [&](bool changed, const char* name)
+		{
+			c |= changed;
+
+			if (changed && fields)
+			{
+				*fields += (fields->empty() ? "" : ", ") + std::string(name);
+			}
+		};
 		static const UiStyle d;
 		const float max = Internal::MaxLogical;
-		bool c = FixLength(s.Width);
-		c |= FixLength(s.Height);
-		c |= FixPoint(s.MinSize, 0.0f, max, d.MinSize);
-		c |= Fix(s.MaxSize.X, s.MinSize.X, max, d.MaxSize.X);
-		c |= Fix(s.MaxSize.Y, s.MinSize.Y, max, d.MaxSize.Y);
-		c |= FixEdges(s.Margin);
-		c |= FixEdges(s.Padding);
-		c |= FixEnum(s.Flow, UiFlow::Column, d.Flow);
-		c |= Fix(s.Gap, 0.0f, max, d.Gap);
-		c |= Fix(s.Grow, 0.0f, max, d.Grow);
-		c |= Fix(s.Shrink, 0.0f, max, d.Shrink);
-		c |= FixEnum(s.Justify, UiJustify::SpaceEvenly, d.Justify);
-		c |= FixEnum(s.AlignItems, UiAlign::Stretch, d.AlignItems);
-		c |= FixEnum(s.AlignSelf, UiAlign::Stretch, d.AlignSelf);
-		c |= Fix(s.AspectRatio, 0.0f, max, d.AspectRatio);
-		c |= FixPoint(s.Offset, -max, max, d.Offset);
-		c |= FixPoint(s.AnchorMin, 0.0f, 1.0f, d.AnchorMin);
-		c |= FixPoint(s.AnchorMax, 0.0f, 1.0f, d.AnchorMax);
-		c |= FixPoint(s.Pivot, 0.0f, 1.0f, d.Pivot);
-		c |= FixColor(s.Background, d.Background);
-		c |= FixEnum(s.Gradient, UiGradient::Vertical, d.Gradient);
-		c |= FixColor(s.BackgroundEnd, d.BackgroundEnd);
-		c |= Fix(s.CornerRadius, 0.0f, max, d.CornerRadius);
-		c |= Fix(s.BorderWidth, 0.0f, max, d.BorderWidth);
-		c |= FixColor(s.BorderColor, d.BorderColor);
-		c |= FixColor(s.TextColor, d.TextColor);
-		c |= FixEnum(s.TextAlign, Text::TextAlign::Center, d.TextAlign);
-		c |= FixEnum(s.TextWrap, Text::TextWrap::Word, d.TextWrap);
-		c |= Fix(s.LineSpacing, 0.25f, 8.0f, d.LineSpacing);
-		c |= FixColor(s.SelectionColor, d.SelectionColor);
-		c |= FixColor(s.CaretColor, d.CaretColor);
-		c |= Fix(s.Opacity, 0.0f, 1.0f, d.Opacity);
-		c |= FixPoint(s.Translate, -max, max, d.Translate);
-		c |= Fix(s.Scale, 0.0f, 1000.0f, d.Scale);
-		c |= FixPoint(s.TransformOrigin, -max, max, d.TransformOrigin);
-		c |= Fix(s.TransitionSeconds, 0.0f, 60.0f, d.TransitionSeconds);
+		note(FixLength(s.Width), "Width");
+		note(FixLength(s.Height), "Height");
+		note(FixPoint(s.MinSize, 0.0f, max, d.MinSize), "MinSize");
+		note(Fix(s.MaxSize.X, s.MinSize.X, max, d.MaxSize.X), "MaxSize.X");
+		note(Fix(s.MaxSize.Y, s.MinSize.Y, max, d.MaxSize.Y), "MaxSize.Y");
+		note(FixEdges(s.Margin), "Margin");
+		note(FixEdges(s.Padding), "Padding");
+		note(FixEnum(s.Flow, UiFlow::Column, d.Flow), "Flow");
+		note(Fix(s.Gap, 0.0f, max, d.Gap), "Gap");
+		note(Fix(s.Grow, 0.0f, max, d.Grow), "Grow");
+		note(Fix(s.Shrink, 0.0f, max, d.Shrink), "Shrink");
+		note(FixEnum(s.Justify, UiJustify::SpaceEvenly, d.Justify), "Justify");
+		note(FixEnum(s.AlignItems, UiAlign::Stretch, d.AlignItems), "AlignItems");
+		note(FixEnum(s.AlignSelf, UiAlign::Stretch, d.AlignSelf), "AlignSelf");
+		note(Fix(s.AspectRatio, 0.0f, max, d.AspectRatio), "AspectRatio");
+		note(FixPoint(s.Offset, -max, max, d.Offset), "Offset");
+		note(FixPoint(s.AnchorMin, 0.0f, 1.0f, d.AnchorMin), "AnchorMin");
+		note(FixPoint(s.AnchorMax, 0.0f, 1.0f, d.AnchorMax), "AnchorMax");
+		note(FixPoint(s.Pivot, 0.0f, 1.0f, d.Pivot), "Pivot");
+		note(FixColor(s.Background, d.Background), "Background");
+		note(FixEnum(s.Gradient, UiGradient::Vertical, d.Gradient), "Gradient");
+		note(FixColor(s.BackgroundEnd, d.BackgroundEnd), "BackgroundEnd");
+		note(Fix(s.CornerRadius, 0.0f, max, d.CornerRadius), "CornerRadius");
+		note(Fix(s.BorderWidth, 0.0f, max, d.BorderWidth), "BorderWidth");
+		note(FixColor(s.BorderColor, d.BorderColor), "BorderColor");
+		note(FixColor(s.TextColor, d.TextColor), "TextColor");
+		note(FixEnum(s.TextAlign, Text::TextAlign::Center, d.TextAlign), "TextAlign");
+		note(FixEnum(s.TextWrap, Text::TextWrap::Word, d.TextWrap), "TextWrap");
+		note(Fix(s.LineSpacing, 0.25f, 8.0f, d.LineSpacing), "LineSpacing");
+		note(FixColor(s.SelectionColor, d.SelectionColor), "SelectionColor");
+		note(FixColor(s.CaretColor, d.CaretColor), "CaretColor");
+		note(Fix(s.Opacity, 0.0f, 1.0f, d.Opacity), "Opacity");
+		note(FixPoint(s.Translate, -max, max, d.Translate), "Translate");
+		note(Fix(s.Scale, 0.0f, 1000.0f, d.Scale), "Scale");
+		note(FixPoint(s.TransformOrigin, -max, max, d.TransformOrigin), "TransformOrigin");
+		note(Fix(s.TransitionSeconds, 0.0f, 60.0f, d.TransitionSeconds), "TransitionSeconds");
 		return c;
 	}
 
@@ -550,10 +560,14 @@ namespace Swim::UI
 		auto& node = impl->Get(id);
 		UiStyle style = requested;
 
+		// Once a node; only a node that was wrong is asked again for the names.
 		if (SanitizeUiStyle(style) && !node.SanitizeWarned)
 		{
 			node.SanitizeWarned = true;
-			std::cerr << "[UI] Out-of-range style values clamped on node " << id.Value << '\n';
+			UiStyle again = requested;
+			std::string fields;
+			SanitizeUiStyle(again, &fields);
+			std::cerr << "[UI] Out-of-range style values clamped on node " << id.Value << ": " << fields << '\n';
 		}
 
 		const bool paintOnly = Internal::OnlyPaintChanged(node.Style, style);

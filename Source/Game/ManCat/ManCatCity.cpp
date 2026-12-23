@@ -1,11 +1,15 @@
 #include "Game/ManCat/ManCatCity.h"
+#include "Game/Racing/RacingTextures.h"
 
 #include "Game/ManCat/ManCatCape.h"
+#include "Game/ManCat/ManCatLook.h"
+#include "Game/Racing/RacingWork.h"
 #include "Game/SandboxContent.h"
 
 #include "Engine/Components/Light.h"
 #include "Engine/Components/ParticleEmitter.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Jobs/BackgroundTask.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 #include "Engine/Systems/Scene/RenderExtraction/Runtime/SceneRenderBridge.h"
 #include "Engine/Systems/Scene/Scene.h"
@@ -14,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <cmath>
 #include <mutex>
@@ -126,113 +131,39 @@ namespace Game::ManCat
 			Glass
 		};
 
-		// One facade: 8 x 8 windows (one tile = 24 m x 28 m of wall).
-		void MakeFacade(FacadeStyle style, std::vector<CityTexture>& out, const char* name)
+		// The three facades, 24 m x 28 m of wall each, cut from the shared facade atlas: brick,
+		// dressed stone and curtain-wall glass with their own relief, grime and lit rooms.
+		void MakeFacades(std::vector<CityTexture>& out)
 		{
-			constexpr std::uint32_t Size = 512;
-			constexpr std::uint32_t Cell = Size / 8;
-			Image base(Size, Size);
-			Image surface(Size, Size);
-			Image glow(Size, Size);
-			const int seed = int(style) * 101 + 7;
-
-			for (std::uint32_t y = 0; y < Size; ++y)
+			constexpr int Module = 1024;
+			const Racing::FacadeImages atlas = Racing::MakeFacades(glm::vec3(0.4f, 0.42f, 0.44f), 0.2f, 1939u, Module);
+			const auto cut = [&](const Racing::TextureImage& from, int style, const std::string& name, bool srgb)
 			{
-				for (std::uint32_t x = 0; x < Size; ++x)
+				const int w = from.Width / Racing::FacadeColumns;
+				const int h = from.Height / Racing::FacadeRows;
+				const int x0 = (style % Racing::FacadeColumns) * w;
+				const int y0 = (style / Racing::FacadeColumns) * h;
+				TextureImage tile;
+				tile.Width = std::uint32_t(w);
+				tile.Height = std::uint32_t(h);
+				tile.Rgba.resize(std::size_t(w) * h * 4);
+
+				for (int y = 0; y < h; ++y)
 				{
-					const int cx = int(x / Cell);
-					const int cy = int(y / Cell);
-					const float lx = float(x % Cell) / float(Cell);
-					const float ly = float(y % Cell) / float(Cell);
-					const float grime = Fbm(float(x) / 64.0f, float(y) / 64.0f, 8, seed);
-					// Rain streaks under each sill.
-					const float streak = std::clamp(Fbm(float(x) / 6.0f, float(y) / 96.0f, 85, seed + 5) - 0.45f, 0.0f, 1.0f);
-					glm::vec3 wall;
-					float wallRough = 0.85f;
-					bool window = false;
-					bool frame = false;
-					glm::vec2 wMin, wMax;
-
-					switch (style)
-					{
-					case FacadeStyle::Brick:
-					{
-						const float by = float(y) / 6.0f;
-						const float bx = float(x) / 16.0f + (int(by) % 2 == 0 ? 0.0f : 0.5f);
-						const bool mortar = std::fmod(by, 1.0f) < 0.18f || std::fmod(bx, 1.0f) < 0.06f;
-						const float tone = Hash(int(bx), int(by), seed);
-						wall = mortar ? Hex(0x4a4540) : glm::mix(Hex(0x5a2a1e), Hex(0x7a3a26), tone);
-						wall *= 0.75f + 0.35f * grime;
-						wMin = { 0.22f, 0.16f };
-						wMax = { 0.78f, 0.8f };
-						break;
-					}
-					case FacadeStyle::Concrete:
-					{
-						const bool pilaster = lx < 0.12f || lx > 0.88f;
-						wall = glm::mix(Hex(0x5c5a56), Hex(0x77746e), grime) * (pilaster ? 1.1f : 0.95f);
-						wall *= ly > 0.86f ? 0.8f : 1.0f; // Floor bands.
-						wMin = { 0.24f, 0.12f };
-						wMax = { 0.76f, 0.82f };
-						break;
-					}
-					case FacadeStyle::Glass:
-					default:
-					{
-						wall = Hex(0x2a2e34) * (0.8f + 0.4f * grime);
-						wallRough = 0.4f;
-						wMin = { 0.06f, 0.08f };
-						wMax = { 0.94f, 0.92f };
-						break;
-					}
-					}
-
-					window = lx > wMin.x && lx < wMax.x && ly > wMin.y && ly < wMax.y;
-					frame = !window && lx > wMin.x - 0.04f && lx < wMax.x + 0.04f && ly > wMin.y - 0.04f && ly < wMax.y + 0.07f;
-					const float lit = Hash(cx, cy, seed + 31);
-					const bool on = lit < (style == FacadeStyle::Glass ? 0.32f : 0.26f);
-					const bool curtain = Hash(cx, cy, seed + 77) < 0.5f;
-
-					if (window)
-					{
-						// Dark glass with a sky gradient and mullions.
-						const bool mullion = std::abs(lx - 0.5f) < 0.015f || (style != FacadeStyle::Glass && std::abs(ly - 0.45f) < 0.015f);
-						const glm::vec3 glass = glm::mix(Hex(0x0c1014), Hex(0x1c242c), 1.0f - ly) * (0.8f + 0.4f * Hash(cx, cy, seed + 3));
-						base.Set(x, y, mullion ? Hex(0x202020) : glass);
-						surface.Surface(x, y, mullion ? 0.6f : 0.06f, mullion ? 0.6f : 0.0f);
-
-						if (on && !mullion)
-						{
-							const float hue = Hash(cx, cy, seed + 13);
-							glm::vec3 light = hue < 0.6f ? Hex(0xffb35a) : (hue < 0.85f ? Hex(0xffe2a8) : Hex(0x7fb4ff));
-							// Curtains, blinds and someone's lamp in the corner.
-							float shade = curtain ? (0.35f + 0.65f * Smooth(std::clamp((lx - wMin.x) / (wMax.x - wMin.x), 0.0f, 1.0f))) : 1.0f;
-							shade *= 0.55f + 0.45f * (1.0f - ly);
-							if (style == FacadeStyle::Glass)
-							{
-								light = Hex(0xb4c6e4);
-								shade = std::fmod(float(y), 8.0f) < 2.0f ? 0.3f : 0.75f;
-							}
-							glow.Set(x, y, light * shade);
-						}
-						else
-						{
-							glow.Set(x, y, glm::vec3(0.0f));
-						}
-					}
-					else
-					{
-						const glm::vec3 c = frame ? Hex(0x8a857c) * (0.8f + 0.3f * grime) : wall;
-						base.Set(x, y, c * (1.0f - 0.35f * streak));
-						surface.Surface(x, y, frame ? 0.6f : wallRough - 0.25f * streak, 0.0f);
-						glow.Set(x, y, glm::vec3(0.0f));
-					}
+					const auto* row = from.Pixels.data() + (std::size_t(y0 + y) * from.Width + x0) * 4;
+					std::copy(row, row + std::size_t(w) * 4, tile.Rgba.data() + std::size_t(y) * w * 4);
 				}
-			}
 
-			out.push_back({ std::string("ManCat.") + name + "Base", std::move(base.Data), true, true });
-			out.push_back({ std::string("ManCat.") + name + "Surface", std::move(surface.Data), false, true });
-			out.push_back({ std::string("ManCat.") + name + "Glow", std::move(glow.Data), true, true });
+				out.push_back({ "ManCat." + name, std::move(tile), srgb, true });
+			};
+
+			for (const auto& [style, name] : { std::pair{ 1, "Brick" }, std::pair{ 5, "Concrete" }, std::pair{ 0, "Glass" } })
+			{
+				cut(atlas.Color, style, std::string(name) + "Base", true);
+				cut(atlas.Surface, style, std::string(name) + "Surface", false);
+				cut(atlas.Normal, style, std::string(name) + "Normal", false);
+				cut(atlas.Emissive, style, std::string(name) + "Glow", true);
+			}
 		}
 
 		void MakeSurface(std::vector<CityTexture>& out, const char* name, int seed, const std::function<void(float, float, glm::vec3&, float&, float&)>& shade,
@@ -581,7 +512,7 @@ namespace Game::ManCat
 					glm::vec3(0.0f), 1.0f);
 				AddBox(Piece("lampglow", CityMaterial::LampGlow, glm::vec3(0.0f)).Mesh, { arm - glm::vec3(0.22f, 0.25f, 0.22f), arm + glm::vec3(0.22f, 0.0f, 0.22f) },
 					glm::vec3(0.0f), 1.0f);
-				Light(arm - glm::vec3(0.0f, 0.5f, 0.0f), Hex(0xffb878), 420.0f, 20.0f);
+				Light(arm - glm::vec3(0.0f, 0.5f, 0.0f), Hex(0xffa860), 95.0f, 19.0f);
 			}
 
 			void Chair(std::vector<glm::vec3>& chairs, const glm::vec3& at)
@@ -602,7 +533,6 @@ namespace Game::ManCat
 			void Streets();
 
 			void Finish();
-			void Puddles();
 
 			// The top of the walkable ground at (x, z) below knee height; blocked under walls.
 			float GroundAt(float x, float z, bool& blocked) const
@@ -968,11 +898,82 @@ namespace Game::ManCat
 			arena.Ambience = "arena_docks_loop";
 			const CityMaterial colours[3] = { CityMaterial::ContainerRed, CityMaterial::ContainerBlue, CityMaterial::ContainerGreen };
 
-			// Stacked containers round the yard.
+			// The ring of the yard: containers stacked in rows, with gaps to come and go through.
+			for (const float side : { -1.0f, 1.0f })
+			{
+				for (int row = 0; row < 3; ++row)
+				{
+					for (int slot = 0; slot < 4; ++slot)
+					{
+						const float x = side * (22.5f + 2.75f * float(row));
+						const float z = 126.0f + 13.6f * float(slot);
+						const int stack = std::min(4, row + 1 + Int(0, 2));
+
+						for (int s = 0; s < stack; ++s)
+						{
+							const float slip = Uniform(-0.18f, 0.18f);
+							const glm::vec3 at(x + slip * 0.4f, 2.62f * float(s), z + slip);
+							SolidBox(cell, colours[Int(0, 2)], { at - glm::vec3(1.22f, 0.0f, 6.05f), at + glm::vec3(1.22f, 2.6f, 6.05f) }, 2.6f, arena.Centre);
+						}
+					}
+				}
+			}
+
+			// A gantry crane straddling the yard: braced legs, a truss, a container on the hook.
+			for (const float z : { 163.0f, 170.0f })
+			{
+				for (const float x : { -20.4f, 20.4f })
+				{
+					SolidBox(cell, CityMaterial::ContainerRed, { glm::vec3(x - 0.45f, 0.0f, z - 0.45f), glm::vec3(x + 0.45f, 19.0f, z + 0.45f) }, 2.0f, arena.Centre);
+				}
+
+				SolidBox(cell, CityMaterial::ContainerRed, { glm::vec3(-27.0f, 19.0f, z - 0.4f), glm::vec3(27.0f, 19.5f, z + 0.4f) }, 2.0f, arena.Centre);
+				SolidBox(cell, CityMaterial::ContainerRed, { glm::vec3(-27.0f, 21.4f, z - 0.3f), glm::vec3(27.0f, 21.8f, z + 0.3f) }, 2.0f, arena.Centre);
+
+				for (int k = 0; k <= 18; ++k)
+				{
+					const float x = -27.0f + 3.0f * float(k);
+					SolidBox(cell, CityMaterial::ContainerRed, { glm::vec3(x - 0.12f, 19.5f, z - 0.12f), glm::vec3(x + 0.12f, 21.4f, z + 0.12f) }, 2.0f, arena.Centre);
+				}
+			}
+
+			for (const float x : { -20.4f, 20.4f })
+			{
+				for (int k = 1; k < 6; ++k)
+				{
+					SolidBox(cell, CityMaterial::ContainerRed, { glm::vec3(x - 0.16f, 3.3f * float(k), 163.0f), glm::vec3(x + 0.16f, 3.3f * float(k) + 0.3f, 170.0f) }, 2.0f, arena.Centre);
+				}
+
+				Light(glm::vec3(x, 18.0f, 166.5f), Hex(0xcfe4ff), 420.0f, 34.0f);
+				City.Perches.push_back({ glm::vec3(x, 22.0f, 163.0f), 0.0f });
+			}
+
+			SolidBox(cell, CityMaterial::Metal, { glm::vec3(5.0f, 18.2f, 162.4f), glm::vec3(8.6f, 19.2f, 170.6f) }, 2.0f, arena.Centre);
+			SolidBox(cell, CityMaterial::ContainerBlue, { glm::vec3(5.6f, 9.0f, 160.5f), glm::vec3(8.05f, 11.6f, 172.6f) }, 2.6f, arena.Centre);
+
+			for (const glm::vec2 at : { glm::vec2(5.9f, 161.5f), glm::vec2(7.75f, 161.5f), glm::vec2(5.9f, 171.6f), glm::vec2(7.75f, 171.6f) })
+			{
+				const float z = at.y < 165.0f ? 163.0f : 170.0f;
+				SolidBox(cell, CityMaterial::Metal, { glm::vec3(at.x - 0.03f, 11.6f, std::min(at.y, z) - 0.03f), glm::vec3(at.x + 0.03f, 18.4f, std::min(at.y, z) + 0.03f) }, 1.0f, arena.Centre);
+			}
+
+			// Pallets and sheeted cargo between the rows.
+			for (int k = 0; k < 14; ++k)
+			{
+				const glm::vec3 at((k % 2 == 0 ? -1.0f : 1.0f) * Uniform(17.6f, 20.0f), 0.0f, Uniform(122.0f, 182.0f));
+
+				for (int s = 0; s < Int(2, 6); ++s)
+				{
+					const float slip = Uniform(-0.06f, 0.06f);
+					SolidBox(cell, CityMaterial::Wood, { at + glm::vec3(-0.6f + slip, 0.16f * float(s), -0.5f), at + glm::vec3(0.6f + slip, 0.16f * float(s) + 0.13f, 0.5f) }, 1.2f, arena.Centre);
+				}
+			}
+
+			// More stacks beyond, loose about the quay.
 			for (int k = 0; k < 14; ++k)
 			{
 				const float side = k % 2 == 0 ? -1.0f : 1.0f;
-				const float x = side * Uniform(22.0f, 60.0f);
+				const float x = side * Uniform(38.0f, 64.0f);
 				const float z = Uniform(120.0f, 180.0f);
 				const bool turned = Int(0, 1) == 1;
 				const glm::vec3 size = turned ? glm::vec3(2.5f, 2.6f, 12.0f) : glm::vec3(12.0f, 2.6f, 2.5f);
@@ -1086,58 +1087,6 @@ namespace Game::ManCat
 			}
 		}
 
-		// Puddles scattered over the streets, the plazas and the pavements: each its own size,
-		// shape (a different window onto the blob texture) and place, so nothing repeats.
-		void Builder::Puddles()
-		{
-			int placed = 0;
-
-			for (int tries = 0; tries < 9000 && placed < 900; ++tries)
-			{
-				const float x = Uniform(-168.0f, 168.0f);
-				const float z = Uniform(-168.0f, 168.0f);
-				const float w = Uniform(0.9f, 4.8f);
-				const float d = w * Uniform(0.45f, 1.5f);
-				bool blocked = false;
-				const float top = GroundAt(x, z, blocked);
-
-				if (blocked || top < -1.0f)
-				{
-					continue;
-				}
-
-				// All of it on one level (not hanging off a kerb).
-				bool level = true;
-
-				for (const glm::vec2 corner : { glm::vec2(-0.5f, -0.5f), glm::vec2(0.5f, -0.5f), glm::vec2(-0.5f, 0.5f), glm::vec2(0.5f, 0.5f) })
-				{
-					bool b = false;
-					const float y = GroundAt(x + corner.x * w, z + corner.y * d, b);
-					level = level && !b && std::abs(y - top) < 0.01f;
-				}
-
-				if (!level)
-				{
-					continue;
-				}
-
-				const int gx = int(std::floor((x + 200.0f) / 40.0f));
-				const int gz = int(std::floor((z + 200.0f) / 40.0f));
-				const std::string cell = "puddles" + std::to_string(gx) + "_" + std::to_string(gz);
-				const glm::vec3 origin(-200.0f + (float(gx) + 0.5f) * 40.0f, 0.0f, -200.0f + (float(gz) + 0.5f) * 40.0f);
-				CityPiece& piece = Piece(cell, CityMaterial::Puddle, origin);
-				piece.Shadows = false;
-				// One of the four blobs, turned a random quarter, on a quad just above the ground.
-				const glm::vec2 quadrant(float(Int(0, 1)) * 0.5f, float(Int(0, 1)) * 0.5f);
-				std::array<glm::vec2, 4> uv = { quadrant, quadrant + glm::vec2(0.5f, 0.0f), quadrant + glm::vec2(0.5f), quadrant + glm::vec2(0.0f, 0.5f) };
-				std::rotate(uv.begin(), uv.begin() + Int(0, 3), uv.end());
-				const glm::vec3 o = glm::vec3(x, top + 0.012f, z) - piece.Position;
-				Quad(piece.Mesh, { o + glm::vec3(-w, 0.0f, -d) * 0.5f, o + glm::vec3(w, 0.0f, -d) * 0.5f, o + glm::vec3(w, 0.0f, d) * 0.5f, o + glm::vec3(-w, 0.0f, d) * 0.5f },
-					{ 0, 1, 0 }, { uv[0], uv[1], uv[2], uv[3] });
-				++placed;
-			}
-		}
-
 		void Builder::Backdrop()
 		{
 			// The mainland across the water: a ring of skyline cards, mountains behind them.
@@ -1149,6 +1098,7 @@ namespace Game::ManCat
 				piece.Position = glm::vec3(0.0f);
 				piece.Shadows = false;
 				const float step = 2.0f * Pi / float(count);
+				constexpr float Top = 0.07f;
 
 				for (int k = 0; k < count; ++k)
 				{
@@ -1158,14 +1108,17 @@ namespace Game::ManCat
 					const glm::vec3 p1(std::cos(a1) * radius, base, std::sin(a1) * radius);
 					const glm::vec3 normal = -glm::normalize(glm::vec3(std::cos(a0 + step * 0.5f), 0.0f, std::sin(a0 + step * 0.5f)));
 					const float u0 = float(k % 4) * 0.25f;
-					Quad(piece.Mesh, { p0 + glm::vec3(0.0f, height, 0.0f), p1 + glm::vec3(0.0f, height, 0.0f), p1, p0 }, normal,
-						{ glm::vec2(u0, 0.0f), glm::vec2(u0 + 0.25f, 0.0f), glm::vec2(u0 + 0.25f, 1.0f), glm::vec2(u0, 1.0f) });
+					// The card stops short of the texture's clear top: the texture repeats, so filtering
+					// there reaches its solid bottom row, which drew a thin dark line across the sky.
+					const glm::vec3 top(0.0f, height * (1.0f - Top), 0.0f);
+					Quad(piece.Mesh, { p0 + top, p1 + top, p1, p0 }, normal,
+						{ glm::vec2(u0, Top), glm::vec2(u0 + 0.25f, Top), glm::vec2(u0 + 0.25f, 1.0f), glm::vec2(u0, 1.0f) });
 				}
 
 				City.Pieces.push_back(std::move(piece));
 			};
 			ring(1500.0f, 190.0f, -8.0f, 24, CityMaterial::Skyline, "ManCat.Skyline");
-			ring(2900.0f, 620.0f, -20.0f, 18, CityMaterial::Mountains, "ManCat.Mountains");
+			ring(2900.0f, 430.0f, -20.0f, 20, /* A multiple of 4: the texture meets itself. */ CityMaterial::Mountains, "ManCat.Mountains");
 		}
 
 		void Builder::Finish()
@@ -1211,9 +1164,7 @@ namespace Game::ManCat
 
 		void MakeTextures(std::vector<CityTexture>& out)
 		{
-			MakeFacade(FacadeStyle::Brick, out, "Brick");
-			MakeFacade(FacadeStyle::Concrete, out, "Concrete");
-			MakeFacade(FacadeStyle::Glass, out, "Glass");
+			MakeFacades(out);
 			// Ground textures carry no puddles (those are scattered decals, so nothing repeats) and
 			// cover a lot of ground per tile, with per-slab tone so the grid never reads as a grid.
 			MakeSurface(out, "Roof", 1, [](float u, float v, glm::vec3& c, float& r, float& m) {
@@ -1250,20 +1201,28 @@ namespace Game::ManCat
 				m = 0.0f;
 			}, 1024);
 			MakeSurface(out, "Sidewalk", 4, [](float u, float v, glm::vec3& c, float& r, float& m) {
-				// 12 m a tile of 1 m slabs, each its own tone, wear and staining.
-				const float su = u * 12.0f;
-				const float sv = v * 12.0f;
-				const int slabX = int(su);
-				const int slabY = int(sv);
-				const float edge = std::min(std::min(std::fmod(su, 1.0f), 1.0f - std::fmod(su, 1.0f)), std::min(std::fmod(sv, 1.0f), 1.0f - std::fmod(sv, 1.0f)));
-				const float seam = edge < 0.012f ? 1.0f : (edge < 0.03f ? 0.4f : 0.0f);
-				const float tone = Hash(slabX, slabY, 34);
+				// 12 m a tile: old flagstones in staggered courses, long and short, their corners worn
+				// round, sunk and tilted a little each, the joints packed with grit.
+				const float courses = v * 16.0f;
+				const int course = int(courses);
+				const float per = Hash(course, 1, 36) < 0.5f ? 8.0f : 12.0f;
+				const float along = std::fmod(u * per + Hash(course, 2, 36), per);
+				const int slab = int(along);
+				const glm::vec2 in(std::fmod(along, 1.0f), std::fmod(courses, 1.0f));
+				const float rag = 0.012f * (Fbm(u * 96.0f, v * 96.0f, 96, 37) - 0.5f);
+				const float ex = std::min(in.x, 1.0f - in.x) * (12.0f / per);
+				const float ey = std::min(in.y, 1.0f - in.y) * 0.75f;
+				const float edge = std::min(ex, ey) + rag - 0.02f * std::clamp(0.12f - ex - ey, 0.0f, 0.12f) / 0.12f;
+				const float joint = 1.0f - glm::smoothstep(0.006f, 0.026f, edge);
+				const float tone = Hash(slab, course, 34);
 				const float n = Fbm(u * 48.0f, v * 48.0f, 48, 31);
-				const float stain = std::clamp((Fbm(u * 4.0f, v * 4.0f, 4, 33) - 0.5f) * 2.0f, 0.0f, 1.0f);
+				const float stain = std::clamp((Fbm(u * 4.0f, v * 4.0f, 4, 33) - 0.45f) * 2.2f, 0.0f, 1.0f);
 				const float speck = Hash(int(u * 1024.0f), int(v * 1024.0f), 35);
-				c = glm::mix(Hex(0x4c4b48), Hex(0x6a6862), 0.35f + 0.4f * tone + 0.25f * n) * (1.0f - 0.45f * seam) * (1.0f - 0.3f * stain);
-				c += glm::vec3(speck > 0.97f ? 0.04f : 0.0f);
-				r = std::clamp(0.72f + 0.2f * seam - 0.18f * stain + 0.08f * (tone - 0.5f), 0.2f, 1.0f);
+				const float pit = std::clamp((Fbm(u * 64.0f, v * 64.0f, 64, 39) - 0.62f) * 6.0f, 0.0f, 1.0f);
+				c = glm::mix(Hex(0x44464a), Hex(0x6c6b68), 0.2f + 0.45f * tone + 0.35f * n) * (1.0f - 0.35f * stain) * (1.0f - 0.35f * pit);
+				c = glm::mix(c, Hex(0x1e1d1c) * (0.7f + 0.6f * n), joint * 0.85f);
+				c += glm::vec3(speck > 0.975f ? 0.035f : 0.0f);
+				r = std::clamp(0.7f + 0.2f * joint - 0.14f * stain + 0.1f * (tone - 0.5f) + 0.1f * pit, 0.2f, 1.0f);
 				m = 0.0f;
 			}, 1024);
 
@@ -1303,6 +1262,20 @@ namespace Game::ManCat
 				const bool gap = std::fmod(v * 8.0f, 1.0f) < 0.04f;
 				c = glm::mix(Hex(0x2a1e14), Hex(0x4a3524), grain) * (0.8f + 0.4f * Hash(int(plank), 0, 41)) * (gap ? 0.3f : 1.0f);
 				r = 0.75f;
+				m = 0.0f;
+			});
+			MakeSurface(out, "Container", 21, [](float u, float v, glm::vec3& c, float& r, float& m) {
+				// Pressed steel: deep trapezoid ribs, paint chalked and scabbed with rust that has run
+				// down from the rails. Grey: each container's paint tints it.
+				const float wave = std::abs(std::fmod(u * 9.0f, 1.0f) * 2.0f - 1.0f);
+				const float rib = glm::smoothstep(0.32f, 0.56f, wave);
+				const float rail = std::min(v, 1.0f - v) < 0.045f ? 1.0f : 0.0f;
+				const float n = Fbm(u * 8.0f, v * 8.0f, 8, 151);
+				const float runs = Fbm(u * 32.0f, v * 2.0f, 32, 152);
+				const float scab = std::clamp((Fbm(u * 6.0f, v * 6.0f, 6, 153) * 0.6f + runs * 0.5f - 0.58f + 0.14f * rail) * 6.0f, 0.0f, 1.0f);
+				c = glm::vec3(0.62f) * (0.62f + 0.38f * std::max(rib, rail)) * (0.75f + 0.4f * n) * (0.82f + 0.3f * runs);
+				c = glm::mix(c, glm::vec3(0.36f, 0.2f, 0.13f) * (0.6f + 0.8f * n), scab);
+				r = glm::mix(0.42f + 0.2f * n, 0.9f, scab);
 				m = 0.0f;
 			});
 			MakeSurface(out, "Metal", 6, [](float u, float v, glm::vec3& c, float& r, float& m) {
@@ -1353,6 +1326,7 @@ namespace Game::ManCat
 				constexpr std::uint32_t W = 1024;
 				constexpr std::uint32_t H = 256;
 				Image base(W, H);
+				Image glow(W, H); // The haze in front of them: far hills are paler than near towers.
 
 				for (std::uint32_t px = 0; px < W; ++px)
 				{
@@ -1365,10 +1339,12 @@ namespace Game::ManCat
 						const bool solid = h < ridge;
 						const float shade = 0.012f + 0.01f * Fbm(u * 30.0f, h * 8.0f, 30, 72);
 						base.Set(px, py, glm::vec3(shade * 0.9f, shade, shade * 1.25f), solid ? 1.0f : 0.0f);
+						glow.Set(px, py, glm::vec3(0.034f, 0.05f, 0.06f) * (1.25f - 0.75f * h) * (0.9f + 8.0f * (shade - 0.012f)));
 					}
 				}
 
 				out.push_back({ "ManCat.MountainsBase", std::move(base.Data), true, false });
+				out.push_back({ "ManCat.MountainsGlow", std::move(glow.Data), true, true });
 			}
 
 			// Normal maps for every tiling surface: relief from the albedo's brightness (mortar
@@ -1380,7 +1356,8 @@ namespace Game::ManCat
 			{
 				const std::string& name = out[t].Name;
 
-				if (name.size() < 4 || name.compare(name.size() - 4, 4, "Base") != 0 || name.find("Skyline") != std::string::npos ||
+				if (name == "ManCat.BrickBase" || name == "ManCat.ConcreteBase" || name == "ManCat.GlassBase" || name.size() < 4 ||
+					name.compare(name.size() - 4, 4, "Base") != 0 || name.find("Skyline") != std::string::npos ||
 					name.find("Mountains") != std::string::npos || name.find("Puddle") != std::string::npos)
 				{
 					continue;
@@ -1574,7 +1551,6 @@ namespace Game::ManCat
 				place({ 100.0f, 8.0f, 53.6f + 0.2f }, { 0, 0, -1 }, 6.0f);
 			}
 
-			b.Puddles();
 			b.Backdrop();
 			b.Finish();
 
@@ -1949,6 +1925,252 @@ namespace Game::ManCat
 		return true;
 	}
 
+	namespace
+	{
+
+		struct NamedTexture
+		{
+			std::string Name;
+			Swim::Assets::TextureAsset Asset;
+		};
+
+		struct CharacterContent
+		{
+			std::vector<NamedTexture> Textures;
+			std::array<CharacterMeshes, std::size_t(Look::Count)> Looks;
+			Engine::ProceduralMeshes::SkinnedMeshData Cape;
+		};
+
+		NamedTexture Named(const char* name, const TextureImage& image, bool srgb, bool mips)
+		{
+			return { name, Engine::MakeTextureAsset(image.Width, image.Height, image.Rgba, srgb, mips) };
+		}
+
+		std::array<NamedTexture, 3> MakeCapeTextures()
+		{
+			std::array<NamedTexture, 3> out;
+		// The cape: ballistic ripstop, a raised grid in a fine weave, soft creases, a heavier
+		// hem round the edge. Glossier on the grid threads, matte between.
+		constexpr std::uint32_t S = 512;
+		Image base(S, S);
+		Image surface(S, S);
+		std::vector<float> relief(std::size_t(S) * S);
+
+		for (std::uint32_t y = 0; y < S; ++y)
+		{
+			for (std::uint32_t x = 0; x < S; ++x)
+			{
+				const float u = float(x) / float(S);
+				const float v = float(y) / float(S);
+				// Ripstop squares about 4 mm across: fine enough to read as texture up close and
+				// to melt into a soft sheen further off (the mips average it).
+				const bool grid = (x % 5) == 0 || (y % 5) == 0;
+				const float weave = ((x + y) % 2 == 0) ? 1.0f : 0.0f;
+				const float crease = Fbm(u * 3.0f, v * 5.0f, 3, 91);
+				const float edge = std::min(std::min(u, 1.0f - u), 1.0f - v);
+				const float hem = edge < 0.03f ? 1.0f : 0.0f;
+				const float tone = 0.085f + 0.03f * crease + (grid ? 0.006f : 0.0f) + 0.004f * weave + 0.015f * hem; // sRGB: deep charcoal, not void black.
+				base.Set(x, y, glm::vec3(tone, tone * 1.02f, tone * 1.15f));
+				surface.Surface(x, y, (grid ? 0.6f : 0.72f) - 0.08f * crease, 0.0f);
+				relief[std::size_t(y) * S + x] = 0.5f * crease + (grid ? 0.06f : 0.0f) + 0.02f * weave + 0.3f * hem;
+			}
+		}
+
+		Image normal(S, S);
+
+		for (std::uint32_t y = 0; y < S; ++y)
+		{
+			for (std::uint32_t x = 0; x < S; ++x)
+			{
+				const auto at = [&](int px, int py) { return relief[std::size_t((py + int(S)) % int(S)) * S + std::size_t((px + int(S)) % int(S))]; };
+				const float gx = (at(int(x) + 1, int(y)) - at(int(x) - 1, int(y))) * 2.0f;
+				const float gy = (at(int(x), int(y) + 1) - at(int(x), int(y) - 1)) * 2.0f;
+				normal.Set(x, y, glm::normalize(glm::vec3(-gx, gy, 1.0f)) * 0.5f + 0.5f);
+			}
+		}
+
+		out[0] = { "ManCat.CapeBase", Engine::MakeTextureAsset(S, S, base.Data.Rgba, true, true) };
+		out[1] = { "ManCat.CapeSurface", Engine::MakeTextureAsset(S, S, surface.Data.Rgba, false, true) };
+		out[2] = { "ManCat.CapeNormal", Engine::MakeTextureAsset(S, S, normal.Data.Rgba, false, true) };
+			return out;
+		}
+
+		// Any thread: helper threads share it out.
+		CharacterContent MakeCharacters()
+		{
+			constexpr int Looks = int(Look::Count);
+			CharacterContent out;
+			std::array<NamedTexture, 7> textures;
+			Racing::ForEachTask(Looks + 4,
+				[&](int task)
+				{
+					if (task < Looks)
+					{
+						out.Looks[std::size_t(task)] = BuildCharacter(static_cast<Look>(task));
+					}
+					else if (task == Looks)
+					{
+						const auto atlas = BuildAtlasImages();
+						textures[0] = Named("ManCat.Atlas", atlas.Color, true, true);
+						textures[1] = Named("ManCat.AtlasSurface", atlas.Surface, false, true);
+						textures[2] = Named("ManCat.AtlasNormal", atlas.Normal, false, true);
+					}
+					else if (task == Looks + 1)
+					{
+						textures[3] = Named("ManCat.Fur", BuildFurTexture(), true, false);
+						out.Cape = Cape::BuildMesh();
+					}
+					else if (task == Looks + 2)
+					{
+						auto cape = MakeCapeTextures();
+						std::move(cape.begin(), cape.end(), textures.begin() + 4);
+					}
+					else
+					{
+						PrepareSky();
+					}
+				});
+			std::move(textures.begin(), textures.end(), std::back_inserter(out.Textures));
+			return out;
+		}
+
+		struct CityAssets
+		{
+			std::vector<NamedTexture> Textures;
+			std::vector<std::pair<std::string, Swim::Assets::MeshAsset>> Meshes;
+		};
+
+		CityAssets MakeCityAssets()
+		{
+			const auto city = PrepareCity();
+			CityAssets out;
+			out.Textures.resize(city->Textures.size());
+			out.Meshes.resize(city->Pieces.size());
+			const int textures = int(out.Textures.size());
+			Racing::ForEachTask(textures + int(out.Meshes.size()),
+				[&](int task)
+				{
+					if (task < textures)
+					{
+						const CityTexture& from = city->Textures[std::size_t(task)];
+						out.Textures[std::size_t(task)] = Named(from.Name.c_str(), from.Image, from.Srgb, from.Mips);
+						return;
+					}
+
+					const CityPiece& piece = city->Pieces[std::size_t(task - textures)];
+					out.Meshes[std::size_t(task - textures)] = { piece.Name, Engine::ProceduralMeshes::ToMeshAsset(piece.Mesh) };
+				});
+			return out;
+		}
+
+		// What the loading screen is waiting for. The tasks come last: they end before the rest goes.
+		CityAssets cityAssets;
+		std::size_t nextTexture = 0;
+		std::size_t nextMesh = 0;
+		std::vector<Engine::MeshLibrary::TextureHandle> streaming; // Handed over, not on the GPU yet.
+		bool contentStarted = false;
+		bool contentDone = false;
+		Swim::Jobs::BackgroundTask<CharacterContent> characterTask;
+		Swim::Jobs::BackgroundTask<CityAssets> cityTask;
+
+	} // namespace
+
+	void StartContent(Engine::Scene& scene)
+	{
+		if (contentStarted)
+		{
+			return;
+		}
+
+		contentStarted = true;
+		Racing::AtShutdown(
+			[]
+			{
+				characterTask.Stop();
+				cityTask.Stop();
+			});
+		const auto* render = scene.GetRenderServices();
+
+		if (render && render->HasRenderer() && !render->Meshes->FindTexture("ManCat.Atlas").IsValid())
+		{
+			characterTask.Start("Man Cat characters", [](const std::atomic<bool>&) { return MakeCharacters(); });
+		}
+
+		cityTask.Start("Man Cat city", [](const std::atomic<bool>&) { return MakeCityAssets(); });
+	}
+
+	bool AreCharactersMade()
+	{
+		return !characterTask.IsActive() || characterTask.IsReady();
+	}
+
+	bool UpdateContent(Engine::Scene& scene)
+	{
+		if (contentDone)
+		{
+			return true;
+		}
+
+		if (cityTask.IsActive())
+		{
+			if (!cityTask.IsReady())
+			{
+				return false;
+			}
+
+			cityAssets = cityTask.Take();
+			nextTexture = nextMesh = 0;
+		}
+
+		if (auto* render = scene.GetRenderServices(); render && render->HasRenderer())
+		{
+			auto& meshes = *render->Meshes;
+			const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3);
+
+			while (std::chrono::steady_clock::now() < until && nextTexture < cityAssets.Textures.size())
+			{
+				NamedTexture& texture = cityAssets.Textures[nextTexture++];
+
+				if (!meshes.FindTexture(texture.Name).IsValid())
+				{
+					streaming.push_back(meshes.RegisterTexture(texture.Name, std::move(texture.Asset)));
+				}
+			}
+
+			while (std::chrono::steady_clock::now() < until && nextMesh < cityAssets.Meshes.size())
+			{
+				auto& [name, mesh] = cityAssets.Meshes[nextMesh++];
+
+				if (!meshes.Find(name).IsValid())
+				{
+					meshes.Register(name, std::move(mesh));
+				}
+			}
+
+			std::erase_if(streaming, [&](const auto& texture) { return meshes.IsResident(texture); });
+
+			if (nextTexture < cityAssets.Textures.size() || nextMesh < cityAssets.Meshes.size() || !streaming.empty())
+			{
+				return false;
+			}
+		}
+
+		cityAssets = {};
+		contentDone = AreCharactersMade();
+		return contentDone;
+	}
+
+	float GetContentProgress()
+	{
+		if (contentDone)
+		{
+			return 1.0f;
+		}
+
+		const std::size_t total = cityAssets.Textures.size() + cityAssets.Meshes.size();
+		return total == 0 ? 0.0f : float(nextTexture + nextMesh - std::min(nextTexture, streaming.size())) / float(total);
+	}
+
 	CharacterMaterials EnsureCharacterAssets(Engine::Scene& scene)
 	{
 		CharacterMaterials out;
@@ -1961,63 +2183,48 @@ namespace Game::ManCat
 
 		auto& meshes = *render->Meshes;
 
-		if (!meshes.FindTexture("ManCat.Atlas").IsValid())
+		if (characterTask.IsActive() || !meshes.FindTexture("ManCat.Atlas").IsValid())
 		{
-			const auto atlas = BuildAtlasImages();
-			const auto fur = BuildFurTexture();
-			meshes.RegisterTexture("ManCat.Atlas", atlas.Color.Width, atlas.Color.Height, atlas.Color.Rgba, true, true);
-			meshes.RegisterTexture("ManCat.AtlasSurface", atlas.Surface.Width, atlas.Surface.Height, atlas.Surface.Rgba, false, true);
-			meshes.RegisterTexture("ManCat.AtlasNormal", atlas.Normal.Width, atlas.Normal.Height, atlas.Normal.Rgba, false, true);
-			meshes.RegisterTexture("ManCat.Fur", fur.Width, fur.Height, fur.Rgba, true, false);
-		}
+			CharacterContent made = characterTask.IsActive() ? characterTask.Take() : MakeCharacters();
 
-		if (!meshes.FindTexture("ManCat.CapeBase").IsValid())
-		{
-			// The cape: ballistic ripstop, a raised grid in a fine weave, soft creases, a heavier
-			// hem round the edge. Glossier on the grid threads, matte between.
-			constexpr std::uint32_t S = 512;
-			Image base(S, S);
-			Image surface(S, S);
-			std::vector<float> relief(std::size_t(S) * S);
-
-			for (std::uint32_t y = 0; y < S; ++y)
+			for (NamedTexture& texture : made.Textures)
 			{
-				for (std::uint32_t x = 0; x < S; ++x)
+				if (!meshes.FindTexture(texture.Name).IsValid())
 				{
-					const float u = float(x) / float(S);
-					const float v = float(y) / float(S);
-					// Ripstop squares about 4 mm across: fine enough to read as texture up close and
-					// to melt into a soft sheen further off (the mips average it).
-					const bool grid = (x % 5) == 0 || (y % 5) == 0;
-					const float weave = ((x + y) % 2 == 0) ? 1.0f : 0.0f;
-					const float crease = Fbm(u * 3.0f, v * 5.0f, 3, 91);
-					const float edge = std::min(std::min(u, 1.0f - u), 1.0f - v);
-					const float hem = edge < 0.03f ? 1.0f : 0.0f;
-					const float tone = 0.085f + 0.03f * crease + (grid ? 0.006f : 0.0f) + 0.004f * weave + 0.015f * hem; // sRGB: deep charcoal, not void black.
-					base.Set(x, y, glm::vec3(tone, tone * 1.02f, tone * 1.15f));
-					surface.Surface(x, y, (grid ? 0.6f : 0.72f) - 0.08f * crease, 0.0f);
-					relief[std::size_t(y) * S + x] = 0.5f * crease + (grid ? 0.06f : 0.0f) + 0.02f * weave + 0.3f * hem;
+					meshes.RegisterTexture(texture.Name, std::move(texture.Asset));
 				}
 			}
 
-			Image normal(S, S);
-
-			for (std::uint32_t y = 0; y < S; ++y)
+			for (int i = 0; i < int(Look::Count); ++i)
 			{
-				for (std::uint32_t x = 0; x < S; ++x)
+				const Look look = static_cast<Look>(i);
+				const CharacterMeshes& built = made.Looks[std::size_t(i)];
+
+				if (render->Bridge->HasSkinnedMesh(MeshName(look)))
 				{
-					const auto at = [&](int px, int py) { return relief[std::size_t((py + int(S)) % int(S)) * S + std::size_t((px + int(S)) % int(S))]; };
-					const float gx = (at(int(x) + 1, int(y)) - at(int(x) - 1, int(y))) * 2.0f;
-					const float gy = (at(int(x), int(y) + 1) - at(int(x), int(y) - 1)) * 2.0f;
-					normal.Set(x, y, glm::normalize(glm::vec3(-gx, gy, 1.0f)) * 0.5f + 0.5f);
+					continue;
+				}
+
+				render->Bridge->RegisterSkinnedMesh(MeshName(look), built.Body);
+
+				if (!built.Fur.Mesh.Vertices.empty())
+				{
+					render->Bridge->RegisterSkinnedMesh(std::string(MeshName(look)) + ".Fur", built.Fur);
+				}
+
+				if (!built.Eyes.Mesh.Vertices.empty())
+				{
+					render->Bridge->RegisterSkinnedMesh(std::string(MeshName(look)) + ".Eyes", built.Eyes);
 				}
 			}
 
-			meshes.RegisterTexture("ManCat.CapeBase", S, S, base.Data.Rgba, true, true);
-			meshes.RegisterTexture("ManCat.CapeSurface", S, S, surface.Data.Rgba, false, true);
-			meshes.RegisterTexture("ManCat.CapeNormal", S, S, normal.Data.Rgba, false, true);
+			if (!render->Bridge->HasSkinnedMesh("ManCat.Cape"))
+			{
+				render->Bridge->RegisterSkinnedMesh("ManCat.Cape", made.Cape);
+			}
 		}
 
+		// A new bridge (another device) needs the meshes again; the textures are still there.
 		for (int i = 0; i < int(Look::Count); ++i)
 		{
 			const Look look = static_cast<Look>(i);
@@ -2052,6 +2259,7 @@ namespace Game::ManCat
 		body.NormalTexture = meshes.FindTexture("ManCat.AtlasNormal");
 		body.NormalScale = 1.0f;
 		body.Metallic = 1.0f;
+		body.Rain = Engine::SurfaceRain::Body;
 		body.Roughness = 1.0f;
 		out.Hero = materials.GetOrCreate(body);
 		out.Thug = out.Hero;
@@ -2077,6 +2285,7 @@ namespace Game::ManCat
 		cape.Roughness = 1.0f;
 		cape.Metallic = 1.0f;
 		cape.DoubleSided = true;
+		cape.Rain = Engine::SurfaceRain::Body;
 		out.Cape = materials.GetOrCreate(cape);
 		Engine::MaterialDesc ice;
 		ice.Name = "ManCat.Ice";
@@ -2140,11 +2349,12 @@ namespace Game::ManCat
 
 				desc.Blend = blend;
 				desc.DoubleSided = blend == Engine::MaterialBlend::Masked;
+				desc.Rain = blend == Engine::MaterialBlend::Opaque ? Engine::SurfaceRain::World : Engine::SurfaceRain::None;
 				sets[std::size_t(which)] = materials.GetOrCreate(desc);
 			};
-			textured(CityMaterial::Brick, "MatBrick", "Brick", 3.2f);
-			textured(CityMaterial::Concrete, "MatConcrete", "Concrete", 3.2f);
-			textured(CityMaterial::Glass, "MatGlass", "Glass", 0.9f);
+			textured(CityMaterial::Brick, "MatBrick", "Brick", 0.75f);
+			textured(CityMaterial::Concrete, "MatConcrete", "Concrete", 0.6f);
+			textured(CityMaterial::Glass, "MatGlass", "Glass", 0.55f);
 			textured(CityMaterial::Roof, "MatRoof", "Roof", 0.0f);
 			textured(CityMaterial::Stone, "MatStone", "Stone", 0.0f);
 			textured(CityMaterial::Seawall, "MatSeawall", "Stone", 0.0f);
@@ -2152,12 +2362,27 @@ namespace Game::ManCat
 			textured(CityMaterial::Sidewalk, "MatSidewalk", "Sidewalk", 0.0f);
 			textured(CityMaterial::Wood, "MatWood", "Wood", 0.0f);
 			textured(CityMaterial::Metal, "MatMetal", "Metal", 0.0f);
-			textured(CityMaterial::Skyline, "MatSkyline", "Skyline", 1.6f, Engine::MaterialBlend::Masked);
-			textured(CityMaterial::Mountains, "MatMountains", "Mountains", 0.0f, Engine::MaterialBlend::Masked);
+			textured(CityMaterial::Skyline, "MatSkyline", "Skyline", 7.0f, Engine::MaterialBlend::Masked);
+			textured(CityMaterial::Mountains, "MatMountains", "Mountains", 1.0f, Engine::MaterialBlend::Masked);
 			textured(CityMaterial::Puddle, "MatPuddle", "Puddle", 0.0f, Engine::MaterialBlend::Transparent);
-			sets[std::size_t(CityMaterial::ContainerRed)] = Material(materials, "ManCat.ContainerRed", SrgbColor(110, 34, 24), 0.4f, 0.6f);
-			sets[std::size_t(CityMaterial::ContainerBlue)] = Material(materials, "ManCat.ContainerBlue", SrgbColor(28, 52, 90), 0.4f, 0.6f);
-			sets[std::size_t(CityMaterial::ContainerGreen)] = Material(materials, "ManCat.ContainerGreen", SrgbColor(40, 72, 44), 0.4f, 0.6f);
+			// The three container paints over one pressed-steel texture.
+			const std::pair<CityMaterial, glm::vec3> paints[] = { { CityMaterial::ContainerRed, SrgbColor(168, 62, 44) }, { CityMaterial::ContainerBlue, SrgbColor(52, 88, 124) }, { CityMaterial::ContainerGreen, SrgbColor(70, 104, 84) } };
+
+			for (const auto& [which, paint] : paints)
+			{
+				Engine::MaterialDesc desc;
+				desc.Name = "ManCat.Container" + std::to_string(int(which));
+				desc.BaseColorTexture = meshes.FindTexture("ManCat.ContainerBase");
+				desc.MetallicRoughnessTexture = meshes.FindTexture("ManCat.ContainerSurface");
+				desc.NormalTexture = meshes.FindTexture("ManCat.ContainerNormal");
+				desc.NormalScale = 1.6f;
+				desc.BaseColor = { paint.r * 2.2f, paint.g * 2.2f, paint.b * 2.2f, 1.0f };
+				desc.Metallic = 1.0f;
+				desc.Roughness = 1.0f;
+				desc.Rain = Engine::SurfaceRain::World;
+				sets[std::size_t(which)] = materials.GetOrCreate(desc);
+			}
+
 			sets[std::size_t(CityMaterial::LampGlow)] = Material(materials, "ManCat.LampGlow", glm::vec3(1.0f, 0.8f, 0.5f), 0.0f, 0.4f, glm::vec3(9.0f, 6.0f, 3.2f));
 			sets[std::size_t(CityMaterial::ClockFace)] = Material(materials, "ManCat.ClockFace", glm::vec3(0.9f, 0.85f, 0.7f), 0.0f, 0.3f, glm::vec3(5.0f, 4.4f, 3.0f));
 		}

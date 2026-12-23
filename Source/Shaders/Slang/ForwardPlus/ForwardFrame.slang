@@ -93,6 +93,21 @@ float ForwardLightShadow(ForwardView view, GpuLightRecord light, float3 position
 	return ShadowFactor(ShadowAtlas, ShadowRecords, ShadowViews, light.ShadowIndex, position, normal, toLight, cameraDepth);
 }
 
+// FORWARD_SCATTER (defined before the include): a program whose fragments may be small bodies of
+// water in the air sets ForwardScatter to true, and direct light then passes through them (a
+// strong forward lobe, a weak even one) instead of reflecting off a surface.
+#ifdef FORWARD_SCATTER
+static bool ForwardScatter = false;
+
+// travel: the light's direction of travel dotted with the direction to the camera.
+float ForwardScatterPhase(float travel)
+{
+	const float g = 0.78;
+	const float forward = (1.0 - g * g) / (12.566371 * pow(max(1.0 + g * g - 2.0 * g * travel, 1.0e-3), 1.5));
+	return min(forward, 0.42) + 0.045;
+}
+#endif
+
 // The direct term of ForwardPlus::Shade: directional lights and the cluster's list, shadowed.
 float3 ForwardDirect(ForwardView view, ClusterGrid grid, StandardPbrSurface surface, float3 toCamera, float3 position, float pixelX,
 	float pixelY, float viewDepth)
@@ -159,8 +174,14 @@ float3 ForwardDirect(ForwardView view, ClusterGrid grid, StandardPbrSurface surf
 		{
 			continue;
 		}
+#ifdef FORWARD_SCATTER
+		const float3 brdf = ForwardScatter ? float3(ForwardScatterPhase(-dot(sample.Direction, toCamera)))
+			: StandardPbrEvaluateBrdf(surface.BaseColor, surface.Metallic, surface.PerceptualRoughness, surface.Normal,
+				toCamera, sample.Direction, surface.Thin ? 0.0 : 1.0);
+#else
 		const float3 brdf = StandardPbrEvaluateBrdf(surface.BaseColor, surface.Metallic, surface.PerceptualRoughness, surface.Normal,
 			toCamera, sample.Direction, surface.Thin ? 0.0 : 1.0);
+#endif
 		// Facing away (zero BRDF): no shadow lookup (its PCF taps are the costliest part).
 		if (all(brdf <= float3(0.0, 0.0, 0.0)))
 		{

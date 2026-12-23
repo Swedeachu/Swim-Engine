@@ -50,7 +50,8 @@ struct ScreenGradeParams
 	uint4 Counts;	// Flags (1 colour, 2 LUT), shockwaves, sparks, colour levels.
 	float4 Shockwaves[16];
 	float4 Flare[2]; // (centre px, core radius px, brightness), (rgb, streak).
-	float4 Misc3;	 // Downscale (1 = off), composite bleed.
+	float4 Misc3;	 // Downscale (1 = off), composite bleed, crisp, phosphor mask.
+	float4 Misc4;	 // Curve, dot crawl, scanline pitch (pixels, 0 = the picture's lines).
 };
 
 struct SparkSegment
@@ -221,7 +222,8 @@ float3 LensFlare(float2 pixel, ScreenGradeParams g)
 // The frame as a low-resolution console picture on a TV: rebuilt from a grid `scale` pixels
 // apart, each grid point a bilinear (2x2) average at its centre, blended bilinearly between
 // the four nearest points. Soft, never blocky. scale <= 1 is the frame itself.
-float3 Fetch(float2 uv, float scale)
+// `crisp` squares the points up into pixels whose edges are one screen pixel soft.
+float3 Fetch(float2 uv, float scale, float crisp)
 {
 	if (scale <= 1.0)
 	{
@@ -230,7 +232,8 @@ float3 Fetch(float2 uv, float scale)
 
 	const float2 grid = uv / (Constants.InvSize * scale) - 0.5;
 	const float2 cell = floor(grid);
-	const float2 f = grid - cell;
+	const float2 soft = grid - cell;
+	const float2 f = lerp(soft, saturate((soft - 0.5) * scale + 0.5), crisp);
 	const float2 step = Constants.InvSize * scale;
 	const float2 c00 = (cell + 0.5) * step;
 	const float3 a = SplitTap(c00);
@@ -253,13 +256,36 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	const float4 frame = Source.Load(int3(id.xy, 0));
 	const float2 pixel = float2(id.xy) + 0.5;
 	float2 uv = pixel * Constants.InvSize;
+	const float downscale = g.Misc3.x;
+	const float crisp = g.Misc3.z;
+	float glass = 1.0;
+
+	// The bulge of a tube: the middle comes forward, the corners round off into the cabinet.
+	if (g.Misc4.x > 0.0)
+	{
+		const float2 inside = max(1.0 - 2.0 * Constants.Bars.yx, 0.01);
+		float2 c = (uv * 2.0 - 1.0) / inside;
+		c *= 1.0 + g.Misc4.x * float2(0.028, 0.045) * c.yx * c.yx;
+		const float2 edge = saturate((1.0 - abs(c)) * inside * 0.5 / (Constants.InvSize * 2.0));
+		const float2 corner = max(abs(c) - 0.955, 0.0) / 0.045;
+		glass = edge.x * edge.y * saturate((1.0 - length(corner * g.Misc4.x)) * 12.0);
+		uv = c * inside * 0.5 + 0.5;
+
+		if (glass <= 0.0)
+		{
+			Output[id.xy] = float4(0.0, 0.0, 0.0, frame.a);
+			return;
+		}
+	}
+
+	const float2 screen = uv; // On the tube, before anything bends the picture.
 	// Retro output: every lookup snaps to the centre of its block, so the frame reads at a
 	// console's resolution (the overlays and grain below stay full resolution, like a CRT's).
 	const float block = max(g.Misc2.z, 1.0);
 
 	if (block > 1.0)
 	{
-		uv = (floor(pixel / block) + 0.5) * block * Constants.InvSize;
+		uv = (floor(uv / Constants.InvSize / block) + 0.5) * block * Constants.InvSize;
 	}
 	const float2 bars = Constants.Bars;
 
@@ -287,7 +313,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	}
 
 	float3 color;
-	const float downscale = g.Misc3.x;
 
 	if (Constants.Taps > 1u)
 	{
@@ -303,7 +328,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		for (uint i = 0; i < Constants.Taps; ++i)
 		{
 			const float t = (float(i) + jitter) / float(Constants.Taps);
-			color += Fetch(uv + Constants.Motion * (t - 0.5) + toCenter * t, downscale);
+			color += Fetch(uv + Constants.Motion * (t - 0.5) + toCenter * t, downscale, crisp);
 		}
 
 		color /= float(Constants.Taps);
@@ -311,7 +336,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 		// The sharpen pass below is skipped while blurring; keep it in the sharp middle.
 		if (g.Misc2.x > 0.0)
 		{
-			const float2 px = Constants.InvSize;
+			const float2 px = Constants.InvSize * (crisp > 0.0 ? downscale : 1.0);
 			const float3 around = Tap(uv + float2(px.x, 0.0)) + Tap(uv - float2(px.x, 0.0)) + Tap(uv + float2(0.0, px.y)) +
 				Tap(uv - float2(0.0, px.y));
 			color = max(color + (color - around * 0.25) * g.Misc2.x * (1.0 - edge), 0.0);
@@ -319,11 +344,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	}
 	else
 	{
-		color = Fetch(uv, downscale);
+		color = Fetch(uv, downscale, crisp);
 
 		if (g.Misc2.x > 0.0)
 		{
-			const float2 px = Constants.InvSize;
+			const float2 px = Constants.InvSize * (crisp > 0.0 ? downscale : 1.0);
 			const float3 around = Tap(uv + float2(px.x, 0.0)) + Tap(uv - float2(px.x, 0.0)) + Tap(uv + float2(0.0, px.y)) +
 				Tap(uv - float2(0.0, px.y));
 			color = max(color + (color - around * 0.25) * g.Misc2.x, 0.0);
@@ -335,11 +360,23 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	if (g.Misc3.y > 0.0)
 	{
 		const float2 across = float2(Constants.InvSize.x * max(downscale, 1.0) * 1.6, 0.0);
-		const float3 side = (Fetch(uv - across, downscale) + Fetch(uv + across, downscale)) * 0.5;
+		const float3 side = (Fetch(uv - across, downscale, crisp) + Fetch(uv + across, downscale, crisp)) * 0.5;
 		const float3 wide = (side * 2.0 + color) / 3.0;
 		const float luma = Luma(color);
 		color = max(luma + lerp(color - luma, wide - Luma(wide), g.Misc3.y), 0.0);
 		color = lerp(color, wide, g.Misc3.y * 0.2);
+
+		// Where the colour changes, some of it is taken for brightness: dots that creep up the edge.
+		if (g.Misc4.y > 0.0)
+		{
+			const float3 a = Fetch(uv - across * 0.6, downscale, crisp);
+			const float3 b = Fetch(uv + across * 0.6, downscale, crisp);
+			const float3 edge = (a - Luma(a)) - (b - Luma(b));
+			const float2 dot2 = floor(screen / (Constants.InvSize * max(downscale, 1.0)));
+			const float phase = (dot2.x + dot2.y + g.Misc2.y) * 3.14159265;
+			const float crawl = cos(phase) * length(edge) * g.Misc4.y;
+			color = max(color * (1.0 + crawl * 1.4) + float3(0.5, -0.25, 0.4) * crawl * 0.12, 0.0);
+		}
 	}
 
 	color *= Constants.Gain;
@@ -393,12 +430,32 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	}
 
 	// CRT scanlines: a dark gap between the block rows.
-	if (g.Misc2.w > 0.0)
+	const float pitch = g.Misc4.z > 0.0 ? g.Misc4.z : max(downscale, 1.0);
+
+	if (g.Misc2.w > 0.0 && (crisp > 0.0 || g.Misc4.z > 0.0))
+	{
+		// One line of the tube: a beam, wider the brighter it burns, so highlights fill the gaps.
+		const float line = frac(screen.y / (Constants.InvSize.y * pitch)) - 0.5;
+		const float3 width = lerp(0.24, 0.62, sqrt(saturate(color)));
+		const float3 beam = exp(-(line * line) / (width * width));
+		color *= lerp(1.0, beam * 1.28, g.Misc2.w);
+	}
+	else if (g.Misc2.w > 0.0)
 	{
 		const float row = frac(pixel.y / max(block, 2.0));
 		color *= 1.0 - g.Misc2.w * 0.55 * smoothstep(0.55, 1.0, abs(row * 2.0 - 1.0));
 	}
 
+	// The phosphor stripes, a triad every three pixels; bright light spills over its neighbours.
+	if (g.Misc3.w > 0.0)
+	{
+		const uint stripe = id.x % 3u;
+		const float3 lit = float3(stripe == 0u, stripe == 1u, stripe == 2u);
+		const float3 mask = lerp(1.0, 0.45 + lit * 1.65, g.Misc3.w);
+		color *= lerp(mask, 1.0, saturate(color * color) * 0.6);
+	}
+
+	color *= glass;
 	color = 1.0 - (1.0 - color) * (1.0 - saturate(Constants.FlashColor) * Constants.Flash);
 	color = lerp(color, Constants.FadeColor, Constants.Fade);
 	float3 encoded = LinearToSrgb(color);
@@ -406,7 +463,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 	// Reduced colour depth with an ordered (Bayer 4x4) dither, per block.
 	if (g.Counts.w > 1u)
 	{
-		const uint2 cell = uint2(floor(pixel / block)) & 3u;
+		const uint2 cell = uint2(floor(screen / Constants.InvSize / max(block, crisp > 0.0 ? downscale : 1.0))) & 3u;
 		const uint bayer[16] = { 0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u };
 		const float threshold = (float(bayer[cell.y * 4u + cell.x]) + 0.5) / 16.0;
 		const float levels = float(g.Counts.w - 1u);

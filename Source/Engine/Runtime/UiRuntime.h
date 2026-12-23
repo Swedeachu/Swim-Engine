@@ -53,6 +53,11 @@ namespace Engine
 
 		~UiRuntime();
 
+		// Another one for every UiRuntime there has been. The renderer and all it held are made anew
+		// with it (a lost device, one rebuilt for an upscaler): what outlives a scene and keeps
+		// overlays, meshes or textures compares this and starts over.
+		std::uint64_t GetSerial() const { return serial; }
+
 		const std::shared_ptr<const Swim::Text::FontCollection>& GetFonts() const { return fonts; }
 
 		const std::shared_ptr<const Swim::Text::FontCollection>& GetBoldFonts() const { return boldFonts; }
@@ -94,10 +99,15 @@ namespace Engine
 		// Engine-owned overlays (the runtime console, debug tools): full-viewport screen
 		// canvases that are not part of any scene, persist across scene switches and draw
 		// above the scene's screen canvases (then by order). Hidden overlays neither draw nor
-		// take input.
-		std::uint32_t AddOverlay(std::shared_ptr<Swim::UI::UiDocument> document, std::int32_t order);
+		// take input. referenceHeight and referenceWidth: as UiCanvas has them.
+		std::uint32_t AddOverlay(std::shared_ptr<Swim::UI::UiDocument> document, std::int32_t order, float referenceHeight = 0.0f,
+			float referenceWidth = 0.0f);
 
 		void SetOverlayVisible(std::uint32_t overlay, bool visible);
+
+		// How much shows of the scene's own screen canvases (not the overlays): a loading screen
+		// that can be seen through takes them away with it. It holds until set again.
+		void SetSceneOpacity(float opacity) { sceneOpacity = opacity; }
 
 		void RemoveOverlay(std::uint32_t overlay);
 
@@ -110,6 +120,8 @@ namespace Engine
 			Swim::UI::UiCanvasMode Mode = Swim::UI::UiCanvasMode::Screen;
 			Swim::UI::UiPoint LayoutSize;
 			float DpiScale = 1.0f;
+			float ReferenceHeight = 0.0f; // Overlays; UiCanvas has its own.
+			float ReferenceWidth = 0.0f;
 			Swim::UI::UiPoint Offset;
 			Swim::UI::UiMatrix3x4 CanvasToWorld = Swim::UI::UiIdentity3x4;
 			Swim::UI::UiWorldPlacement Placement;
@@ -150,6 +162,9 @@ namespace Engine
 		Scene* scene = nullptr;
 		ViewDesc view;
 		std::unordered_map<entt::entity, CanvasState> canvases;
+		float sceneOpacity = 1.0f;
+		static inline std::uint64_t made = 0;
+		std::uint64_t serial = ++made;
 		std::uint64_t sequence = 0;
 		std::vector<UiDrawItem> drawList;
 		// Per-frame scratch lists, reused (cleared, never shrunk).

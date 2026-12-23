@@ -135,6 +135,12 @@ Materials are full PBR. Every texture has a normal map made from its relief, and
 - the ground textures are large (24 m of asphalt, 12 m of paving, 12 m of roof gravel a tile), so the repeat is hard to see;
 - up to 900 puddles of four different shapes are scattered at random sizes and turns, blended over the ground so the paving shows through and the lamps smear across them.
 
+## Graphics profiles
+
+Shared with Takedown Rush (`Source/Game/GameGraphics.{h,cpp}`): the GRAPHICS page of the pause and settings screens, saved as console variables of its own per game: `mancat_*` here, `racing_*` there (`mancat_graphics_profile`, `mancat_shadows`, ...). `game_*` commands set both games at once. `mancat_graphics_profile` is `low` (the classic renderer: FXAA, no shadows, reflections or bloom), `medium`, `high` (default), `extreme` or `swim` (Extreme with full path tracing, always upscaled). Changing a single option renames the profile to the one it matches, or Custom. `mancat_picture` is separate and works on any profile: `modern`, `arcade`, `tv` or `pixels` (the 2000s cabinet and console pictures).
+
+The first time a run turns on path tracing or upscaling, the engine rebuilds the render device and the scene starts again.
+
 ## Cat Vision
 
 No text: the colours say it all (red armed, amber unarmed, pale blue down or stunned, blue out cold; chairs green).
@@ -151,7 +157,7 @@ No text: the colours say it all (red armed, amber unarmed, pale blue down or stu
   - the sky: high over the square, filmed from behind and above with the city below.
 
   Within a set he snaps through a burst of motion into the next pose. The rain, the lightning and the wind in his cape keep going, and a key and rim light ride with the camera.
-- **Loading screen:** a reel instead of black. Man Cat glides through the storm down an endless street canyon below the rooftops: wet asphalt with lane dashes, kerbs and pavements, street lamps each side, parked cars, buildings with lit windows and neon signs, while the camera cuts between a chase, a side, a head-on and a high shot every 3.4 s. The tip sits low on the left, the emblem breathes in the corner.
+- **Loading screen:** a reel instead of black. Man Cat glides through the storm down an endless street canyon below the rooftops: wet asphalt with lane dashes, kerbs and pavements, street lamps each side, parked cars, buildings with lit windows and neon signs, while the camera cuts between a chase, a side, a head-on and a high shot every 3.4 s. The tip sits low on the left, the emblem breathes in the corner. Until the reel itself is ready a card is up (`ManCatLoadingCard`: moon, skyline, rain, tip, progress bar), and it stays up over the scene change. Characters, sky, city textures and meshes are made on helper threads (`StartContent`), and the main thread hands over at most 3 ms of them per frame (`UpdateContent`). `Game::Shutdown` stops that work when the program ends in the middle of loading.
 - **Pause:** Escape or Start opens Man Cat's own pause screen. It has four pages:
   - MENU: resume, restart the night, the title screen, the engine's demos.
   - CONTROLS
@@ -160,7 +166,7 @@ No text: the colours say it all (red armed, amber unarmed, pale blue down or stu
 
   The title screen's SETTINGS opens the same pages.
 
-The pause screen is `Game::ThemedPause` (`Source/Game/ThemedPause.h`). Each game skins it with its own theme: fonts, colours, a kicker and title, row slant, and pages of buttons, sliders, toggles and information rows. It works with keyboard, mouse and any gamepad. Takedown Rush uses it too, in its own yellow and orange arcade style, with RACE (live position, lap, takedowns and time), MUSIC, AUDIO and CONTROLS pages.
+The pause screen is `Game::ThemedPause` (`Source/Game/ThemedPause.h`). Each game skins it with its own theme: fonts, colours, a kicker and title, row slant, and pages of buttons, sliders, toggles and information rows. It works with keyboard, mouse and any gamepad. Takedown Rush uses it too, in its own yellow and orange arcade style, with RACE (live position, lap, takedowns and time), MUSIC, GRAPHICS, AUDIO and CONTROLS pages.
 
 The volumes are kept in the `demo_volume*` console variables, so every demo shares them.
 
@@ -173,12 +179,13 @@ The game lives in `Source/Game/ManCat/`.
 | `ManCatCity` | Builds the city procedurally: blocks, arenas, perches, ledges, the sea, the far skyline. Also the collision queries (`PushOut`, `GroundAt`, `FindLedge`, `Raycast`). |
 | `ManCatRig`, `ManCatActors.cpp` | The skinned rig, the poses and clips, the pose crossfades and body lean, ragdolls, and the fur shells on the hero's head. Two-bone IK (`SolveLimb`): the feet planted on the ground under them (`PlantFeet`) and a hand reaching a point (`ReachHand`: the counter's catch, the gadget aim). |
 | `ManCatCape` | Cloth simulation for the cape (11 × 16 particles), pinned to the shoulders and the chest. It collides with seven torso spheres and nine limb capsules swept through each substep, so it doesn't pass through the legs. The air acts on each panel by its angle to the wind and the body's own motion, with travelling gusts; in a glide it holds a wing shape with a belly and a rippling trailing edge. |
-| `ManCatLook` | The night look: rain, wetness, lightning, fog and the storm edge. |
+| `ManCatLook` | The night look: rain (few drops near the camera, `Weather::MistSheets` drifting far off), wetness, lightning, fog and the storm edge. |
 | `ManCatPlayer.cpp` | Traversal: ground, slide, air, glide, dive, grapple, climb, and the storm barrier. |
 | `ManCatCombat.cpp` | Strikes, counters, stuns, beatdowns, specials, gadgets and gel, the thugs' state machine, chairs, arenas, the dazed stars. |
 | `ManCatGadgets.cpp` | The gadget models and HUD icons (built from primitives and distance fields at start-up), the aim (the thug under the crosshair, the held gadget, the arm pose, the lob arc and landing disc). |
 | `ManCatHud.cpp`, `ManCatUi` | The HUD: combo block, counter signals, gadget strip with icons, fight rating, the Cat Vision title. |
-| `ManCatPause` | The pause theme, the settings (`GetSettings`), and the CONTROLS, AUDIO and GAMEPLAY pages. |
+| `ManCatPause` | The pause theme, the settings (`GetSettings`), and the CONTROLS, GRAPHICS, AUDIO and GAMEPLAY pages. |
+| `ManCatLoadingCard` | The loading card that stays up between scenes. |
 | `ManCatScenes` | The title screen and its frozen moments, the loading screen, and the console commands. |
 | `ManCatAutopilot` | A bot that plays the game, for checking the flow. |
 
@@ -186,6 +193,7 @@ The game lives in `Source/Game/ManCat/`.
 
 - `mancat [menu|play|autopilot] [arena]`: open the title menu, start playing, or start the autopilot (optionally at an arena).
 - `mancat_shots <folder> <every> <count>`: save a PPM capture every `<every>` seconds of game time.
+- `mancat_hud on|off`: hides the HUD, for clean pictures.
 
 For headless captures, two environment variables help:
 

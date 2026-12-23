@@ -18,6 +18,7 @@
 #include "Engine/Runtime/SimulationClock.h"
 #include "Engine/Systems/Physics/PhysicsSystem.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
+#include "Engine/Systems/Text/GlyphAtlas.h"
 
 #include <chrono>
 #include <cstdint>
@@ -44,6 +45,7 @@ namespace Engine
 	class UiRuntime;
 	class WindowSettings;
 	class FramePacing;
+	class StartupFilm;
 	class AudioSystem;
 	class RenderQuality;
 	class ShaderHotReload;
@@ -212,6 +214,12 @@ namespace Engine
 
 		bool MakeWindow();
 
+		// The film over the window while loading (StartupFilm): started as the window shows; the
+		// first tick waits for its end or a click, and it clears once frames are drawn behind it.
+		void BeginStartupFilm();
+
+		void FinishStartupFilm();
+
 		// Init, in order: each phase uses the services the ones before it created.
 		int InitCoreServices();
 		int InitPhysics();
@@ -256,6 +264,7 @@ namespace Engine
 		// runs the changes deferred meanwhile.
 		void StartPipelinedRender(double realDelta);
 		void JoinPipelinedRender();
+		Swim::Text::GlyphAtlas::ParallelFor GlyphWork(); // Draws new glyphs on every core.
 		// Pipelined: paints this frame's UI documents while its render runs (the main thread
 		// waits there anyway); the next frame draws these paints, one frame behind.
 		void PaintUiAhead();
@@ -333,8 +342,12 @@ namespace Engine
 		std::uint32_t upscalerFeatures = 0; // Rhi::UpscalerFeature bits the device was made with (EngineConfig::UpscalerFeatures).
 		bool deviceRebuild = false; // The pending recovery is a rebuild for upscaler features, not a loss.
 		bool rebuildAllowed = true;
+		std::unique_ptr<StartupFilm> startupFilm; // Over the window until the first frames are up.
+		bool startupFilmHeld = false;
+		int startupFilmFrames = 0;
 		std::thread driverProfile; // ApplyGpuDriverProfile, joined by InitRenderer.
 		bool pipelineSimulated = false; // A simulated frame waits to be extracted and rendered.
+		std::uint64_t pipelineScene = 0; // The scene it was simulated in (its activation, not its address).
 		std::string lastFrameError;
 		bool deviceLossPending = false;
 		bool simulateDeviceLoss = false; // render_device_lost: the next frame throws a device loss.

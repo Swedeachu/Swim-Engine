@@ -1,4 +1,5 @@
 #include "Game/Racing/RaceHud.h"
+#include "Game/GameGraphics.h"
 
 #include "Engine/Components/UiCanvas.h"
 #include "Engine/Runtime/UiRuntime.h"
@@ -8,7 +9,9 @@
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
 #include "Engine/Systems/Scene/Scene.h"
 #include "Engine/Systems/UI/UiWidgets.h"
+#include "Game/Racing/CourseFile.h"
 #include "Game/Racing/RaceFonts.h"
+#include "Game/Racing/RaceProgress.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,8 +37,6 @@ namespace Game::Racing
 		constexpr std::uint32_t GoldDark = 0xb8862b;
 
 		constexpr const char* GrungeTexture = GrungeTextureName;
-		constexpr const char* FlameTexture = FlameTextureName;
-		constexpr int FlameFrames = FlameFrameCount;
 
 		std::uint32_t Hex(const glm::vec3& c)
 		{
@@ -140,14 +141,19 @@ namespace Game::Racing
 		shouts.clear();
 		mapDots.clear();
 		tags.clear();
-		resultsShown = false;
+		resultsShown = cupShown = false;
+		foundNow = 0;
+		resultsBody = resultsTable = resultsRows = {};
+		resultsKey.clear();
+		resultsRefresh = 0.0f;
 		resultsWait = 0.0f;
+		inset = glm::vec2(0.0f);
 
 		UiStyle page;
 		page.Width = page.Height = UiLength::Percent(1.0f);
 		root = CreateStyledNode(*document, document->GetRoot(), page);
 
-		// The art: a grunge panel texture and the boost bar's flames (made once per run).
+		// The art: a grunge panel texture and signs (made once per run).
 		if (render->Meshes)
 		{
 			EnsureRaceArt(*render->Meshes);
@@ -155,7 +161,6 @@ namespace Game::Racing
 
 		grunge.clear();
 		grungeIndex = 0;
-		flameIndex = 0;
 		markerIndex = 0;
 		signIndex = 0;
 		signs.clear();
@@ -246,7 +251,7 @@ namespace Game::Racing
 		centreStyle.Padding = { 90, 6, 90, 6 };
 		centreStyle.AlignItems = UiAlign::Center;
 		const Node centreBox = strip(centreStyle, 0.0f, topCenter);
-		modeTitle = Big(centreBox, ModeName(race.GetSession().Mode), 34.0f, Gold);
+		modeTitle = Big(centreBox, race.GetSession().Cup.On ? "GRAND PRIX" : ModeName(race.GetSession().Mode), 34.0f, Gold);
 
 		// --- Bottom right: the speedo. ---
 		UiStyle gauges = Absolute(1.0f, 1.0f, 1.0f, 1.0f, 0.0f, -40.0f);
@@ -258,49 +263,13 @@ namespace Game::Racing
 		speedLabel = Big(speedRow, "0", 76.0f, Gold);
 		unitLabel = Big(speedRow, UseMph() ? "MPH" : "KM/H", 30.0f, Gold, [] { UiStyle s; s.Margin = { 0, 0, 0, 10 }; return s; }());
 
-		// --- Bottom left: the flaming boost bar. ---
+		// --- Bottom left: the burning boost streak. ---
 		UiStyle boostArea = Absolute(0.0f, 1.0f, 0.0f, 1.0f, 50.0f, -48.0f);
 		boostArea.Flow = UiFlow::Row;
 		boostArea.AlignItems = UiAlign::End;
 		boostArea.Gap = 14.0f;
 		boostPanel = CreateStyledNode(*document, root, boostArea);
-		UiStyle boostStyle;
-		boostStyle.Width = UiLength::Pixels(440.0f);
-		boostStyle.Height = UiLength::Pixels(26.0f);
-		boostStyle.Background = UiSrgbHex(0x16130f, 0.8f);
-		boostStyle.BorderWidth = 2.0f;
-		boostStyle.BorderColor = UiSrgbHex(GoldDark, 0.9f);
-		boostBar = CreateStyledNode(*document, boostPanel, boostStyle);
-		{
-			UiStyle texture = Absolute(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-			texture.AnchorMax = { 1.0f, 1.0f };
-			grunge.push_back(CreateStyledNode(*document, boostBar, texture));
-		}
-		// The burning part: a glowing core inside the bar...
-		UiStyle boostFillStyle = Absolute(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-		boostFillStyle.Width = UiLength::Percent(0.3f);
-		boostFillStyle.Height = UiLength::Percent(1.0f);
-		boostFillStyle.Background = UiSrgbHex(0xb01800);
-		boostFillStyle.BackgroundEnd = UiSrgbHex(0xffb000);
-		boostFillStyle.Gradient = UiGradient::Horizontal;
-		boostFill = CreateStyledNode(*document, boostBar, boostFillStyle);
-		// ...and the flames licking up out of it.
-		// Bottom edge 8 px down inside the bar, so the tongues rise off the fill's top.
-		UiStyle flameStyle = Absolute(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 8.0f);
-		flameStyle.Width = UiLength::Percent(0.3f);
-		flameStyle.Height = UiLength::Pixels(40.0f);
-		boostFlame = CreateStyledNode(*document, boostBar, flameStyle);
-
-		// Segment ticks (a chevron-ish tread pattern in the reference) over the bar.
-		for (int k = 1; k < 8; ++k)
-		{
-			UiStyle notch = Absolute(static_cast<float>(k) / 8.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f);
-			notch.Width = UiLength::Pixels(2.0f);
-			notch.Height = UiLength::Percent(1.0f);
-			notch.Background = UiSrgbHex(0x000000, k % 2 == 0 ? 0.7f : 0.35f);
-			CreateStyledNode(*document, boostBar, notch);
-		}
-
+		boostMeter.Build(*document, boostPanel);
 		boostMult = Big(boostPanel, "x1", 40.0f, Gold);
 
 		// --- Callouts, countdown. ---
@@ -461,7 +430,7 @@ namespace Game::Racing
 		for (const RaceCar& car : race.Cars())
 		{
 			const bool me = car.Index == race.PlayerIndex();
-			mapDots.push_back(dot(car.Position, me ? 15.0f : 11.0f, me ? 0xffffffu : Hex(car.Setup.Paint), 1.0f));
+			mapDots.push_back(dot(car.Position, me ? 15.0f : 11.0f, me ? 0xffffffu : Hex(GetPaint(car.Setup.Look.Paint)), 1.0f));
 		}
 	}
 
@@ -479,6 +448,11 @@ namespace Game::Racing
 
 	void RaceHud::Callout(const std::string& text, const std::string& sub, std::uint32_t color, float size)
 	{
+		if (resultsShown)
+		{
+			return; // Nothing shouts over the results.
+		}
+
 		if (!document)
 		{
 			return;
@@ -681,6 +655,20 @@ namespace Game::Racing
 			if (mine)
 				Callout(event.Value > 1.6f ? "HUGE AIR" : (event.Value > 0.6f ? "BIG AIR" : "AIR"), Fixed1(event.Value) + " SEC", Cyan, 52.0f);
 			break;
+		case RaceEventKind::StuntDone:
+			if (mine)
+			{
+				Callout("NAILED IT!", Fixed1(event.Value) + " SEC AIR  +BOOST", Cyan, 70.0f);
+			}
+
+			break;
+		case RaceEventKind::Shielded:
+			if (mine)
+			{
+				Callout("SHIELDED", name(event.Other) + " WRECKED YOU: NO REVENGE", White, 46.0f);
+			}
+
+			break;
 		case RaceEventKind::Shunt:
 			if (mine)
 			{
@@ -713,7 +701,15 @@ namespace Game::Racing
 			if (mine)
 			{
 				Callout("BOOST READY", "", Orange, 36.0f);
-				boostPulse = 1.0f;
+				boostMeter.Flash();
+			}
+
+			break;
+		case RaceEventKind::BoostChain:
+			if (mine)
+			{
+				Callout("BOOST CHAIN X" + std::to_string(static_cast<int>(event.Value) + 1), "FULL BAR", Orange, 40.0f);
+				boostMeter.Flash();
 			}
 
 			break;
@@ -736,34 +732,33 @@ namespace Game::Racing
 		auto style = document->GetStyle(results);
 		style.Visible = true;
 		document->SetStyle(results, style);
-		Label(results, session.ResultHeadline.empty() ? "RACE OVER" : session.ResultHeadline, 72.0f, Yellow);
-		Label(results, std::string(ModeName(race.GetSession().Mode)) + "  -  " + race.GetTrack().GetTheme().Name, 24.0f, Grey, false);
+		UiStyle column;
+		column.Gap = 6.0f;
+		resultsBody = CreateStyledNode(*document, results, column);
+		Label(resultsBody, session.ResultHeadline.empty() ? "RACE OVER" : session.ResultHeadline, 72.0f, Yellow);
+		Label(resultsBody, EventName(session) + "  -  " + race.GetTrack().GetTheme().Name, 24.0f, Grey, false);
 		UiStyle gap;
 		gap.Height = UiLength::Pixels(12.0f);
-		CreateStyledNode(*document, results, gap);
-		int place = 1;
+		CreateStyledNode(*document, resultsBody, gap);
+		UiStyle table;
+		table.Gap = 6.0f;
+		resultsTable = CreateStyledNode(*document, resultsBody, table);
+		FillResults(race);
 
-		for (const PodiumEntry& entry : session.Standings)
+		CreateStyledNode(*document, resultsBody, gap);
 		{
-			UiStyle row;
-			row.Flow = UiFlow::Row;
-			row.Gap = 24.0f;
-			row.Padding = { 12, 4, 12, 4 };
-			row.Background = entry.Player ? UiSrgbHex(Orange, 0.35f) : UiSrgbHex(0x000000, 0.0f);
-			const Node line = CreateStyledNode(*document, results, row);
-			UiStyle fixed;
-			fixed.Width = UiLength::Pixels(90.0f);
-			Label(line, Ordinal(place), 30.0f, place == 1 ? Yellow : White, true, fixed);
-			fixed.Width = UiLength::Pixels(160.0f);
-			Label(line, entry.Name, 30.0f, entry.Player ? White : Grey, true, fixed);
-			fixed.Width = UiLength::Pixels(170.0f);
-			Label(line, entry.Time >= 0.0f ? FormatTime(entry.Time) : "--:--.--", 26.0f, White, false, fixed);
-			Label(line, "TAKEDOWNS " + std::to_string(entry.Takedowns), 24.0f, Orange, false);
-			++place;
+			const int track = race.GetSession().Track;
+			const auto part = [&](const char* what, Find kind)
+			{
+				const FindCount count = CountFinds(track, kind);
+				return std::string(what) + " " + std::to_string(count.Found) + "/" + std::to_string(count.Total);
+			};
+			Label(resultsBody, part("BILLBOARDS", Find::Board) + "     " + part("TAKEDOWN SPOTS", Find::Target) + "     " + part("BIG JUMP", Find::Jump) +
+					(foundNow > 0 ? "     " + std::to_string(foundNow) + " NEW" : std::string()),
+				20.0f, foundNow > 0 ? Yellow : Grey, false);
 		}
 
-		CreateStyledNode(*document, results, gap);
-		Label(results, "ENTER / A: PODIUM", 24.0f, White);
+		Label(resultsBody, session.Cup.On ? "ENTER / A: GRAND PRIX POINTS" : "ENTER / A: PODIUM", 24.0f, White);
 		UiTweenValues from;
 		from.Scale = 0.8f;
 		from.Opacity = 0.0f;
@@ -773,11 +768,167 @@ namespace Game::Racing
 		document->Tween(results, to, {}, from);
 	}
 
+	void RaceHud::Found(const std::string& text, const std::string& sub, bool first)
+	{
+		foundNow += first ? 1 : 0;
+
+		if (!resultsShown)
+		{
+			Callout(text, sub, first ? Yellow : Orange, first ? 52.0f : 38.0f);
+		}
+	}
+
+	void RaceHud::FillResults(const RaceDirector& race)
+	{
+		const Session& session = CurrentSession();
+		const auto time = [&](const PodiumEntry& entry) -> std::string
+		{
+			if (entry.Time < 0.0f)
+			{
+				return race.GetSession().Mode == GameMode::Eliminator ? "OUT" : "--:--.--";
+			}
+
+			return FormatTime(entry.Time);
+		};
+		std::string key;
+
+		for (const PodiumEntry& entry : session.Standings)
+		{
+			key += entry.Name + time(entry) + (entry.Estimated ? "~" : "") + std::to_string(entry.Takedowns);
+		}
+
+		if (key == resultsKey)
+		{
+			return;
+		}
+
+		resultsKey = key;
+
+		if (resultsRows)
+		{
+			document->Remove(resultsRows);
+		}
+
+		UiStyle holder;
+		holder.Gap = 6.0f;
+		resultsRows = CreateStyledNode(*document, resultsTable, holder);
+		int place = 1;
+
+		for (const PodiumEntry& entry : session.Standings)
+		{
+			UiStyle row;
+			row.Flow = UiFlow::Row;
+			row.AlignItems = UiAlign::Center;
+			row.Gap = 24.0f;
+			row.Padding = { 12, 4, 12, 4 };
+			row.Background = entry.Player ? UiSrgbHex(Orange, 0.35f) : UiSrgbHex(0x000000, 0.0f);
+			const Node line = CreateStyledNode(*document, resultsRows, row);
+			UiStyle fixed;
+			fixed.Width = UiLength::Pixels(90.0f);
+			Label(line, Ordinal(place), 30.0f, place == 1 ? Yellow : White, true, fixed);
+			fixed.Width = UiLength::Pixels(160.0f);
+			Label(line, entry.Name, 30.0f, entry.Player ? White : Grey, true, fixed);
+
+			if (race.GetSession().Mode != GameMode::RoadRage)
+			{
+				// Grey while it is still out on the road.
+				fixed.Width = UiLength::Pixels(170.0f);
+				Label(line, time(entry), 26.0f, entry.Estimated ? Grey : White, false, fixed);
+			}
+
+			fixed.Width = UiLength::Pixels(210.0f);
+			Label(line, "TAKEDOWNS " + std::to_string(entry.Takedowns), 24.0f, Orange, false, fixed);
+
+			if (session.Cup.On)
+			{
+				Label(line, "+" + std::to_string(PointsFor(place)), 30.0f, PointsFor(place) > 0 ? Yellow : Grey);
+			}
+
+			++place;
+		}
+	}
+
+	void RaceHud::ShowCup()
+	{
+		if (!document || cupShown)
+		{
+			return;
+		}
+
+		cupShown = true;
+		const Session& session = CurrentSession();
+		const GrandPrix& cup = session.Cup;
+		document->Remove(resultsBody);
+		UiStyle column;
+		column.Gap = 6.0f;
+		resultsBody = CreateStyledNode(*document, results, column);
+		resultsTable = resultsRows = {};
+		const int races = static_cast<int>(cup.Rounds.size());
+		Label(resultsBody, cup.Last() ? "FINAL STANDINGS" : "GRAND PRIX STANDINGS", 60.0f, Yellow);
+		Label(resultsBody, "AFTER RACE " + std::to_string(cup.Current) + " OF " + std::to_string(races), 24.0f, Grey, false);
+		UiStyle gap;
+		gap.Height = UiLength::Pixels(12.0f);
+		CreateStyledNode(*document, resultsBody, gap);
+		int place = 1;
+
+		for (const int car : cup.Table)
+		{
+			const GrandPrix::Driver& driver = cup.Drivers[static_cast<std::size_t>(car)];
+			UiStyle row;
+			row.Flow = UiFlow::Row;
+			row.AlignItems = UiAlign::Center;
+			row.Gap = 24.0f;
+			row.Padding = { 12, 4, 12, 4 };
+			row.Background = car == 0 ? UiSrgbHex(Orange, 0.35f) : UiSrgbHex(0x000000, 0.0f);
+			const Node line = CreateStyledNode(*document, resultsBody, row);
+			UiStyle fixed;
+			fixed.Width = UiLength::Pixels(90.0f);
+			Label(line, Ordinal(place), 30.0f, place == 1 ? Yellow : White, true, fixed);
+			fixed.Width = UiLength::Pixels(200.0f);
+			Label(line, driver.Name, 30.0f, car == 0 ? White : Grey, true, fixed);
+			fixed.Width = UiLength::Pixels(110.0f);
+			Label(line, driver.Earned > 0 ? "+" + std::to_string(driver.Earned) : "-", 26.0f, Orange, false, fixed);
+			fixed.Width = UiLength::Pixels(150.0f);
+			Label(line, std::to_string(driver.Points) + " PTS", 32.0f, Yellow, true, fixed);
+			Label(line, driver.Wins > 0 ? std::to_string(driver.Wins) + (driver.Wins == 1 ? " WIN" : " WINS") : " ", 22.0f, Grey, false);
+			++place;
+		}
+
+		CreateStyledNode(*document, resultsBody, gap);
+
+		if (cup.Last())
+		{
+			Label(resultsBody, "ENTER / A: PODIUM", 24.0f, White);
+			return;
+		}
+
+		const GrandPrix::Round& next = cup.Rounds[static_cast<std::size_t>(cup.Current)];
+		const auto mine = std::find(cup.Grid.begin(), cup.Grid.end(), 0);
+		std::string road = GetCourse(next.Track + next.Route * TrackCount).RouteName;
+		std::transform(road.begin(), road.end(), road.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+		Label(resultsBody, std::string("NEXT: ") + GetTrackTheme(next.Track).Name + "  -  " + road, 28.0f, White);
+		Label(resultsBody, "YOU START " + Ordinal(static_cast<int>(mine - cup.Grid.begin()) + 1) + " ON THE GRID", 24.0f, Orange, false);
+		Label(resultsBody, "ENTER / A: NEXT RACE", 24.0f, White);
+	}
+
 	void RaceHud::Update(Engine::Scene& scene, const RaceDirector& race, float realDt, bool cinematic, const std::string& nowPlaying, float sinceSong)
 	{
 		if (!document)
 		{
 			return;
+		}
+
+		// Inside the picture when that is narrower or lower than the window (the aspect ratio option).
+		if (const glm::vec2 bars = Graphics::PictureInset(scene); bars != inset)
+		{
+			inset = bars;
+			UiStyle page;
+			page.Absolute = true;
+			page.AnchorMin = page.AnchorMax = { 0.5f, 0.5f };
+			page.Pivot = { 0.5f, 0.5f };
+			page.Width = UiLength::Percent(1.0f - 2.0f * inset.x);
+			page.Height = UiLength::Percent(1.0f - 2.0f * inset.y);
+			document->SetStyle(root, page);
 		}
 
 		const RaceCar& me = race.Player();
@@ -839,7 +990,6 @@ namespace Game::Racing
 		if (auto* render = scene.GetRenderServices(); render && render->Meshes && render->Materials)
 		{
 			const auto grungeTex = render->Meshes->FindTexture(GrungeTexture);
-			const auto flameTex = render->Meshes->FindTexture(FlameTexture);
 
 			if (grungeIndex == 0 && grungeTex && render->Meshes->IsResident(grungeTex))
 			{
@@ -852,12 +1002,6 @@ namespace Game::Racing
 				}
 
 				grunge.clear();
-			}
-
-			if (flameIndex == 0 && flameTex && render->Meshes->IsResident(flameTex))
-			{
-				flameIndex = render->Meshes->GetBindlessIndex(flameTex);
-				grungeSampler = render->Materials->GetSamplerIndex(false);
 			}
 
 			const auto markerTex = render->Meshes->FindTexture(MarkerTextureName);
@@ -896,41 +1040,10 @@ namespace Game::Racing
 			}
 		}
 
-		// The boost bar: a glowing core and flames that lick up out of it, faster and hotter
-		// while burning, flaring when the bar is full.
+		if (auto* render = scene.GetRenderServices())
 		{
-			const float fillFraction = std::clamp(me.Boost, 0.0f, 1.0f);
-			const bool burning = me.Boosting;
-			const bool full = me.Boost >= 0.999f;
-			const float pulse = 0.5f + 0.5f * std::sin(race.Time() * 14.0f);
-			flameClock += realDt * (burning ? 26.0f : 15.0f);
-			boostPulse = std::max(0.0f, boostPulse - realDt * 1.5f);
-			auto style = document->GetStyle(boostFill);
-			style.Width = UiLength::Percent(fillFraction);
-			style.Background = UiSrgbHex(burning ? 0xd02800u : 0xb01800u);
-			style.BackgroundEnd = UiSrgbHex(burning ? 0xfff2b0u : (full ? (pulse > 0.5f ? 0xffe066u : 0xffb000u) : 0xffb000u));
-			document->SetStyle(boostFill, style);
-			auto flame = document->GetStyle(boostFlame);
-			flame.Width = UiLength::Percent(fillFraction);
-			const float flameHeight = burning ? 54.0f : (full ? 42.0f + 5.0f * pulse : 34.0f);
-			flame.Height = UiLength::Pixels(flameHeight);
-			document->SetStyle(boostFlame, flame);
-
-			if (flameIndex != 0)
-			{
-				const int frame = static_cast<int>(flameClock) % FlameFrames;
-				UiImage image;
-				image.Texture = flameIndex;
-				image.Sampler = grungeSampler;
-				image.Size = { std::max(440.0f * fillFraction, 1.0f), flameHeight };
-				image.Fit = UiImageFit::Stretch;
-				image.Uv = { 0.0f, static_cast<float>(frame) / FlameFrames, std::max(fillFraction, 0.001f), 1.0f / FlameFrames };
-				image.Tint = burning ? UiColor{ 1.0f, 1.0f, 1.0f, 1.0f } : UiColor{ 1.0f, 0.92f, 0.85f, 0.9f };
-				document->SetImage(boostFlame, image);
-			}
-
-			const int segments = static_cast<int>(fillFraction * 4.0f + 0.001f);
-			SetArcadeText(*document, boostMult, "x" + std::to_string(std::max(segments, 1)), display, 40.0f);
+			boostMeter.Update(*document, *render, me.Boost, me.Boosting, realDt);
+			SetArcadeText(*document, boostMult, "x" + std::to_string(std::max(static_cast<int>(std::clamp(me.Boost, 0.0f, 1.0f) * 4.0f + 0.001f), 1)), display, 40.0f);
 		}
 
 		// Countdown number fades after a moment.
@@ -1047,7 +1160,7 @@ namespace Game::Racing
 		// Name tags over the rivals.
 		auto* cameras = scene.GetCameraSystem();
 		const UiRect bounds = document->GetBounds(root);
-		const float toLogical = cameras && cameras->GetSurfaceWidth() > 0 ? bounds.Width / static_cast<float>(cameras->GetSurfaceWidth()) : 1.0f;
+		const float toLogical = cameras && cameras->GetSurfaceWidth() > 0 ? bounds.Width / (static_cast<float>(cameras->GetSurfaceWidth()) * (1.0f - 2.0f * inset.x)) : 1.0f;
 		const int rival = race.PlayerRival();
 
 		for (std::size_t i = 0; i < tags.size() && i < race.Cars().size(); ++i)
@@ -1068,10 +1181,16 @@ namespace Game::Racing
 				{
 					if (const auto screen = cameras->WorldToScreen(car.Position + glm::vec3(0.0f, car.Tuning.HalfExtents.y + 1.4f, 0.0f)))
 					{
-						style.Offset = { screen->x * toLogical, screen->y * toLogical };
-						// z is the view depth in metres (not 0..1): on screen and in front.
+						// z is the view depth in metres (not 0..1): on screen and in front. Beside the
+						// camera the point runs off to millions of pixels, which is no place for a node.
 						const float sw = static_cast<float>(cameras->GetSurfaceWidth());
-						show = screen->z > 0.5f && screen->x > 0.0f && screen->x < sw && screen->y > 0.0f;
+						const float sh = static_cast<float>(cameras->GetSurfaceHeight());
+						show = screen->z > 0.5f && screen->x > 0.0f && screen->x < sw && screen->y > 0.0f && screen->y < sh;
+
+						if (show)
+						{
+							style.Offset = { (screen->x - inset.x * sw) * toLogical, (screen->y - inset.y * sh) * toLogical };
+						}
 					}
 				}
 			}
@@ -1104,6 +1223,16 @@ namespace Game::Racing
 			if (resultsWait > 2.5f)
 			{
 				ShowResults(race);
+			}
+		}
+		else if (resultsShown && !cupShown)
+		{
+			resultsRefresh += realDt;
+
+			if (resultsRefresh > 0.2f)
+			{
+				resultsRefresh = 0.0f;
+				FillResults(race);
 			}
 		}
 	}

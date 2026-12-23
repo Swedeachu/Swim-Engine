@@ -1,10 +1,14 @@
 #include "Game/Racing/FlatMesh.h"
 
+#include "Engine/Systems/Renderer/Runtime/MeshDeform.h"
+
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <tuple>
 #include <limits>
 
 namespace Game::Racing
@@ -69,6 +73,20 @@ namespace Game::Racing
 		const glm::vec3 hint = facing;
 		Tri(a, b, c, swatch, &hint);
 		Tri(a, c, d, swatch, &hint);
+	}
+
+	void FlatMesh::QuadSmooth(const std::array<glm::vec3, 4>& p, const std::array<glm::vec3, 4>& n, int swatch)
+	{
+		const glm::vec3 facing = n[0] + n[1] + n[2] + n[3];
+		const bool turned = glm::dot(glm::cross(p[2] - p[0], p[3] - p[1]), facing) < 0.0f;
+
+		for (const auto& corner : turned ? std::array<std::size_t, 6>{ 0, 2, 1, 0, 3, 2 } : std::array<std::size_t, 6>{ 0, 1, 2, 0, 2, 3 })
+		{
+			vertices.push_back({ p[corner], glm::normalize(n[corner]), swatch });
+		}
+
+		smooth.push_back(true);
+		smooth.push_back(true);
 	}
 
 	void FlatMesh::InsetQuad(
@@ -342,6 +360,27 @@ namespace Game::Racing
 		}
 	}
 
+	void FlatMesh::SmoothNormals(float creaseDegrees)
+	{
+		std::vector<glm::vec3> corners;
+		corners.reserve(vertices.size());
+
+		for (const auto& v : vertices)
+		{
+			corners.push_back(v.Position);
+		}
+
+		const std::vector<glm::vec3> normals = Engine::MeshDeform::CreaseNormals(corners, creaseDegrees);
+
+		for (std::size_t i = 0; i < normals.size(); ++i)
+		{
+			if (!smooth[i / 3])
+			{
+				vertices[i].Normal = normals[i];
+			}
+		}
+	}
+
 	glm::vec3 FlatMesh::BoundsMin() const
 	{
 		glm::vec3 lo(std::numeric_limits<float>::max());
@@ -364,6 +403,237 @@ namespace Game::Racing
 		}
 
 		return hi;
+	}
+
+	void FlatMesh::Recolour(const std::vector<glm::vec2>& shape, const std::function<glm::vec2(const glm::vec3&)>& flat,
+		const std::function<int(const Vertex* triangle)>& swatchFor)
+	{
+		if (shape.size() < 3)
+		{
+			return;
+		}
+
+		float area = 0.0f;
+		glm::vec2 lo(1e30f);
+		glm::vec2 hi(-1e30f);
+
+		for (std::size_t i = 0; i < shape.size(); ++i)
+		{
+			const glm::vec2& a = shape[i];
+			const glm::vec2& b = shape[(i + 1) % shape.size()];
+			area += a.x * b.y - a.y * b.x;
+			lo = glm::min(lo, a);
+			hi = glm::max(hi, a);
+		}
+
+		const float turn = area < 0.0f ? -1.0f : 1.0f;
+		const std::size_t count = vertices.size();
+		std::size_t slot = count; // The cut triangle, for the first piece of it; the others go to the end.
+
+		const auto emit = [&](const std::vector<Vertex>& ring, int swatch, bool kept)
+		{
+			for (std::size_t i = 1; i + 1 < ring.size(); ++i)
+			{
+				if (glm::length(glm::cross(ring[i].Position - ring[0].Position, ring[i + 1].Position - ring[0].Position)) < 1e-8f)
+				{
+					continue;
+				}
+
+				if (slot == count)
+				{
+					vertices.resize(vertices.size() + 3);
+					smooth.push_back(kept);
+				}
+
+				const std::size_t at = slot == count ? vertices.size() - 3 : slot;
+				slot = count;
+
+				for (std::size_t k = 0; k < 3; ++k)
+				{
+					const Vertex& v = ring[k == 0 ? 0 : i + k - 1];
+					vertices[at + k] = { v.Position, v.Normal, swatch };
+				}
+			}
+		};
+
+		// The same cut from either side of an edge, so neighbours meet exactly.
+		const auto between = [](const Vertex& a, const Vertex& b, float da, float db)
+		{
+			const bool flip = std::tie(b.Position.x, b.Position.y, b.Position.z) < std::tie(a.Position.x, a.Position.y, a.Position.z);
+			const Vertex& p = flip ? b : a;
+			const Vertex& q = flip ? a : b;
+			const float dp = flip ? db : da;
+			const float t = dp / (dp - (flip ? da : db));
+			const glm::vec3 n = glm::mix(p.Normal, q.Normal, t);
+			return Vertex{ glm::mix(p.Position, q.Position, t), glm::length(n) > 1e-6f ? glm::normalize(n) : p.Normal, p.Swatch };
+		};
+
+		for (std::size_t i = 0; i + 2 < count; i += 3)
+		{
+			const bool kept = smooth[i / 3];
+			const glm::vec2 p[3] = { flat(vertices[i].Position), flat(vertices[i + 1].Position), flat(vertices[i + 2].Position) };
+			const glm::vec2 least = glm::min(p[0], glm::min(p[1], p[2]));
+			const glm::vec2 most = glm::max(p[0], glm::max(p[1], p[2]));
+			const int before = vertices[i].Swatch;
+			const int after = least.x >= hi.x || least.y >= hi.y || most.x <= lo.x || most.y <= lo.y ? before : swatchFor(&vertices[i]);
+
+			if (after == before)
+			{
+				continue;
+			}
+
+			// Kept until it is known that some of the triangle really is inside.
+			const std::size_t cutsBefore = cuts.size();
+			std::vector<std::vector<Vertex>> outside;
+			std::vector<Vertex> inside(vertices.begin() + static_cast<std::ptrdiff_t>(i), vertices.begin() + static_cast<std::ptrdiff_t>(i) + 3);
+
+			for (std::size_t e = 0; e < shape.size() && !inside.empty(); ++e)
+			{
+				const glm::vec2 a = shape[e];
+				const glm::vec2 along = glm::normalize(shape[(e + 1) % shape.size()] - a);
+				std::vector<float> d;
+
+				for (const Vertex& v : inside)
+				{
+					const glm::vec2 r = flat(v.Position) - a;
+					const float side = (along.x * r.y - along.y * r.x) * turn;
+					d.push_back(std::abs(side) < 1e-5f ? 0.0f : side);
+				}
+
+				std::vector<Vertex> in;
+				std::vector<Vertex> beyond;
+
+				for (std::size_t k = 0; k < inside.size(); ++k)
+				{
+					const std::size_t next = (k + 1) % inside.size();
+
+					if (d[k] >= 0.0f)
+					{
+						in.push_back(inside[k]);
+					}
+
+					if (d[k] <= 0.0f)
+					{
+						beyond.push_back(inside[k]);
+					}
+
+					if ((d[k] < 0.0f && d[next] > 0.0f) || (d[k] > 0.0f && d[next] < 0.0f))
+					{
+						const Vertex cut = between(inside[k], inside[next], d[k], d[next]);
+						in.push_back(cut);
+						beyond.push_back(cut);
+						cuts.push_back(cut.Position);
+					}
+				}
+
+				outside.push_back(std::move(beyond));
+				inside = std::move(in);
+			}
+
+			float covered = 0.0f;
+
+			for (std::size_t k = 1; k + 1 < inside.size(); ++k)
+			{
+				covered += glm::length(glm::cross(inside[k].Position - inside[0].Position, inside[k + 1].Position - inside[0].Position));
+			}
+
+			if (covered < 1e-7f)
+			{
+				cuts.resize(cutsBefore);
+				continue;
+			}
+
+			slot = i;
+
+			for (const std::vector<Vertex>& ring : outside)
+			{
+				emit(ring, before, kept);
+			}
+
+			emit(inside, after, kept);
+		}
+	}
+
+	void FlatMesh::CloseSeams()
+	{
+		const auto before = [](const glm::vec3& a, const glm::vec3& b) { return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x); };
+		std::sort(cuts.begin(), cuts.end(), before);
+		cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+		constexpr float Near = 2e-5f;
+		std::vector<Vertex> out;
+		std::vector<bool> outSmooth;
+		out.reserve(vertices.size() + cuts.size() * 3);
+		outSmooth.reserve(smooth.size() + cuts.size());
+		std::vector<std::array<Vertex, 3>> open;
+
+		// How far along edge ab a corner sits, or -1 when it is not on it (its ends do not count).
+		const auto along = [](const glm::vec3& a, const glm::vec3& b, const glm::vec3& p)
+		{
+			const glm::vec3 edge = b - a;
+			const float length = glm::length(edge);
+
+			if (length < Near * 4.0f || glm::length(p - a) < Near || glm::length(p - b) < Near)
+			{
+				return -1.0f;
+			}
+
+			const float t = glm::dot(p - a, edge) / (length * length);
+			return t > 0.0f && t < 1.0f && glm::length(a + edge * t - p) < Near ? t : -1.0f;
+		};
+
+		for (std::size_t i = 0; i + 2 < vertices.size(); i += 3)
+		{
+			open.assign(1, { vertices[i], vertices[i + 1], vertices[i + 2] });
+			int splits = 0;
+
+			while (!open.empty())
+			{
+				const std::array<Vertex, 3> t = open.back();
+				open.pop_back();
+				const glm::vec3 lo = glm::min(t[0].Position, glm::min(t[1].Position, t[2].Position)) - Near;
+				const glm::vec3 hi = glm::max(t[0].Position, glm::max(t[1].Position, t[2].Position)) + Near;
+				bool split = false;
+				// A sliver has every corner on every edge: it would be split for ever.
+				const float longest = std::max({ glm::distance(t[0].Position, t[1].Position), glm::distance(t[1].Position, t[2].Position), glm::distance(t[2].Position, t[0].Position) });
+				const bool sliver = glm::length(glm::cross(t[1].Position - t[0].Position, t[2].Position - t[0].Position)) < longest * Near * 4.0f || splits > 256;
+
+				for (auto cut = sliver ? cuts.end() : std::lower_bound(cuts.begin(), cuts.end(), glm::vec3(-1e30f, -1e30f, lo.z), before); cut != cuts.end() && cut->z <= hi.z && !split; ++cut)
+				{
+					if (cut->x < lo.x || cut->x > hi.x || cut->y < lo.y || cut->y > hi.y)
+					{
+						continue;
+					}
+
+					for (int e = 0; e < 3 && !split; ++e)
+					{
+						const Vertex& a = t[e];
+						const Vertex& b = t[(e + 1) % 3];
+						const Vertex& c = t[(e + 2) % 3];
+						const float s = along(a.Position, b.Position, *cut);
+
+						if (s >= 0.0f)
+						{
+							const glm::vec3 n = glm::mix(a.Normal, b.Normal, s);
+							const Vertex mid{ *cut, glm::length(n) > 1e-6f ? glm::normalize(n) : a.Normal, a.Swatch };
+							open.push_back({ a, mid, c });
+							open.push_back({ mid, b, c });
+							split = true;
+							++splits;
+						}
+					}
+				}
+
+				if (!split)
+				{
+					out.insert(out.end(), t.begin(), t.end());
+					outSmooth.push_back(smooth[i / 3]);
+				}
+			}
+		}
+
+		vertices = std::move(out);
+		smooth = std::move(outSmooth);
+		cuts.clear();
 	}
 
 	Engine::ProceduralMeshes::MeshData FlatMesh::ToMeshData(float tileMetres) const

@@ -17,6 +17,15 @@ static const uint StandardMaterialFlagPixelArtSmooth = 1u << 4;
 static const uint StandardMaterialFlagEmissiveShade = 1u << 5;
 // Emission alone (and fog): no lights, shadows or environment.
 static const uint StandardMaterialFlagUnlit = 1u << 6;
+// Rain on the surface (Features/RainSurface.slang): in world space, or fixed to the surface.
+static const uint StandardMaterialFlagRainWorld = 1u << 7;
+static const uint StandardMaterialFlagRainBody = 1u << 8;
+// Moving water (Features/WaterSurface.slang): NormalScale is how choppy, AlphaCutoff the current in m/s.
+static const uint StandardMaterialFlagWater = 1u << 9;
+// Land (Features/LandSurface.slang): the colour from world space; AlphaCutoff is the metres of one tile.
+static const uint StandardMaterialFlagLand = 1u << 10;
+// Car paint (Features/PaintSurface.slang): EmissiveShade is the colour at the edges and the flake.
+static const uint StandardMaterialFlagCarPaint = 1u << 11;
 
 struct StandardMaterialParameters
 {

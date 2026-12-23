@@ -1,5 +1,8 @@
 #pragma once
 
+#include <chrono>
+#include <string>
+
 namespace Swim::Commands
 {
 	class CommandRegistry;
@@ -23,12 +26,62 @@ namespace Game::Racing
 	// racing_log (0 when the variable is missing).
 	int RaceLogLevel();
 
+	// With racing_log 2: prints how long a part of a load held up the main thread. Costs one
+	// comparison otherwise.
+	class LoadTimer
+	{
+
+	  public:
+
+		explicit LoadTimer(const char* name);
+
+		~LoadTimer();
+
+		LoadTimer(const LoadTimer&) = delete;
+
+		LoadTimer& operator=(const LoadTimer&) = delete;
+
+		// Prints the time since the last mark (or the start) under a name.
+		void Mark(const char* part);
+
+	  private:
+
+		const char* name = nullptr; // Null: off.
+		std::chrono::steady_clock::time_point start;
+		std::chrono::steady_clock::time_point last;
+
+	};
+
+
 	// racing_breaker_test: race seconds at which an autopilot run wrecks the player and sets off
 	// the crash breaker (0: never).
 	float BreakerTestTime();
 
+	// racing_start: once, when the menu is to start the race it would.
+	bool TakeRaceStart();
+
+	// racing_wreck: once, when the player's car is to crash.
+	bool TakeWreck();
+
+	// racing_film: where pictures of the player's stunt jumps go (empty: none are taken).
+	const std::string& FilmFolder();
+
+	// racing_boost_test: the autopilot player holds a full boost (test pictures).
+	bool BoostTest();
+
+	// racing_ram_test: the autopilot player drives at every bus and truck, and each hit is judged on
+	// stdout. 2 also aims off centre.
+	int ReelShot(); // The one camera the loading reel is held to for pictures, or -1.
+	int RamTest();
+
+	// racing_ragdolls: drivers thrown out of the hard crashes (off).
+	bool ThrownDrivers();
+
 	// racing_chain.
 	bool ChainRuns();
+
+	// The page racing_garage or racing_menu asked for (once, then empty).
+	std::string TakeMenuPage();
 
 	// racing_look: 0 PS2/PS3 console picture (default), 1 soft TV (the earlier 380-line look),
 	// 2 blocky pixels (the first retro look).

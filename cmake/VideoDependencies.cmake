@@ -54,7 +54,12 @@ endif()
 
 # The cache key: the tag plus the script (which holds every pin and the configure line).
 set(swim_ffmpeg_script "${CMAKE_CURRENT_LIST_DIR}/../tools/ffmpeg/build-ffmpeg.sh")
-file(SHA256 "${swim_ffmpeg_script}" swim_ffmpeg_script_hash)
+file(READ "${swim_ffmpeg_script}" swim_ffmpeg_script_text)
+if(WIN32)
+	# Lines for Linux alone do not make a Windows build any older.
+	string(REGEX REPLACE "[^\n]*# linux-only[^\n]*\n" "" swim_ffmpeg_script_text "${swim_ffmpeg_script_text}")
+endif()
+string(SHA256 swim_ffmpeg_script_hash "${swim_ffmpeg_script_text}")
 string(SUBSTRING "${swim_ffmpeg_script_hash}" 0 12 swim_ffmpeg_script_hash)
 set(SWIM_FFMPEG_CACHE_DIR "${SWIM_DEPENDENCY_CACHE_DIR}/ffmpeg-${SWIM_FFMPEG_VERSION}-${swim_ffmpeg_script_hash}-${swim_ffmpeg_platform}")
 
@@ -220,6 +225,9 @@ if(swim_ffmpeg_found)
 		target_link_libraries(SwimFFmpeg INTERFACE Threads::Threads m ${CMAKE_DL_LIBS})
 	endif()
 	set(SWIM_FFMPEG_AVAILABLE ON)
+	if(NOT WIN32)
+		set(SWIM_FFMPEG_DECODERS ON) # The startup film's player.
+	endif()
 	message(STATUS "Video export: FFmpeg ${SWIM_FFMPEG_VERSION} from ${swim_ffmpeg_found}")
 else()
 	message(STATUS "Video export: no FFmpeg; Media Foundation (Windows) and PNG sequences")

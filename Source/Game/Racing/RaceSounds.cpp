@@ -1,5 +1,7 @@
 #include "Game/Racing/RaceSounds.h"
 
+#include "Game/Racing/BreakSounds.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -20,7 +22,7 @@ namespace Game::Racing
 		constexpr float Pi = 3.14159265f;
 		constexpr float TwoPi = 6.2831853f;
 		// Bump when any sound changes, so old caches are rebuilt.
-		constexpr const char* CacheVersion = "v7"; // v7: boost loop without the clicky crackle.
+		constexpr const char* CacheVersion = "v9"; // v9: what breaks (BreakSounds.h).
 
 		using Buffer = std::vector<float>;
 
@@ -498,16 +500,6 @@ namespace Game::Racing
 			}
 		}
 
-		void AddGlass(Buffer& b, Rng& rng, float from, float to, int count, float amp)
-		{
-			for (int k = 0; k < count; ++k)
-			{
-				const float at = rng.Range(from, to);
-				AddRing(b, at, rng.Range(2800.0f, 7600.0f), rng.Range(0.015f, 0.06f), amp * rng.Range(0.4f, 1.0f));
-				AddRing(b, at + 0.002f, rng.Range(4000.0f, 9000.0f), rng.Range(0.01f, 0.03f), amp * 0.5f);
-			}
-		}
-
 		// Metal crunch: bursts of noise through resonant metal bands.
 		void AddCrunch(Buffer& b, Rng& rng, float at, float seconds, float amp)
 		{
@@ -535,37 +527,6 @@ namespace Game::Racing
 
 				b[static_cast<std::size_t>(start + i)] += s * amp * Env(Time(i), 0.003f, seconds * 0.35f);
 			}
-		}
-
-		Buffer Crash(std::uint32_t seed, float seconds)
-		{
-			Rng rng(seed);
-			Buffer b(static_cast<std::size_t>(Samples(seconds)), 0.0f);
-			AddNoiseBurst(b, rng, 0.0f, 2400.0f, 0.09f, 2.2f);
-			AddThump(b, 0.0f, 120.0f, 38.0f, 0.18f, 1.6f);
-			AddCrunch(b, rng, 0.01f, 0.9f, 1.4f);
-
-			for (int k = 0; k < 7; ++k)
-			{
-				AddRing(b, rng.Range(0.0f, 0.12f), rng.Range(320.0f, 2800.0f), rng.Range(0.2f, 0.9f), rng.Range(0.08f, 0.2f));
-			}
-
-			AddGlass(b, rng, 0.02f, 0.7f, 40, 0.25f);
-
-			// Rattling debris.
-			for (int k = 0; k < 18; ++k)
-			{
-				AddNoiseBurst(b, rng, rng.Range(0.3f, seconds * 0.8f), rng.Range(1500.0f, 5000.0f), rng.Range(0.006f, 0.02f), rng.Range(0.2f, 0.6f));
-			}
-
-			for (float& s : b)
-			{
-				s = std::tanh(s * 1.3f);
-			}
-
-			Reverb(b, 0.25f, 1.0f);
-			Normalize(b, 0.95f);
-			return b;
 		}
 
 		Buffer Whoosh(float seconds, float from, float to, float peakAt, float q, std::uint32_t seed)
@@ -604,7 +565,13 @@ namespace Game::Racing
 			AddNoiseBurst(b, rng, hit, 3000.0f, 0.12f, 2.4f);
 			AddThump(b, hit, 150.0f, 32.0f, 0.5f, 2.6f);
 			AddCrunch(b, rng, hit, 1.1f, 1.5f);
-			AddGlass(b, rng, hit, hit + 0.8f, 50, 0.3f);
+
+			const std::vector<float> glass = MakeBreakSound(BreakKind::Glass, 1, Rate);
+
+			for (std::size_t i = static_cast<std::size_t>(Samples(hit)), k = 0; i < b.size() && k < glass.size(); ++i, ++k)
+			{
+				b[i] += glass[k] * 0.55f;
+			}
 
 			if (revenge)
 			{
@@ -897,13 +864,110 @@ namespace Game::Racing
 			return b;
 		}
 
-		Buffer Landing()
+		Buffer Splash()
 		{
-			Rng rng(13);
-			Buffer b(static_cast<std::size_t>(Samples(0.6f)), 0.0f);
-			AddThump(b, 0.0f, 110.0f, 45.0f, 0.12f, 1.8f);
-			AddNoiseBurst(b, rng, 0.0f, 900.0f, 0.06f, 1.0f);
-			AddRing(b, 0.02f, 210.0f, 0.15f, 0.2f); // Suspension clunk.
+			Rng rng(211);
+			Buffer b(static_cast<std::size_t>(Samples(2.2f)), 0.0f);
+			AddThump(b, 0.0f, 95.0f, 34.0f, 0.2f, 1.3f);
+			AddNoiseBurst(b, rng, 0.0f, 2600.0f, 0.22f, 2.0f);
+
+			for (int k = 0; k < 260; ++k)
+			{
+				const float at = 0.15f + 1.7f * rng.Unit() * rng.Unit();
+				AddRing(b, at, rng.Range(500.0f, 2200.0f), rng.Range(0.006f, 0.02f), 0.16f * (1.0f - at / 2.2f));
+				AddNoiseBurst(b, rng, at, rng.Range(2000.0f, 6000.0f), rng.Range(0.01f, 0.04f), 0.35f * (1.0f - at / 2.2f));
+			}
+
+			Reverb(b, 0.2f, 0.9f);
+			Normalize(b, 0.85f);
+			return b;
+		}
+
+		Buffer Roar()
+		{
+			Rng rng(223);
+			constexpr float Seconds = 2.8f;
+			Buffer b(static_cast<std::size_t>(Samples(Seconds)), 0.0f);
+			BandPass throat;
+			BandPass mouth;
+			LowPass deep;
+			deep.Set(170.0f);
+			float phase = 0.0f;
+
+			for (std::size_t i = 0; i < b.size(); ++i)
+			{
+				const float t = Time(static_cast<int>(i)) / Seconds;
+				const float swell = std::sin(3.14159f * std::pow(t, 0.55f));
+				const float pitch = 46.0f + 34.0f * swell + 4.0f * std::sin(t * 60.0f);
+				phase += pitch / static_cast<float>(Rate);
+				phase -= std::floor(phase);
+				const float n = rng.Noise();
+				const float cord = (phase * 2.0f - 1.0f) * (0.7f + 0.5f * n);
+				throat.Set(260.0f + 260.0f * swell, 2.2f);
+				mouth.Set(700.0f + 700.0f * swell, 3.0f);
+				b[i] = std::tanh((throat.Run(cord) * 1.7f + mouth.Run(cord) * 0.9f + deep.Run(cord) * 2.0f) * 2.4f) * swell;
+			}
+
+			Reverb(b, 0.4f, 1.6f);
+			Normalize(b, 0.9f);
+			return b;
+		}
+
+		// Noise through a low pass that opens and closes, with knocks in it.
+		Buffer Rolling(float seconds, float low, float high, float peak, int knocks, std::uint32_t seed)
+		{
+			Rng rng(seed);
+			Buffer b(static_cast<std::size_t>(Samples(seconds)), 0.0f);
+			LowPass a;
+			LowPass c;
+
+			for (std::size_t i = 0; i < b.size(); ++i)
+			{
+				const float t = Time(static_cast<int>(i)) / seconds;
+				const float swell = t < peak ? std::pow(t / peak, 1.5f) : std::pow(1.0f - (t - peak) / (1.0f - peak), 1.6f);
+				a.Set(low + (high - low) * swell);
+				c.Set(90.0f);
+				const float n = rng.Noise();
+				b[i] = (a.Run(n) + c.Run(n) * 3.0f) * swell;
+			}
+
+			for (int k = 0; k < knocks; ++k)
+			{
+				AddThump(b, rng.Range(0.1f, seconds * 0.85f), rng.Range(70.0f, 130.0f), 36.0f, rng.Range(0.05f, 0.14f), rng.Range(0.2f, 0.6f));
+			}
+
+			for (float& s : b)
+			{
+				s = std::tanh(s * 1.6f);
+			}
+
+			Normalize(b, 0.9f);
+			return b;
+		}
+
+		Buffer TrainHorn()
+		{
+			Buffer b(static_cast<std::size_t>(Samples(2.4f)), 0.0f);
+			const float notes[] = { 311.1f, 370.0f, 415.3f, 554.4f };
+
+			for (const auto& [from, to] : { std::pair{ 0.0f, 0.55f }, std::pair{ 0.7f, 2.1f } })
+			{
+				for (const float f : notes)
+				{
+					float phase = 0.0f;
+
+					for (int i = Samples(from); i < Samples(to + 0.2f); ++i)
+					{
+						const float t = Time(i);
+						const float env = std::min(1.0f, (t - from) * 18.0f) * std::clamp((to + 0.2f - t) / 0.2f, 0.0f, 1.0f);
+						phase += f * (1.0f + 0.002f * std::sin(t * 31.0f)) / static_cast<float>(Rate);
+						const float x = std::sin(TwoPi * phase);
+						b[static_cast<std::size_t>(i)] += std::tanh(x * 2.2f + 0.5f * std::sin(TwoPi * phase * 3.0f)) * env * 0.25f;
+					}
+				}
+			}
+
+			Reverb(b, 0.4f, 1.8f);
 			Normalize(b, 0.8f);
 			return b;
 		}
@@ -971,20 +1035,10 @@ namespace Game::Racing
 		make(RaceSound::Crowd, [] { return Crowd(4.0f, true, 61u); });
 		make(RaceSound::Cheer, [] { return Crowd(3.5f, false, 67u); });
 		make(RaceSound::BoostStart, [] { return Whoosh(0.7f, 250.0f, 3500.0f, 0.25f, 1.3f, 71u); });
-		make(RaceSound::Crash1, [] { return Crash(101u, 2.2f); });
-		make(RaceSound::Crash2, [] { return Crash(202u, 2.2f); });
-		make(RaceSound::Crash3, [] { return Crash(303u, 2.4f); });
-		make(RaceSound::Hit,
-			[]
-			{
-				Rng rng(404u);
-				Buffer b(static_cast<std::size_t>(Samples(0.5f)), 0.0f);
-				AddNoiseBurst(b, rng, 0.0f, 2600.0f, 0.05f, 1.6f);
-				AddThump(b, 0.0f, 140.0f, 60.0f, 0.08f, 1.2f);
-				AddCrunch(b, rng, 0.0f, 0.25f, 1.0f);
-				Normalize(b, 0.85f);
-				return b;
-			});
+		make(RaceSound::Crash1, [] { return MakeBreakSound(BreakKind::CarCrash, 0, Rate); });
+		make(RaceSound::Crash2, [] { return MakeBreakSound(BreakKind::CarCrash, 1, Rate); });
+		make(RaceSound::Crash3, [] { return MakeBreakSound(BreakKind::CarCrash, 2, Rate); });
+		make(RaceSound::Hit, [] { return MakeBreakSound(BreakKind::CarHit, 0, Rate); });
 		make(RaceSound::Thud,
 			[]
 			{
@@ -995,15 +1049,7 @@ namespace Game::Racing
 				Normalize(b, 0.8f);
 				return b;
 			});
-		make(RaceSound::Glass,
-			[]
-			{
-				Rng rng(606u);
-				Buffer b(static_cast<std::size_t>(Samples(1.0f)), 0.0f);
-				AddGlass(b, rng, 0.0f, 0.7f, 60, 0.4f);
-				Normalize(b, 0.7f);
-				return b;
-			});
+		make(RaceSound::Glass, [] { return MakeBreakSound(BreakKind::Glass, 0, Rate); });
 		make(RaceSound::Takedown, [] { return Takedown(false); });
 		make(RaceSound::Revenge, [] { return Takedown(true); });
 		make(RaceSound::NearMiss, [] { return Whoosh(0.55f, 2600.0f, 500.0f, 0.35f, 2.0f, 707u); });
@@ -1016,7 +1062,21 @@ namespace Game::Racing
 		make(RaceSound::Firework, [] { return Firework(808u); });
 		make(RaceSound::Lap, [] { return Tone(0.7f, { { 0.0f, 988.0f }, { 0.12f, 1319.0f } }, 0.3f, 0.2f); });
 		make(RaceSound::Eliminated, [] { return Tone(1.0f, { { 0.0f, 330.0f }, { 0.2f, 247.0f }, { 0.4f, 185.0f } }, 0.9f, 0.25f); });
-		make(RaceSound::Landing, [] { return Landing(); });
+		make(RaceSound::Landing, [] { return MakeBreakSound(BreakKind::Landing, 0, Rate); });
+		make(RaceSound::Splash, [] { return Splash(); });
+		make(RaceSound::Roar, [] { return Roar(); });
+		make(RaceSound::Rumble, [] { return Rolling(4.5f, 90.0f, 620.0f, 0.55f, 26, 227u); });
+		make(RaceSound::Jet, [] { return Rolling(3.6f, 220.0f, 5200.0f, 0.5f, 0, 229u); });
+		make(RaceSound::TrainHorn, [] { return TrainHorn(); });
+
+		for (std::size_t kind = 0; kind < std::size(RaceSound::Breaks); ++kind)
+		{
+			for (int take = 0; take < BreakTakes; ++take)
+			{
+				make(RaceSound::Breaks[kind][take], [&] { return MakeBreakSound(static_cast<BreakKind>(kind), take, Rate); });
+			}
+		}
+
 		make(RaceSound::SlowIn, [] { return SlowIn(); });
 		make(RaceSound::Road, [] { return NoiseLoop(2.5f, 260.0f, 1.0f / 2.5f, 47u, false); });
 		make(RaceSound::Ambience, [] { return NoiseLoop(6.0f, 700.0f, 1.0f / 6.0f, 53u, false); });

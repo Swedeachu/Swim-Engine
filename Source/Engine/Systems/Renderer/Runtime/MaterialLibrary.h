@@ -34,6 +34,14 @@ namespace Engine
 		Transparent, // Alpha-blended, sorted back to front, casts no shadow.
 	};
 
+	// How RenderSettings::Rain shows on a surface.
+	enum class SurfaceRain : std::uint8_t
+	{
+		None,
+		World, // Things that stand still: soaked and glossy, puddles with drop rings, rivulets down walls.
+		Body,  // Things that move (characters, cars): a wet sheen that stays put on them.
+	};
+
 	// A standard metallic-roughness material as gameplay code describes it. Colors are
 	// linear; Emissive is radiance (values above 1 bloom).
 	struct MaterialDesc
@@ -47,6 +55,9 @@ namespace Engine
 		float AlphaCutoff = 0.5f;
 		bool DoubleSided = false;
 		bool PointSampled = false; // Nearest texel filtering (pixel art); mips still blend.
+		// Its textures are atlases of small cells: no anisotropic filtering, which at a low angle
+		// reaches far enough along the surface to mix in the neighbouring cells.
+		bool Atlas = false;
 		// Opt-in pixel art: nearest texels at every distance, blending only between mips, with
 		// gradients that stay smooth across merged tiles (PixelArtSampling.slang). Takes
 		// precedence over PointSampled.
@@ -59,6 +70,19 @@ namespace Engine
 		float NormalScale = 1.0f;
 		// Enchanted-style sheen (RenderSettings::Glint): 0 none, 1 full; e.g. lower for armour.
 		float Glint = 0.0f;
+		SurfaceRain Rain = SurfaceRain::None;
+		// Moving water (opaque): waves and foam worked out in the shader, over texture coordinates of
+		// 12 m to one with v downstream. NormalScale is how choppy it is, WaterFlow the current in m/s.
+		bool Water = false;
+		float WaterFlow = 0.0f;
+		// Ground and rock (opaque) whose colour never shows its tile repeating: laid on from world
+		// space at two sizes, LandTile metres to a tile. 0: by the mesh's texture coordinates.
+		float LandTile = 0.0f;
+		// Car paint (PaintSurface.slang): the colour at the edges, where a panel turns away from the
+		// eye (linear), and how much metal flake (0..1). The red channel of the metal-rough texture
+		// says where: 0 painted, 0.5 flake alone, 1 not paint. Not together with EmissiveShaded.
+		bool CarPaint = false;
+		std::array<float, 4> PaintEffect{ 0, 0, 0, 0 };
 		// The base colour and emissive texels mixed toward rgb by a (a flat tint, such as a hit
 		// flash); a 0 leaves them as they are.
 		std::array<float, 4> Overlay{ 0, 0, 0, 0 };
@@ -97,7 +121,7 @@ namespace Engine
 
 		MaterialLibrary(Swim::Render::GpuMaterialTable& table, std::shared_ptr<const Swim::Render::MaterialTemplate> materialTemplate,
 			Swim::Render::AssetResidencyService& residency, std::uint32_t samplerIndex, std::uint32_t pointSamplerIndex,
-			std::uint32_t pixelArtMinifiedSamplerIndex = 0);
+			std::uint32_t pixelArtMinifiedSamplerIndex = 0, std::uint32_t atlasSamplerIndex = 0);
 
 		~MaterialLibrary();
 
@@ -186,6 +210,7 @@ namespace Engine
 		Swim::Render::AssetResidencyService& residency;
 		std::uint32_t sampler = 0;
 		std::uint32_t pointSampler = 0;
+		std::uint32_t atlasSampler = 0; // None: the usual one.
 		std::uint32_t pixelArtMinifiedSampler = 0;
 		Router router;
 		TextureResolver textureResolver;

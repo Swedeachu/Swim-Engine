@@ -91,7 +91,8 @@ namespace Swim::Render
 		RtScene(const RtScene&) = delete;
 		RtScene& operator=(const RtScene&) = delete;
 
-		void BeginFrame(const PathTracingSettings& settings);
+		// `cut`: another view or scene; everything it shows is built this frame.
+		void BeginFrame(const PathTracingSettings& settings, bool cut = false);
 
 		// Keeps geometry `key` (version: a new value refills and rebuilds it, for edits) with the
 		// given counts. The fill runs on a later Record within the build budget; until then and
@@ -187,8 +188,8 @@ namespace Swim::Render
 		void Collect();
 		void EnsureSlot(Slot& slot, std::uint32_t instances);
 		Rhi::Buffer& EnsureScratch(std::unique_ptr<Rhi::Buffer>& scratch, std::uint64_t bytes, const char* name);
-		void RecordMeshImport(RenderGraph& graph, const GeometryGraphResources& geometry, const Geometry& entry, const RtGeometryFill& fill,
-			const Rhi::ComputePipeline& pipeline, const Rhi::PipelineLayout& layout, std::uint32_t space);
+		void RecordMeshImports(RenderGraph& graph, const GeometryGraphResources& geometry, std::span<const std::uint64_t> keys, GraphBuffer vertices,
+			GraphBuffer indices, const Rhi::ComputePipeline& pipeline, const Rhi::PipelineLayout& layout, std::uint32_t space);
 
 		Rhi::Device& device;
 		Rhi::RayTracingDevice& rayTracing;
@@ -210,6 +211,7 @@ namespace Swim::Render
 		std::unique_ptr<Rhi::Buffer> tlasScratch;
 		const GeometryHeap* importHeap = nullptr;
 		std::uint64_t frame = 0;
+		bool cameraCut = false;
 		RtSceneStats stats;
 	};
 

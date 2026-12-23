@@ -3,6 +3,11 @@
 #include "Engine/Systems/Replay/Runtime/TimelineAudio.h"
 #include "Tests/Framework/Test.h"
 
+#include <thread>
+#include <string>
+#include <atomic>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <numbers>
@@ -95,4 +100,55 @@ SWIM_TEST("Replay.AudioEffects", "ChainsFilterKeyAndExportLikeTheyPlay")
 	const float expected = 0.5f / std::numbers::sqrt2_v<float> * std::pow(10.0f, -6.0f / 20.0f);
 	SWIM_CHECK_NEAR(Rms(first), expected, 0.01f);
 	SWIM_CHECK(Rms(last) < expected * 0.01f);
+}
+
+SWIM_TEST("Replay.AudioEffects", "SwitchingEffectsNeverClicks")
+{
+	// A steady tone while a game turns its muffle and its echo on and off, from another thread, as
+	// a race does for tunnels and jumps: no sample may leap further than the tone itself does.
+	Engine::AudioEffectChain chain(48000);
+	const auto set = [&](float muffle, float tunnel)
+	{
+		const std::array<Engine::AudioEffectSettings, 4> effects{ {
+			{ "lowpass", muffle > 0.01f, { 20000.0f * std::pow(600.0f / 20000.0f, muffle), 0.9f } },
+			{ "reverb", tunnel > 0.01f, { 0.6f + 0.2f * tunnel, 0.3f, 1.0f, 0.36f * tunnel } },
+			{ "delay", tunnel > 0.01f, { 115.0f, 0.32f, 0.2f * tunnel, 1.0f, 5000.0f } },
+			{ "limiter", true, { 0.0f, -3.0f, 140.0f } },
+		} };
+		chain.Set(effects);
+	};
+	set(0.0f, 0.0f);
+	auto audio = Sine(220.0f, 48000, 96000);
+	const auto leap = [](const std::vector<float>& samples)
+	{
+		float worst = 0.0f;
+
+		for (std::size_t i = 4; i < samples.size(); ++i)
+		{
+			worst = std::max(worst, std::abs(samples[i] - 2.0f * samples[i - 2] + samples[i - 4])); // Second difference: a corner, not a slope.
+		}
+
+		return worst;
+	};
+	const float smooth = leap(audio);
+	std::atomic<bool> done{ false };
+	std::atomic<int> mode{ 0 };
+	std::jthread game([&]
+	{
+		while (!done)
+		{
+			set(mode & 1 ? 1.0f : 0.0f, mode & 2 ? 1.0f : 0.0f);
+		}
+	});
+
+	for (std::size_t at = 0; at + 240 <= 96000; at += 240)
+	{
+		mode = static_cast<int>(at / 12000) % 4; // A change every quarter of a second.
+		chain.Process(audio.data() + at * 2, 240);
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+
+	done = true;
+	game.join();
+	SWIM_CHECK_MESSAGE(leap(audio) < 0.008f, std::to_string(leap(audio)) + " against " + std::to_string(smooth));
 }

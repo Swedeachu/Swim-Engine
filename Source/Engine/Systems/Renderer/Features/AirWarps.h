@@ -26,9 +26,12 @@ namespace Engine
 			float Radius = 3.0f;
 			float Strength = 1.0f; // Below zero: outward.
 			float Twist = 1.0f;
+			// Above zero: hot air instead, shimmering as it rises. 1 for the haze over an exhaust;
+			// Strength is how much and Twist has no say.
+			float Heat = 0.0f;
 		};
 
-		static constexpr std::size_t MaxWarps = 16;
+		static constexpr std::size_t MaxWarps = 48;
 
 		std::vector<Warp> Warps; // The first MaxWarps.
 		float Time = 0.0f;

@@ -206,7 +206,7 @@ namespace Swim::UI
 	// Clamp every value into its valid range; non-finite values and unknown enums take the
 	// default. True when anything changed. SetStyle and SetImage apply these, so data-driven
 	// UI never fails at run time; themes still reject invalid values when they load.
-	bool SanitizeUiStyle(UiStyle& style);
+	bool SanitizeUiStyle(UiStyle& style, std::string* fields = nullptr); // `fields`: the names of what was wrong.
 
 	struct UiNodeId
 	{
@@ -891,7 +891,9 @@ namespace Swim::UI
 		std::uint32_t GetMeasuredNodeCount() const;
 
 		// Rebuilds only the paint of nodes whose content, placement or atlas changed.
-		const std::vector<UiPaintQuad>& Paint(Text::GlyphAtlas& atlas); // Lays out again first when needed.
+		// Lays out again first when needed. With a `parallelFor`, glyphs the atlas lacks are drawn
+		// through it first: a new screen's worth of them on one thread is a dropped frame or three.
+		const std::vector<UiPaintQuad>& Paint(Text::GlyphAtlas& atlas, const Text::GlyphAtlas::ParallelFor& parallelFor = {});
 
 		// Nodes whose paint was rebuilt by the last Paint.
 		std::uint32_t GetRepaintedNodeCount() const;

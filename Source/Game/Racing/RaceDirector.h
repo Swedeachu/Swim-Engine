@@ -45,6 +45,8 @@ namespace Game::Racing
 		Oncoming, // Value: seconds of oncoming driving so far.
 		Drift,	  // Value: seconds of the drift (at its end).
 		Air,	  // Value: seconds in the air.
+		Stunt,	  // The player took off over a gap. Other: which of the track's stunts.
+		StuntDone, // And landed on the far side. Other: which.
 		Shunt,	  // Car bumped Other.
 		Impact,	  // Sparks and a bang: Position, Value = strength 0..1.
 		Scrape,	  // Car grinding a wall at Position.
@@ -56,6 +58,8 @@ namespace Game::Racing
 		BoostFull,
 		Totalled, // Road Rage: the player's car is beyond repair.
 		TargetReached,
+		BoostChain,	  // The player burnt a full bar and earned the next one. Value: how many in a row.
+		Shielded,	  // The blast reached Other, who caused the crash: no harm done to it.
 		CrashBreaker, // The player's wreck went off. Value: racers caught, Other: traffic caught.
 	};
 
@@ -76,6 +80,12 @@ namespace Game::Racing
 	  public:
 
 		void Start(Engine::Scene& scene, const Session& session, const Track& track);
+
+		// The same in two parts for a loading screen: the grid a car at a time (true once all are there),
+		// then the traffic.
+		bool StartGrid(Engine::Scene& scene, const Session& session, const Track& track);
+
+		void StartTraffic(Engine::Scene& scene);
 
 		void Stop(Engine::Scene& scene);
 
@@ -143,6 +153,12 @@ namespace Game::Racing
 
 		std::string Headline() const { return headline; }
 
+		// How long after the player the others are still timed for real.
+		static constexpr float LiveFinish = 8.0f;
+
+		// Whoever is still out gets the time it was on course for: the results no longer change.
+		void SettleResults();
+
 		// --- Crash breaker ------------------------------------------------------------------------
 		// The player's crash opens in slow motion with the wreck still steerable. Until the fuse
 		// runs out the player can set it off, wrecking every rival and traffic car near it (each
@@ -155,6 +171,12 @@ namespace Game::Racing
 
 		// The blast can still be set off.
 		bool BreakerReady() const { return BreakerOn() && !breakerFired; }
+
+		// Who put the player there, or -1: the blast does nothing to that car.
+		int BreakerImmune() const { return BreakerOn() ? breakerImmune : -1; }
+
+		// Metres back down the road the player starts again from after a crash.
+		static constexpr float SetBack = 20.0f;
 
 		// 0..1 of the fuse left.
 		float BreakerFuseLeft() const { return BreakerReady() ? std::clamp(1.0f - Player().WreckTime / BreakerFuse, 0.0f, 1.0f) : 0.0f; }
@@ -171,6 +193,12 @@ namespace Game::Racing
 
 		void SpawnGrid(Engine::Scene& scene);
 
+		// The session's standings as they are now, times for cars still on the road estimated.
+		void WriteStandings();
+
+		bool resultsSettled = false;
+		float playerFinish = 0.0f;
+
 		void UpdateProgress(RaceCar& car, float dt);
 
 		void UpdatePlaces();
@@ -178,6 +206,19 @@ namespace Game::Racing
 		void UpdatePace(float dt);
 
 		// The player after a contact: no spin from the knock (only the yaw the driver asked for).
+		// Two or more rays across the car find a wall face square across its way.
+		bool BluntWallAhead(Engine::Scene& scene, const RaceCar& car, const glm::vec3& travel, float dt) const;
+
+		// Nose first into any face of a bus or truck, judged along the closing velocity.
+		void RamTraffic(const RaceCar& car, DriveInput& input);
+
+		// Where the things to smash stand, for that test.
+		std::vector<glm::vec3> loose;
+		const Track* looseTrack = nullptr; // racing_ram_test.
+		void RamWallEnd(const RaceCar& car, const glm::vec3& nose, const glm::vec3& right, DriveInput& input);
+		float ramSaid = -1.0f;
+		bool HeavyHeadOn(const RaceCar& car, const TrafficCar& other, float dt) const;
+
 		void Steady(Engine::Scene& scene, RaceCar& car);
 
 		// Back to `keep` of the speed before the last step, plus a shove (m/s).
@@ -251,6 +292,7 @@ namespace Game::Racing
 		std::vector<RoadObstacle> obstacles;
 		std::vector<RaceEvent> events;
 		RacePhase phase = RacePhase::Intro;
+		float stepDt = 1.0f / 60.0f; // The fixed step whose contacts are being judged.
 		float time = 0.0f;
 		float raceTime = 0.0f;
 		float countdown = 0.0f;
@@ -259,8 +301,10 @@ namespace Game::Racing
 		int laps = 3;
 		int leaderLap = 0;
 		bool playerAutopilot = false;
+		int stuntFlying = -1; // The gap the player is over.
 		float godSpeed = 0.0f;   // Speed the player is held at while the camera drives.
 		float godLinger = 0.0f;  // Seconds of no-crash left after the camera hands back.
+		float playerPace = 0.0f; // The player's speed, smoothed: what the rivals race against.
 		std::vector<float> catchUpAt; // Per car: no catch-up warp before this time.
 		float flockAt = 0.0f;		  // Road Rage: no new flock before this time.
 		std::vector<float> unpinCooldown; // Per traffic car: no re-knock before this time.
@@ -274,6 +318,8 @@ namespace Game::Racing
 		std::string headline;
 		bool breakerArmed = false;		// The player's current wreck is a crash breaker.
 		bool breakerFired = false;
+		int breakerImmune = -1;
+		float knockedAt = -100.0f; // When a car or traffic last touched the player.
 		float breakerFiredAt = 0.0f;	// The wreck's WreckTime when it went off.
 		bool detonateRequested = false;
 		bool respawnRequested = false;
