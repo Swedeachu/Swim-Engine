@@ -6,6 +6,7 @@
 #if defined(__linux__) && defined(SWIM_STARTUP_FILM)
 
 	#include "Engine/Logging/Log.h"
+	#include "Engine/Platform/MappedFile.h"
 
 	#include <X11/Xlib.h>
 	#include <X11/Xutil.h>
@@ -37,6 +38,7 @@ extern "C"
 	#include <cmath>
 	#include <cstdlib>
 	#include <cstring>
+	#include <span>
 	#include <string>
 	#include <thread>
 	#include <vector>
@@ -607,7 +609,7 @@ namespace Engine
 		{
 
 		  public:
-			explicit Reader(const std::vector<std::byte>& bytes) : data(bytes) {}
+			explicit Reader(std::span<const std::byte> bytes) : data(bytes) {}
 
 			~Reader()
 			{
@@ -826,7 +828,7 @@ namespace Engine
 				avcodec_free_context(&decoder);
 			}
 
-			const std::vector<std::byte>& data;
+			std::span<const std::byte> data;
 			std::int64_t at = 0;
 			AVIOContext* io = nullptr;
 			AVFormatContext* format = nullptr;
@@ -1022,7 +1024,7 @@ namespace Engine
 		{
 
 		  public:
-			explicit LinuxFilm(StartupFilmDesc value) : desc(std::move(value)), width(desc.Width), height(desc.Height), logicalWidth(desc.LogicalWidth), logicalHeight(desc.LogicalHeight)
+			LinuxFilm(std::filesystem::path path, std::vector<std::byte> bytes) : file(std::move(path)), film(std::move(bytes))
 			{
 				thread = std::thread(
 					[this]
@@ -1044,6 +1046,26 @@ namespace Engine
 			{
 				quit = true;
 				thread.join();
+			}
+
+			void Show(StartupFilmDesc value) override
+			{
+				desc = std::move(value);
+				desc.Volume = std::clamp(desc.Volume, 0.0f, 1.0f);
+				SetSize(desc.Width, desc.Height, desc.LogicalWidth, desc.LogicalHeight);
+				shown = true;
+			}
+
+			bool IsRunning() const override { return running; }
+
+			void Cancel() override { quit = true; }
+
+			void WaitUntilRunning() const override
+			{
+				for (const auto until = Clock::now() + std::chrono::seconds(4); !running && !gone && Clock::now() < until;)
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
 			}
 
 			void SetSize(int pixelWidth, int pixelHeight, int widthInUnits, int heightInUnits) override
@@ -1069,8 +1091,39 @@ namespace Engine
 
 			bool Run(const char*& step)
 			{
+				// All that needs no window, beside the engine's own first steps.
+				step = "the film file";
+				Swim::Platform::MappedFile mapped;
+
+				if (film.empty() && !mapped.OpenReadOnly(file))
+				{
+					return false;
+				}
+
+				Reader reader(film.empty() ? mapped.Bytes() : std::span<const std::byte>(film));
+
+				if (!reader.Open() || !reader.Next())
+				{
+					return false;
+				}
+
+				while (!shown)
+				{
+					if (quit)
+					{
+						return true;
+					}
+
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+
 				step = "the window's layer";
 				std::unique_ptr<Surface> surface;
+
+				if (!desc.Window.IsValid())
+				{
+					return false;
+				}
 
 				if (desc.Window.Type == Swim::Platform::NativeWindowType::Wayland)
 				{
@@ -1084,14 +1137,6 @@ namespace Engine
 				}
 
 				if (!surface)
-				{
-					return false;
-				}
-
-				step = "the film file";
-				Reader reader(desc.Film);
-
-				if (!reader.Open() || !reader.Next())
 				{
 					return false;
 				}
@@ -1185,6 +1230,7 @@ namespace Engine
 					}
 
 					surface->Show();
+					running = running || pictures > 0;
 					std::this_thread::sleep_until(ended || over ? now + std::chrono::milliseconds(16)
 																: begin + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(reader.Time + Frame)));
 				}
@@ -1192,11 +1238,15 @@ namespace Engine
 				return true;
 			}
 
-			StartupFilmDesc desc;
-			std::atomic<int> width;
-			std::atomic<int> height;
-			std::atomic<int> logicalWidth;
-			std::atomic<int> logicalHeight;
+			std::filesystem::path file;
+			std::vector<std::byte> film; // Instead of the file.
+			StartupFilmDesc desc;		 // Once `shown`.
+			std::atomic<int> width{ 0 };
+			std::atomic<int> height{ 0 };
+			std::atomic<int> logicalWidth{ 0 };
+			std::atomic<int> logicalHeight{ 0 };
+			std::atomic<bool> shown{ false };
+			std::atomic<bool> running{ false };
 			std::atomic<bool> loaded{ false };
 			std::atomic<bool> skip{ false };
 			std::atomic<bool> over{ false };
@@ -1208,15 +1258,9 @@ namespace Engine
 
 	} // namespace
 
-	std::unique_ptr<StartupFilm> StartupFilm::Play(StartupFilmDesc desc)
+	std::unique_ptr<StartupFilm> StartupFilm::Open(std::filesystem::path file, std::vector<std::byte> bytes)
 	{
-		if (!desc.Window.IsValid() || desc.Film.empty())
-		{
-			return nullptr;
-		}
-
-		desc.Volume = std::clamp(desc.Volume, 0.0f, 1.0f);
-		return std::make_unique<LinuxFilm>(std::move(desc));
+		return std::make_unique<LinuxFilm>(std::move(file), std::move(bytes));
 	}
 
 } // namespace Engine

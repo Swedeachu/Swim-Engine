@@ -268,11 +268,24 @@ namespace Engine
 
 		bool MakeWindow();
 
-		// The film over the window while loading (StartupFilm): started as the window shows; the
-		// first tick waits for its end or a click, and it clears once frames are drawn behind it.
-		void BeginStartupFilm();
+		// The film over the window while loading (StartupFilm): opened before anything else, playing as
+		// the window shows. The first frames run behind it, without input or sound, until the first scene
+		// is there; then the game stands still until the film's end or a click, and the black clears
+		// once frames are drawn behind it.
+		bool WantsStartupFilm() const;
 
-		void FinishStartupFilm();
+		void OpenStartupFilm();
+
+		// What the start needs of the saved settings, before there are commands.
+		void ReadStartupSettings();
+
+		void ShowStartupFilm();
+
+		// Each tick while there is a film. False: this tick has nothing to do.
+		bool GuideStartupFilm();
+
+		// The upscaler features the settings use (Rhi::UpscalerFeature bits).
+		std::uint32_t GetWantedUpscalerFeatures() const;
 
 		// Init, in order: each phase uses the services the ones before it created.
 		int InitCoreServices();
@@ -397,8 +410,15 @@ namespace Engine
 		bool deviceRebuild = false; // The pending recovery is a rebuild for upscaler features, not a loss.
 		bool rebuildAllowed = true;
 		std::unique_ptr<StartupFilm> startupFilm; // Over the window until the first frames are up.
-		bool startupFilmHeld = false;
-		int startupFilmFrames = 0;
+		std::unique_ptr<StartupFilm> unusedFilm;  // Opened, but switched off in the settings.
+		bool startupFilmWanted = true;			  // engine_startup_film.
+		double startupFilmVolume = 0.5;
+		bool startupFilmLoaded = false; // It was told so: the first scene is there.
+		bool startupFilmOver = false;
+		bool startupFilmHeld = false; // The game stands still behind it.
+		int startupFilmFrames = 0;	  // Since there was nothing left to load; after its end, since then.
+		std::chrono::steady_clock::time_point startupFilmTick;	// The last one behind it.
+		std::chrono::steady_clock::time_point startupFilmBegin; // Of the first of them.
 		std::thread driverProfile; // ApplyGpuDriverProfile, joined by InitRenderer.
 		bool pipelineSimulated = false; // A simulated frame waits to be extracted and rendered.
 		std::uint64_t pipelineScene = 0; // The scene it was simulated in (its activation, not its address).

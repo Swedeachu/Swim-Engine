@@ -54,7 +54,9 @@ namespace Engine
 	void SwimEngine::RegisterSessionCommands()
 	{
 		auto& commands = *commandRegistry;
-		// Read from the config file by BeginStartupFilm, before there are commands.
+		// Both are read from the config file by ReadStartupSettings, before there are commands.
+		commands.AddInt("engine_upscaler_features", 0, 0, 7, "The upscaler parts the settings used last: loaded as the engine starts", "Engine",
+			Swim::Commands::VariableFlags::Saved);
 		commands.AddBool("engine_startup_film", true, "Play the film while the engine loads (from the next start)", "Engine",
 			Swim::Commands::VariableFlags::Saved);
 		commands

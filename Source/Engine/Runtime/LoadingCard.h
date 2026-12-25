@@ -29,6 +29,9 @@ namespace Engine
 
 		virtual ~LoadingCard() = default;
 
+		// Whether there is one on the screen, of any game's kind.
+		static bool IsAnyUp() { return up > 0; }
+
 		// LoadingScreen::Cover for the game's scenes: 0 not there, 1 all of it.
 		void Cover(UiRuntime& ui, const std::string& scene, float shown);
 
@@ -94,6 +97,8 @@ namespace Engine
 		void Ensure(UiRuntime& ui, const std::string& scene);
 
 		void Step(UiRuntime& ui);
+
+		static inline int up = 0;
 
 		int tipCount;
 		const float tipSeconds;

@@ -19,6 +19,9 @@ namespace Swim::Platform
 		std::filesystem::path AssetRoot;
 		// User-data root; empty = the OS per-user folder (SDL_GetPrefPath).
 		std::filesystem::path UserDataRoot;
+		// Without gamepads until OpenGamepads: looking for them takes a good part of a second, and a
+		// window need not wait for that.
+		bool GamepadsLater = false;
 	};
 
 	class PlatformSystem
@@ -31,6 +34,9 @@ namespace Swim::Platform
 		~PlatformSystem();
 
 		bool Initialize(const PlatformDesc& desc = {});
+
+		// See PlatformDesc::GamepadsLater. Once; the thread of Initialize.
+		void OpenGamepads();
 
 		void Shutdown();
 

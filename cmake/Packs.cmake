@@ -23,6 +23,7 @@ if(NOT TARGET SwimPack)
 		"${SWIM_ENGINE_SOURCE_DIR}/Source/Tools/Pack/PackMain.cpp"
 		"${SWIM_ENGINE_SOURCE_DIR}/Source/Engine/IO/Pack.cpp"
 		"${SWIM_ENGINE_SOURCE_DIR}/Source/Engine/IO/Lz.cpp"
+		"${SWIM_ENGINE_SOURCE_DIR}/Source/Engine/Platform/MappedFile.cpp"
 	)
 	target_include_directories(SwimPack PRIVATE "${SWIM_ENGINE_SOURCE_DIR}/Source")
 	target_compile_features(SwimPack PRIVATE cxx_std_20)

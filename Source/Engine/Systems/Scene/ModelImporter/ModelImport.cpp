@@ -1081,6 +1081,13 @@ namespace Engine
 	std::shared_ptr<PreparedModel> PrepareModel(
 		std::span<const std::vector<std::byte>> cooked, const ModelPreparation& preparation, std::string& error)
 	{
+		const std::vector<std::span<const std::byte>> files(cooked.begin(), cooked.end());
+		return PrepareModel(files, preparation, error);
+	}
+
+	std::shared_ptr<PreparedModel> PrepareModel(
+		std::span<const std::span<const std::byte>> cooked, const ModelPreparation& preparation, std::string& error)
+	{
 		// An asset system of its own, on this thread. What outlives it is moved out below.
 		Assets::AssetSystem assets;
 		assets.Initialize();

@@ -3,6 +3,7 @@
 #include "Engine/Platform/AtomicFile.h"
 #include "Engine/Platform/DevelopmentPaths.h"
 #include "Engine/Runtime/RuntimeConsole.h"
+#include "Engine/Runtime/LoadingCard.h"
 #include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/RuntimeConsoleOverlay.h"
 
@@ -137,6 +138,15 @@ namespace Engine
 			return result;
 		}
 
+		// Where the time of a start goes (SWIM_DEBUG_LOG_LEVEL=2).
+		void LogStart(std::string_view what)
+		{
+			if (Logging::GetDebugLevel() >= 2)
+			{
+				Logging::WriteDeferred(Logging::Level::Debug, "[Engine] Start: " + std::string(what));
+			}
+		}
+
 		constexpr double LoadingBudget = 0.006; // Seconds of each frame for what a scene has to load.
 
 		constexpr bool PhysXCompiled =
@@ -265,6 +275,8 @@ namespace Engine
 		}
 
 		started = true;
+		LogStart("opening the film");
+		OpenStartupFilm(); // Before everything else, so that it plays as soon as there is a window.
 		const int awakeResult = Awake();
 
 		if (awakeResult != 0)
@@ -323,6 +335,7 @@ namespace Engine
 		platformDesc.ApplicationName = config.ApplicationName;
 		platformDesc.Headless = config.Present == PresentMode::Headless;
 		platformDesc.AssetRoot = ResolveAssetRoot(config.AssetRoot);
+		platformDesc.GamepadsLater = true;
 
 		if (!config.UserDataRoot.empty())
 		{
@@ -335,6 +348,10 @@ namespace Engine
 			std::cerr << "[Engine] Platform initialization failed.\n";
 			return false;
 		}
+
+		LogStart("platform");
+		upscalerFeatures = config.UpscalerFeatures;
+		ReadStartupSettings();
 
 		// Packs shipped beside the executable (*.swpk, in name order; later names win).
 		{
@@ -389,7 +406,9 @@ namespace Engine
 		}
 
 		windowDesc.Title = GetWindowTitle();
-		windowDesc.GraphicsSupport = Swim::Platform::WindowGraphicsSupport::Vulkan;
+		// Direct3D needs nothing of the window, and no Vulkan loader.
+		windowDesc.GraphicsSupport =
+			graphicsBackend == GraphicsBackend::Vulkan ? Swim::Platform::WindowGraphicsSupport::Vulkan : Swim::Platform::WindowGraphicsSupport::None;
 		engineWindow = platformSystem->GetWindowSystem().Create(windowDesc);
 
 		if (!engineWindow)
@@ -398,113 +417,224 @@ namespace Engine
 			return false;
 		}
 
-		engineWindow->Show();
-		BeginStartupFilm();
+		if (!config.Window.Hidden)
+		{
+			engineWindow->Show();
+		}
+
+		LogStart("window");
+		ShowStartupFilm();
 		UpdateSurfaceSize();
 		minimized = engineWindow->IsMinimized();
 		return true;
 	}
 
-	void SwimEngine::BeginStartupFilm()
+	bool SwimEngine::WantsStartupFilm() const
 	{
 		const bool automated = config.MaxFrames != 0 || !config.PlatformInput || !config.Window.Activate;
+		return !config.StartupFilm.empty() && (!automated || config.StartupFilmGiven) && config.Render && config.Present != PresentMode::Headless;
+	}
 
-		if (config.StartupFilm.empty() || (automated && !config.StartupFilmGiven) || !config.Render)
+	void SwimEngine::OpenStartupFilm()
+	{
+		if (!WantsStartupFilm())
 		{
 			return;
 		}
 
-		// The settings load after the renderer: the two this needs are read from the file here.
-		double volume = 0.5;
+		const std::filesystem::path named = Swim::Platform::PathFromUtf8(config.StartupFilm);
+		const auto path = named.is_absolute() ? named : ResolveAssetRoot(config.AssetRoot) / named;
 
-		if (std::ifstream file(GetUserConfigPath()); file)
+		// One in a pack is opened once the packs are.
+		if (std::error_code ignored; std::filesystem::is_regular_file(path, ignored))
 		{
-			for (std::string line; std::getline(file, line);)
+			startupFilm = StartupFilm::Open(path);
+		}
+	}
+
+	void SwimEngine::ReadStartupSettings()
+	{
+		std::ifstream file(GetUserConfigPath());
+
+		for (std::string line; std::getline(file, line);)
+		{
+			std::istringstream words(line);
+			std::string name;
+			std::string value;
+			words >> name >> value;
+			std::erase(value, '"');
+
+			if (name == "engine_startup_film")
 			{
-				std::istringstream words(line);
-				std::string name;
-				std::string value;
-				words >> name >> value;
-				std::erase(value, '"');
+				startupFilmWanted = value != "0" && value != "false";
+			}
+			else if (name == config.StartupFilmVolume)
+			{
+				std::from_chars(value.data(), value.data() + value.size(), startupFilmVolume);
+			}
+			else if (name == "engine_upscaler_features")
+			{
+				std::uint32_t features = 0;
+				std::from_chars(value.data(), value.data() + value.size(), features);
+				upscalerFeatures |= features;
+			}
+		}
+	}
 
-				if (name == "engine_startup_film" && (value == "0" || value == "false") && !config.StartupFilmGiven)
-				{
-					return;
-				}
+	void SwimEngine::ShowStartupFilm()
+	{
+		if (!WantsStartupFilm() || (!startupFilmWanted && !config.StartupFilmGiven))
+		{
+			if (startupFilm)
+			{
+				startupFilm->Cancel();
+				unusedFilm = std::move(startupFilm);
+			}
 
-				if (name == config.StartupFilmVolume)
-				{
-					std::from_chars(value.data(), value.data() + value.size(), volume);
-				}
+			return;
+		}
+
+		if (!startupFilm)
+		{
+			// Where only the platform knows the assets folder, or in a pack.
+			const auto path = platformSystem->GetFileSystem().ResolveAssetPath(Swim::Platform::PathFromUtf8(config.StartupFilm));
+
+			if (std::error_code ignored; std::filesystem::is_regular_file(path, ignored))
+			{
+				startupFilm = StartupFilm::Open(path);
+			}
+			else if (auto packed = Swim::IO::ReadFromPacks(config.StartupFilm))
+			{
+				startupFilm = StartupFilm::Open({}, std::move(*packed));
 			}
 		}
 
-		std::vector<std::byte> bytes;
-		std::error_code ignored;
-		const std::filesystem::path named(config.StartupFilm);
-		const auto path = named.is_absolute() ? named : platformSystem->GetFileSystem().ResolveAssetPath(named);
-
-		if (std::filesystem::is_regular_file(path, ignored))
+		if (!startupFilm)
 		{
-			bytes = platformSystem->GetFileSystem().ReadFileBlocking(path);
-		}
-		else if (auto packed = Swim::IO::ReadFromPacks(named.generic_string()))
-		{
-			bytes = std::move(*packed);
+			return;
 		}
 
 		StartupFilmDesc film;
 		film.Window = engineWindow->GetNativeHandle();
-		film.Film = std::move(bytes);
-		film.Volume = static_cast<float>(volume);
+		film.Volume = static_cast<float>(startupFilmVolume);
 		film.Width = static_cast<int>(engineWindow->GetPixelSize().Width);
 		film.Height = static_cast<int>(engineWindow->GetPixelSize().Height);
 		film.LogicalWidth = static_cast<int>(engineWindow->GetLogicalSize().Width);
 		film.LogicalHeight = static_cast<int>(engineWindow->GetLogicalSize().Height);
 		film.Font = (FindFontRoot() / "Fonts" / "DejaVuSans.ttf").string();
-		startupFilm = StartupFilm::Play(std::move(film));
+		startupFilm->Show(std::move(film));
 	}
 
-	void SwimEngine::FinishStartupFilm()
+	bool SwimEngine::GuideStartupFilm()
 	{
-		if (!startupFilmHeld)
+		using Clock = std::chrono::steady_clock;
+		constexpr int SettleFrames = 12; // Behind the film, with the game standing still: what it shows is compiled and uploaded.
+		constexpr auto Patience = std::chrono::seconds(30);
+		startupFilmHeld = false;
+
+		if (startupFilmOver)
 		{
-			// Everything is loaded: let it play out, or end at a click, key or button.
-			startupFilmHeld = true;
-			startupFilm->SetLoaded();
-
-			while (running && !startupFilm->IsOver())
+			// A few frames for the picture behind it to be really there.
+			if (++startupFilmFrames == 4)
 			{
-				platformSystem->PumpEvents(
-					[this](const Swim::Platform::WindowEvent& event)
-					{
-						HandleWindowEvent(event);
-					},
-					[this](const Swim::Platform::InputEvent& event)
-					{
-						using Type = Swim::Platform::InputEventType;
-
-						if (event.Type == Type::MouseButtonDown || event.Type == Type::KeyDown || event.Type == Type::GamepadButtonDown)
-						{
-							startupFilm->Skip();
-						}
-					});
-				std::this_thread::sleep_for(std::chrono::milliseconds(4));
+				startupFilm->Reveal();
 			}
 
-			return;
+			if (startupFilm->IsGone())
+			{
+				startupFilm.reset();
+			}
+
+			return true;
 		}
 
-		// A few frames for the picture behind it to be really there.
-		if (++startupFilmFrames == 4)
+		if (startupFilm->IsOver())
 		{
-			startupFilm->Reveal();
+			LogStart("the film is over");
+			startupFilmOver = true;
+			startupFilmFrames = 0;
+			havePreviousTime = false; // The game knows nothing of the wait.
+			sceneSystem->SetLoadingBudget(LoadingBudget);
+
+			if (audioSystem)
+			{
+				audioSystem->SetHeld(frozen);
+			}
+
+			return true;
 		}
 
-		if (startupFilm->IsGone())
+		const auto now = Clock::now();
+
+		if (startupFilmBegin == Clock::time_point{})
 		{
-			startupFilm.reset();
+			startupFilmBegin = now;
+			sceneSystem->SetLoadingBudget(0.03); // Nobody sees these frames.
+
+			if (audioSystem)
+			{
+				audioSystem->SetHeld(true);
+			}
 		}
+
+		// All of the first scene, and what it shows until it is ready.
+		const bool loading = deviceLossPending || sceneSystem->IsLoading() || sceneSystem->GetPendingContentCount() > 0 ||
+			LoadingCard::IsAnyUp() || (loadingScreen && loadingScreen->IsUp());
+		startupFilmFrames = loading ? 0 : startupFilmFrames + 1;
+		// The first of them runs: only then a scene asks for what it needs.
+		startupFilmHeld = startupFilmFrames > 2;
+
+		if (!startupFilmLoaded && (startupFilmFrames > SettleFrames || now - startupFilmBegin > Patience))
+		{
+			LogStart("the first scene is ready");
+			startupFilmLoaded = true;
+			startupFilm->SetLoaded();
+		}
+
+		if (startupFilmLoaded && startupFilmFrames > SettleFrames)
+		{
+			// The film has the machine to itself.
+			PumpPlatformEvents();
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+			return false;
+		}
+
+		if (!sceneSystem->IsLoading())
+		{
+			std::this_thread::sleep_until(startupFilmTick + std::chrono::milliseconds(15));
+		}
+
+		startupFilmTick = Clock::now();
+		return true;
+	}
+
+	std::uint32_t SwimEngine::GetWantedUpscalerFeatures() const
+	{
+		if (!renderServices.Settings)
+		{
+			return 0;
+		}
+
+		const auto& settings = *renderServices.Settings;
+		std::uint32_t wanted = 0;
+
+		if (settings.Upscaling != UpscalingMode::Off)
+		{
+			wanted |= Swim::Rhi::UpscalerSuperResolution;
+		}
+
+		if (settings.Upscaling != UpscalingMode::Off && settings.Lighting == Swim::Render::LightingTier::PathTraced &&
+			settings.PathTracing.RayReconstruction)
+		{
+			wanted |= Swim::Rhi::UpscalerRayReconstruction;
+		}
+
+		if (settings.FrameGeneration.Mode != FrameGenerationSetting::Off)
+		{
+			wanted |= Swim::Rhi::UpscalerFrameGeneration;
+		}
+
+		return wanted;
 	}
 
 	std::filesystem::path SwimEngine::FindFontRoot() const
@@ -530,7 +660,8 @@ namespace Engine
 
 	int SwimEngine::Init()
 	{
-		upscalerFeatures = config.UpscalerFeatures;
+		platformSystem->OpenGamepads();
+		LogStart("gamepads");
 
 		if (const int result = InitCoreServices(); result != 0)
 		{
@@ -542,10 +673,21 @@ namespace Engine
 			return result;
 		}
 
+		LogStart("core services and physics");
+
+		if (startupFilm)
+		{
+			// The graphics drivers are next (StartupFilm::WaitUntilRunning).
+			startupFilm->WaitUntilRunning();
+			LogStart("the film runs");
+		}
+
 		if (const int result = InitPresentation(); result != 0)
 		{
 			return result;
 		}
+
+		LogStart("renderer");
 
 		if (const int result = InitScenes(); result != 0)
 		{
@@ -553,6 +695,7 @@ namespace Engine
 		}
 
 		ApplySettings();
+		LogStart("scenes and settings");
 
 		return 0;
 	}
@@ -573,8 +716,14 @@ namespace Engine
 				// The driver library takes a large part of a second to load: beside the rest of
 				// startup, joined before the device is made (it reads the profile then).
 				driverProfile = std::thread(
-					[dry = mode == "dry"]
+					[dry = mode == "dry", film = startupFilm.get()]
 					{
+						// After the film's own libraries. Joined by the renderer, which the film outlives.
+						for (int i = 0; film && !film->IsRunning() && !film->IsGone() && i < 4000; ++i)
+						{
+							std::this_thread::sleep_for(std::chrono::milliseconds(1));
+						}
+
 						const auto profile = ApplyGpuDriverProfile(dry);
 
 						if (Logging::GetDebugLevel() >= 2)
@@ -914,7 +1063,7 @@ namespace Engine
 			deviceDesc.AsyncPresent = config.PresentThread;
 			deviceDesc.DeferPresent = config.DeferPresent;
 			deviceDesc.SplitPresent = static_cast<RenderDeviceDesc::Split>(config.SplitPresent);
-			deviceDesc.UpscalerFeatures = graphicsBackend == GraphicsBackend::D3D12 ? upscalerFeatures : ~0u;
+			deviceDesc.UpscalerFeatures = upscalerFeatures;
 			deviceDesc.HeadlessUpscalers = config.HeadlessUpscalers;
 			deviceDesc.Validation = config.Validation;
 			deviceDesc.SyncValidation = config.SyncValidation;
@@ -1302,14 +1451,9 @@ namespace Engine
 			return false;
 		}
 
-		if (startupFilm)
+		if (startupFilm && !GuideStartupFilm())
 		{
-			FinishStartupFilm();
-
-			if (!running)
-			{
-				return false;
-			}
+			return running;
 		}
 
 		const auto tickStart = std::chrono::steady_clock::now();
@@ -1346,29 +1490,21 @@ namespace Engine
 
 		RunDeferredCommands();
 
-		// Upscaler features the settings now use but the device did not load: rebuilt with them.
-		if (rebuildAllowed && !deviceLossPending && renderDevice && renderServices.Settings && graphicsBackend == GraphicsBackend::D3D12)
+		// Upscaler features the settings now use but the device did not load: rebuilt with them, and
+		// loaded from the start the next time.
+		if (rebuildAllowed && !deviceLossPending && frameRenderer)
 		{
-			const auto& settings = *renderServices.Settings;
-			std::uint32_t wanted = 0;
+			const auto capabilities = frameRenderer->GetUpscalerCapabilities();
+			const std::uint32_t wanted = GetWantedUpscalerFeatures();
+			auto* used = commandRegistry->FindVariable("engine_upscaler_features");
 
-			if (settings.Upscaling != UpscalingMode::Off)
+			// The vendor's library runs here at all.
+			if (used && capabilities.LowLatency && static_cast<std::uint32_t>(used->GetInt()) != wanted)
 			{
-				wanted |= Swim::Rhi::UpscalerSuperResolution;
+				used->SetInt(wanted);
 			}
 
-			if (settings.Upscaling != UpscalingMode::Off && settings.Lighting == Swim::Render::LightingTier::PathTraced &&
-				settings.PathTracing.RayReconstruction)
-			{
-				wanted |= Swim::Rhi::UpscalerRayReconstruction;
-			}
-
-			if (settings.FrameGeneration.Mode != FrameGenerationSetting::Off)
-			{
-				wanted |= Swim::Rhi::UpscalerFrameGeneration;
-			}
-
-			if ((wanted & ~upscalerFeatures) != 0u)
+			if ((wanted & capabilities.OnDemand & ~upscalerFeatures) != 0u)
 			{
 				upscalerFeatures |= wanted;
 				std::cout << "[Render] Loading upscaler features 0x" << std::hex << upscalerFeatures << std::dec << " (the device is rebuilt)\n";
@@ -1421,10 +1557,10 @@ namespace Engine
 
 		DispatchInputActions();
 		frameArena.BeginFrame(totalFrames + 1);
-		gameHeld = frozen && !std::exchange(frozenStep, false);
+		gameHeld = (frozen && !std::exchange(frozenStep, false)) || startupFilmHeld;
 		currentFrame = clock.Advance(realDelta);
 
-		if (frozen)
+		if (frozen || startupFilmHeld)
 		{
 			// Also for those who count real time.
 			currentFrame.RealDelta = gameHeld ? 0.0 : clock.GetFixedDelta();
@@ -1560,6 +1696,18 @@ namespace Engine
 			},
 			[this](const Swim::Platform::InputEvent& event)
 			{
+				if (startupFilm && !startupFilmOver)
+				{
+					using Type = Swim::Platform::InputEventType;
+
+					if (event.Type == Type::MouseButtonDown || event.Type == Type::KeyDown || event.Type == Type::GamepadButtonDown)
+					{
+						startupFilm->Skip(); // Once it is loaded.
+					}
+
+					return;
+				}
+
 				if (!inputSystem || !engineWindow || !config.PlatformInput || (event.Window != 0 && event.Window != engineWindow->GetId()))
 				{
 					return;
@@ -2535,7 +2683,14 @@ namespace Engine
 
 		started = false;
 		running = false;
+
+		if (driverProfile.joinable())
+		{
+			driverProfile.join(); // It looks at the film.
+		}
+
 		startupFilm.reset();
+		unusedFilm.reset();
 		JoinPipelinedRender();
 		pipelineSimulated = false;
 		int firstError = 0;

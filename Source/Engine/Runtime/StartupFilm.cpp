@@ -40,6 +40,7 @@ namespace Engine
 			decltype(&MFCreateAttributes) CreateAttributes = nullptr;
 			decltype(&MFCreateDXGIDeviceManager) CreateDeviceManager = nullptr;
 			decltype(&MFCreateMFByteStreamOnStreamEx) CreateByteStream = nullptr;
+			decltype(&MFCreateFile) OpenFile = nullptr;
 			bool Started = false;
 
 			bool Load()
@@ -58,7 +59,8 @@ namespace Engine
 				};
 
 				if (!find(Startup, "MFStartup") || !find(Shutdown, "MFShutdown") || !find(CreateAttributes, "MFCreateAttributes") ||
-					!find(CreateDeviceManager, "MFCreateDXGIDeviceManager") || !find(CreateByteStream, "MFCreateMFByteStreamOnStreamEx"))
+					!find(CreateDeviceManager, "MFCreateDXGIDeviceManager") || !find(CreateByteStream, "MFCreateMFByteStreamOnStreamEx") ||
+					!find(OpenFile, "MFCreateFile"))
 				{
 					return false;
 				}
@@ -134,7 +136,7 @@ namespace Engine
 		{
 
 		  public:
-			WindowsFilm(HWND target, std::vector<std::byte> bytes, float loudness) : window(target), film(std::move(bytes)), volume(loudness)
+			WindowsFilm(std::filesystem::path path, std::vector<std::byte> bytes) : file(std::move(path)), film(std::move(bytes))
 			{
 				// The main thread is not reading its messages while it loads; without this Windows
 				// covers the window with a frozen, whitened copy after five seconds.
@@ -167,16 +169,26 @@ namespace Engine
 				thread.join();
 			}
 
-			// Until it is on the screen, or cannot play. Graphics drivers and upscalers take seconds to
-			// load, and Windows loads one library at a time: begun first, they would keep the film's own
-			// waiting behind a black window.
-			void WaitUntilRunning() const
+			void Show(StartupFilmDesc desc) override
+			{
+				window = static_cast<HWND>(desc.Window.Window);
+				volume = std::clamp(desc.Volume, 0.0f, 1.0f);
+				shown = true;
+			}
+
+			bool IsRunning() const override { return running; }
+
+			void Cancel() override { quit = true; }
+
+			// Graphics drivers and upscalers take seconds to load, and Windows loads one library at a time:
+			// begun first, they would keep the film's own waiting behind a black window.
+			void WaitUntilRunning() const override
 			{
 				for (const auto until = Clock::now() + std::chrono::seconds(4); !running && !gone && Clock::now() < until;)
 				{
 					MSG message;
 					PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE); // Lets other threads' calls to the window through.
-					Sleep(4);
+					Sleep(1);
 				}
 			}
 
@@ -222,6 +234,13 @@ namespace Engine
 					threads->SetMultithreadProtected(TRUE);
 				}
 
+				ComPtr<IDXGIDevice> dxgi;
+
+				if (SUCCEEDED(device.As(&dxgi)))
+				{
+					dxgi->SetGPUThreadPriority(7); // Before the frames the engine draws behind it.
+				}
+
 				UINT token = 0;
 				ComPtr<IMFDXGIDeviceManager> manager;
 
@@ -255,22 +274,38 @@ namespace Engine
 				} closing{ player.Get() };
 
 				step = "the film file";
-				ComPtr<IStream> memory;
-				memory.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(film.data()), static_cast<UINT>(film.size())));
-				film = {};
 				ComPtr<IMFByteStream> stream;
+
+				if (film.empty())
+				{
+					media.OpenFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, file.c_str(), &stream);
+				}
+				else
+				{
+					ComPtr<IStream> memory;
+					memory.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(film.data()), static_cast<UINT>(film.size())));
+					film = {};
+
+					if (memory)
+					{
+						media.CreateByteStream(memory.Get(), &stream);
+					}
+				}
+
 				const BSTR name = SysAllocString(L"SwimEngine.mp4");
-				const bool opened = memory && SUCCEEDED(media.CreateByteStream(memory.Get(), &stream)) &&
-									SUCCEEDED(player->SetSourceFromByteStream(stream.Get(), name));
+				player->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC); // It gets ready while the window is made.
+				const bool opened = stream && SUCCEEDED(player->SetSourceFromByteStream(stream.Get(), name));
 				SysFreeString(name);
 
-				if (!opened || FAILED(player->SetVolume(volume)) || FAILED(player->Play()))
+				// It begins now, unheard: until its first picture there is a window too.
+				if (!opened || FAILED(player->SetVolume(0.0)) || FAILED(player->Play()))
 				{
 					return false;
 				}
 
+				const auto opening = Clock::now();
+
 				step = "the window's composition";
-				ComPtr<IDXGIDevice> dxgi;
 				ComPtr<IDXGIAdapter> adapter;
 				ComPtr<IDXGIFactory2> dxgiFactory;
 				ComPtr<IDCompositionDevice> composition;
@@ -279,6 +314,41 @@ namespace Engine
 				ComPtr<ID2D1Factory1> d2dFactory;
 				ComPtr<ID2D1Device> d2dDevice;
 				ComPtr<ID2D1DeviceContext> draw;
+				ComPtr<IDWriteFactory> write;
+				ComPtr<ID2D1SolidColorBrush> brush;
+
+				if (!dxgi || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory))) ||
+					FAILED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition))) || FAILED(composition->CreateVisual(&visual)) ||
+					FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2dFactory))) ||
+					FAILED(d2dFactory->CreateDevice(dxgi.Get(), &d2dDevice)) ||
+					FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &draw)))
+				{
+					return false;
+				}
+
+				DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(write.GetAddressOf()));
+				draw->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f), &brush);
+
+				// All of the above is done beside the engine's own first steps. Now it needs the window.
+				while (!shown)
+				{
+					if (quit)
+					{
+						return true;
+					}
+
+					Sleep(1);
+				}
+
+				const float early = std::chrono::duration<float>(Clock::now() - opening).count();
+				player->SetVolume(volume);
+
+				// The window took its time: from the beginning again.
+				if (player->GetCurrentTime() > 0.25)
+				{
+					player->SetCurrentTime(0.0);
+				}
+
 				SIZE size = ClientSize();
 				DXGI_SWAP_CHAIN_DESC1 desc{};
 				desc.Width = static_cast<UINT>(size.cx);
@@ -293,24 +363,14 @@ namespace Engine
 				ComPtr<IDXGISwapChain1> chain;
 
 				// Topmost: above the engine's own swapchain, which appears in the same window later.
-				if (FAILED(device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory))) ||
-					FAILED(dxgiFactory->CreateSwapChainForComposition(device.Get(), &desc, nullptr, &chain)) ||
-					FAILED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition))) ||
-					FAILED(composition->CreateTargetForHwnd(window, TRUE, &target)) || FAILED(composition->CreateVisual(&visual)) ||
-					FAILED(visual->SetContent(chain.Get())) || FAILED(target->SetRoot(visual.Get())) ||
-					FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2dFactory))) ||
-					FAILED(d2dFactory->CreateDevice(dxgi.Get(), &d2dDevice)) ||
-					FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &draw)))
+				if (FAILED(dxgiFactory->CreateSwapChainForComposition(device.Get(), &desc, nullptr, &chain)) ||
+					FAILED(composition->CreateTargetForHwnd(window, TRUE, &target)) || FAILED(visual->SetContent(chain.Get())) ||
+					FAILED(target->SetRoot(visual.Get())))
 				{
 					return false;
 				}
 
-				ComPtr<IDWriteFactory> write;
 				ComPtr<IDWriteTextFormat> format;
-				ComPtr<ID2D1SolidColorBrush> brush;
-				DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(write.GetAddressOf()));
-				draw->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f), &brush);
-
 				step = "";
 				ComPtr<ID3D11Texture2D> picture;
 				ComPtr<ID2D1Bitmap1> bitmap;
@@ -376,7 +436,12 @@ namespace Engine
 						firstPicture = pictures ? firstPicture : std::chrono::duration<float>(now - begin).count();
 						longestGap = pictures ? std::max(longestGap, std::chrono::duration<float>(now - lastPicture).count()) : 0.0f;
 						lastPicture = now;
-						++pictures;
+
+						if (++pictures == 1 && Logging::GetDebugLevel() >= 2)
+						{
+							Logging::WriteDeferred(Logging::Level::Debug, "[Engine] Startup film: the first picture " + std::to_string(firstPicture) +
+								" s after the window, begun " + std::to_string(early) + " s before it");
+						}
 					}
 
 					running = pictures >= 3; // Sound too, by then.
@@ -515,9 +580,11 @@ namespace Engine
 				return { std::max<LONG>(rect.right - rect.left, 8), std::max<LONG>(rect.bottom - rect.top, 8) };
 			}
 
-			HWND window;
-			std::vector<std::byte> film;
-			float volume;
+			std::filesystem::path file;
+			std::vector<std::byte> film; // Instead of the file.
+			HWND window = nullptr;		 // From here to volume: once `shown`.
+			float volume = 1.0f;
+			std::atomic<bool> shown{ false };
 			std::atomic<bool> running{ false };
 			std::atomic<bool> loaded{ false };
 			std::atomic<bool> skip{ false };
@@ -530,16 +597,9 @@ namespace Engine
 
 	} // namespace
 
-	std::unique_ptr<StartupFilm> StartupFilm::Play(StartupFilmDesc desc)
+	std::unique_ptr<StartupFilm> StartupFilm::Open(std::filesystem::path file, std::vector<std::byte> bytes)
 	{
-		if (!desc.Window.IsValid() || desc.Film.empty())
-		{
-			return nullptr;
-		}
-
-		auto film = std::make_unique<WindowsFilm>(static_cast<HWND>(desc.Window.Window), std::move(desc.Film), std::clamp(desc.Volume, 0.0f, 1.0f));
-		film->WaitUntilRunning();
-		return film;
+		return std::make_unique<WindowsFilm>(std::move(file), std::move(bytes));
 	}
 
 } // namespace Engine
@@ -549,7 +609,7 @@ namespace Engine
 namespace Engine
 {
 
-	std::unique_ptr<StartupFilm> StartupFilm::Play(StartupFilmDesc)
+	std::unique_ptr<StartupFilm> StartupFilm::Open(std::filesystem::path, std::vector<std::byte>)
 	{
 		return nullptr;
 	}

@@ -140,6 +140,9 @@ namespace Engine
 	// From the files of a cooked model (.sasset, what they need first, the model last). Any
 	// thread. Null with `error` when they cannot be used.
 	std::shared_ptr<PreparedModel> PrepareModel(
+		std::span<const std::span<const std::byte>> cooked, const ModelPreparation& preparation, std::string& error);
+
+	std::shared_ptr<PreparedModel> PrepareModel(
 		std::span<const std::vector<std::byte>> cooked, const ModelPreparation& preparation, std::string& error);
 
 	// The same of a model an asset system has already; its owner thread. Null: nothing to show.

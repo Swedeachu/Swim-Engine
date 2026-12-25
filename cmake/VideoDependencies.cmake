@@ -28,8 +28,10 @@ set(SWIM_MSYS2_URL "https://github.com/msys2/msys2-installer/releases/download/2
 	CACHE STRING "Pinned MSYS2 base archive the Windows FFmpeg build runs in")
 set(SWIM_MSYS2_SHA256 "bd267f65e3656706d5e3b27d4f7d6c498e8ee3a54fcc3be200b7079bfc01f74a" CACHE STRING "SHA256 of SWIM_MSYS2_URL")
 
-if(WIN32 AND DEFINED ENV{LOCALAPPDATA})
-	set(swim_default_dependency_cache "$ENV{LOCALAPPDATA}/SwimEngine/deps")
+# Not in %LOCALAPPDATA%: Windows keeps what a packaged app (from the Store, or an MSIX one) writes
+# there to that app alone, so a build made inside one names files that no other program can see.
+if(WIN32 AND DEFINED ENV{USERPROFILE})
+	set(swim_default_dependency_cache "$ENV{USERPROFILE}/.swim-engine/deps")
 elseif(DEFINED ENV{XDG_CACHE_HOME})
 	set(swim_default_dependency_cache "$ENV{XDG_CACHE_HOME}/swim-engine/deps")
 else()
@@ -38,6 +40,17 @@ endif()
 set(SWIM_DEPENDENCY_CACHE "${swim_default_dependency_cache}" CACHE PATH
 	"Per-user cache for slow-to-build dependencies (kept by clean builds)")
 file(TO_CMAKE_PATH "${SWIM_DEPENDENCY_CACHE}" SWIM_DEPENDENCY_CACHE_DIR)
+
+# Build trees configured before that moved: they follow, and FFmpeg is copied instead of built again.
+set(swim_old_dependency_cache "")
+if(WIN32 AND DEFINED ENV{LOCALAPPDATA})
+	file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}/SwimEngine/deps" swim_old_dependency_cache)
+	if(SWIM_DEPENDENCY_CACHE_DIR STREQUAL swim_old_dependency_cache)
+		set(SWIM_DEPENDENCY_CACHE "${swim_default_dependency_cache}" CACHE PATH
+			"Per-user cache for slow-to-build dependencies (kept by clean builds)" FORCE)
+		file(TO_CMAKE_PATH "${SWIM_DEPENDENCY_CACHE}" SWIM_DEPENDENCY_CACHE_DIR)
+	endif()
+endif()
 
 set(SWIM_FFMPEG_AVAILABLE OFF)
 set(SWIM_MEDIA_FOUNDATION_AVAILABLE OFF)
@@ -179,6 +192,15 @@ else()
 	# One configure at a time fills the cache (another tree configuring in parallel waits).
 	file(LOCK "${SWIM_DEPENDENCY_CACHE_DIR}/ffmpeg.lock" GUARD FILE TIMEOUT 7200 RESULT_VARIABLE lock_result)
 	swim_ffmpeg_valid("${SWIM_FFMPEG_CACHE_DIR}" valid)
+
+	if(NOT valid AND swim_old_dependency_cache)
+		get_filename_component(name "${SWIM_FFMPEG_CACHE_DIR}" NAME)
+		swim_ffmpeg_valid("${swim_old_dependency_cache}/${name}" old_valid)
+		if(old_valid)
+			file(COPY "${swim_old_dependency_cache}/${name}" DESTINATION "${SWIM_DEPENDENCY_CACHE_DIR}")
+			swim_ffmpeg_valid("${SWIM_FFMPEG_CACHE_DIR}" valid)
+		endif()
+	endif()
 
 	if(NOT valid AND FETCHCONTENT_FULLY_DISCONNECTED)
 		message(WARNING "Video export: no FFmpeg in ${SWIM_FFMPEG_CACHE_DIR} and this configure is disconnected "

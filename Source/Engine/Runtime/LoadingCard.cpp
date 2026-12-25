@@ -26,6 +26,7 @@ namespace Engine
 	{
 		if (std::exchange(serial, ui.GetSerial()) != ui.GetSerial())
 		{
+			up -= document ? 1 : 0;
 			view.reset();
 			document.reset();
 			shown = 0.0f; // The cover that was up went too.
@@ -65,6 +66,7 @@ namespace Engine
 			ui.SetSceneOpacity(1.0f);
 			view.reset();
 			document.reset();
+			--up;
 		}
 
 		time = 0.0f;
@@ -84,6 +86,7 @@ namespace Engine
 		Drop(ui);
 		key = std::move(wanted);
 		document = ui.CreateDocument();
+		++up;
 		UiStyle page;
 		page.Width = page.Height = UiLength::Percent(1.0f);
 		root = CreateStyledNode(*document, document->GetRoot(), page);

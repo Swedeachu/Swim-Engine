@@ -1,6 +1,7 @@
 #include "Engine/Systems/SceneFile/SceneContent.h"
 
 #include "Engine/Assets/AssetSystem.h"
+#include "Engine/Assets/SassetDecodedAsset.h"
 #include "Engine/Assets/SassetFormat.h"
 #include "Engine/Components/MeshRenderer.h"
 #include "Engine/Components/SceneShapes.h"
@@ -255,6 +256,23 @@ namespace Engine
 	CookedFiles SplitCooked(std::span<const std::byte> bytes)
 	{
 		CookedFiles result;
+		std::vector<std::span<const std::byte>> parts;
+		result.Error = SplitCooked(bytes, parts);
+
+		if (result.Error.empty())
+		{
+			for (const auto part : parts)
+			{
+				result.Files.emplace_back(part.begin(), part.end());
+			}
+		}
+
+		return result;
+	}
+
+	std::string SplitCooked(std::span<const std::byte> bytes, std::vector<std::span<const std::byte>>& files)
+	{
+		std::string failure;
 		std::size_t at = 0;
 		const auto number = [&]() -> std::uint64_t
 		{
@@ -262,7 +280,7 @@ namespace Engine
 
 			if (bytes.size() - at < 8)
 			{
-				result.Error = "a cooked file is cut off";
+				failure = "a cooked file is cut off";
 				return 0;
 			}
 
@@ -275,27 +293,21 @@ namespace Engine
 		};
 		const std::uint64_t count = number();
 
-		for (std::uint64_t i = 0; i < count && result.Error.empty(); ++i)
+		for (std::uint64_t i = 0; i < count && failure.empty(); ++i)
 		{
 			const std::uint64_t size = number();
 
 			if (size > bytes.size() - at)
 			{
-				result.Error = "a cooked file is cut off";
+				failure = "a cooked file is cut off";
 				break;
 			}
 
-			const auto part = bytes.subspan(at, static_cast<std::size_t>(size));
-			result.Files.emplace_back(part.begin(), part.end());
-			at += part.size();
+			files.push_back(bytes.subspan(at, static_cast<std::size_t>(size)));
+			at += static_cast<std::size_t>(size);
 		}
 
-		if (result.Error.empty() && result.Files.empty())
-		{
-			result.Error = "a cooked file is empty";
-		}
-
-		return result;
+		return failure.empty() && files.empty() ? "a cooked file is empty" : failure;
 	}
 
 	// --- Content ----------------------------------------------------------------------
@@ -378,9 +390,9 @@ namespace Engine
 
 		if (pack)
 		{
-			if (const auto bytes = pack->Read("Assets/" + std::string(assetPath)))
+			if (const auto stored = pack->Open("Assets/" + std::string(assetPath)))
 			{
-				return ReadFields(*bytes, reason); // Data assets are cooked.
+				return ReadFields(stored->Bytes, reason); // Data assets are cooked.
 			}
 		}
 		else
@@ -436,26 +448,47 @@ namespace Engine
 		{
 			try
 			{
-				if (pack)
+				// The files are used where they lie: in the pack, or as they were cooked.
+				std::optional<Swim::IO::PackData> stored;
+				std::vector<std::span<const std::byte>> parts;
+
+				if (!pack)
 				{
-					const auto bytes = pack->Read(GetCookedName(assetPath, use));
-					reading->Result = bytes ? SplitCooked(*bytes) : CookedFiles{ {}, assetPath + " is not in the game's pack" };
+					reading->Result = CookAsset(root, cooked, assetPath, use);
+					parts.assign(reading->Result.Files.begin(), reading->Result.Files.end());
+				}
+				else if ((stored = pack->Open(GetCookedName(assetPath, use))))
+				{
+					reading->Result.Error = SplitCooked(stored->Bytes, parts);
 				}
 				else
 				{
-					reading->Result = CookAsset(root, cooked, assetPath, use);
+					reading->Result.Error = assetPath + " is not in the game's pack";
 				}
 
-				if (use == CookUse::Model && reading->Result.Error.empty())
+				if (!reading->Result.Error.empty())
+				{
+				}
+				else if (use == CookUse::Model)
 				{
 					std::string failure;
-					reading->Prepared = PrepareModel(reading->Result.Files, preparation, failure);
-					reading->Result.Files.clear();
-					reading->Result.Error = reading->Prepared ? std::string() : assetPath + ": " + failure;
+					reading->Prepared = PrepareModel(parts, preparation, failure);
+					reading->Result = { {}, reading->Prepared ? std::string() : assetPath + ": " + failure };
 				}
-
-				if (use == CookUse::Sky && reading->Result.Error.empty())
+				else if (use != CookUse::Sky)
 				{
+					auto decoded = Swim::Assets::DecodeSasset(parts.back(), false);
+					const bool picture = decoded && std::holds_alternative<Swim::Assets::TextureAsset>(decoded.Decoded.Asset);
+					reading->Picture = picture ? std::make_shared<Swim::Assets::SassetDecodedAsset>(std::move(decoded.Decoded)) : nullptr;
+					reading->Result = { {}, picture ? std::string() : assetPath + ": " + (decoded ? "not a picture" : decoded.Error.Message) };
+				}
+				else
+				{
+					if (stored)
+					{
+						reading->Result.Files.assign(1, { parts.back().begin(), parts.back().end() });
+					}
+
 					const std::string failure = SplitSky(reading->Result, reading->Faces, reading->FaceSize);
 					reading->Result = { {}, failure.empty() ? std::string() : assetPath + ": " + failure };
 				}
@@ -522,8 +555,7 @@ namespace Engine
 
 		using Swim::Assets::TextureAsset;
 		const std::string name = prefix + key;
-		const auto& file = reading->Result.Files.back();
-		const auto hash = Swim::Assets::ParseSasset(file, false).Metadata.ContentHashValue;
+		const auto hash = reading->Picture->Metadata.ContentHashValue;
 		const auto before = render->Meshes->FindTexture(name);
 		MadePicture& made = MadePictures()[name];
 
@@ -537,26 +569,16 @@ namespace Engine
 			return true;
 		}
 
-		const auto loaded = Swim::Assets::LoadSasset(*assets, file, false);
-		const auto handle = loaded ? assets->Declare<TextureAsset>(loaded.Id) : Swim::Assets::AssetHandle<TextureAsset>{};
+		auto& asset = std::get<TextureAsset>(reading->Picture->Asset);
+		texture.Width = asset.Width;
+		texture.Height = asset.Height;
+		// The library's own copy: registering again under the name replaces what is shown.
+		texture.Handle = render->Meshes->RegisterTexture(name, std::move(asset));
+		made = { serial, texture.Handle, hash, texture.Width, texture.Height };
 
-		if (TextureAsset* asset = loaded ? assets->Resolve(handle) : nullptr)
+		if (UiLibrary* library = before && render->Ui ? render->Ui->GetLibrary() : nullptr)
 		{
-			texture.Width = asset->Width;
-			texture.Height = asset->Height;
-			// The library's own copy: registering again under the name replaces what is shown.
-			texture.Handle = render->Meshes->RegisterTexture(name, std::move(*asset));
-			assets->Unload(handle);
-			made = { serial, texture.Handle, hash, texture.Width, texture.Height };
-
-			if (UiLibrary* library = before && render->Ui ? render->Ui->GetLibrary() : nullptr)
-			{
-				library->Reload(key); // Interfaces ask for their pictures again.
-			}
-		}
-		else
-		{
-			std::cerr << "[Scene] " << key << ": " << loaded.Error.Message << '\n';
+			library->Reload(key); // Interfaces ask for their pictures again.
 		}
 
 		return true;

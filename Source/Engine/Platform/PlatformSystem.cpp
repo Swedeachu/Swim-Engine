@@ -22,7 +22,7 @@ namespace Swim::Platform
 
 		headless = desc.Headless;
 
-		SDL_InitFlags flags = SDL_INIT_EVENTS | SDL_INIT_GAMEPAD;
+		SDL_InitFlags flags = SDL_INIT_EVENTS | (desc.GamepadsLater ? 0u : SDL_INIT_GAMEPAD);
 		bool initializedSdl = false;
 
 		if (!headless)
@@ -62,6 +62,14 @@ namespace Swim::Platform
 		windowSystem = std::make_unique<WindowSystem>();
 		initialized = true;
 		return true;
+	}
+
+	void PlatformSystem::OpenGamepads()
+	{
+		if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+		{
+			std::cerr << "[Platform] No gamepads: " << SDL_GetError() << '\n';
+		}
 	}
 
 	void PlatformSystem::Shutdown()

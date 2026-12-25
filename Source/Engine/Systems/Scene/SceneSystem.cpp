@@ -291,6 +291,11 @@ namespace Engine
 			});
 	}
 
+	std::size_t SceneSystem::GetPendingContentCount() const
+	{
+		return services.Content ? services.Content->GetPendingCount() : 0;
+	}
+
 	const std::string& SceneSystem::GetLoadingText() const
 	{
 		static const std::string none;

@@ -165,7 +165,16 @@ namespace Swim::IO
 				return false;
 			}
 
-			std::memcpy(out, in, literals);
+			// A fixed size is a single move; most runs are this short.
+			if (literals <= 16 && inEnd - in >= 16 && outEnd - out >= 16)
+			{
+				std::memcpy(out, in, 16);
+			}
+			else
+			{
+				std::memcpy(out, in, literals);
+			}
+
 			in += literals;
 			out += literals;
 
@@ -195,12 +204,31 @@ namespace Swim::IO
 				return false;
 			}
 
-			// Byte by byte: matches may overlap their own output (runs).
 			const std::uint8_t* from = out - offset;
 
-			for (std::size_t k = 0; k < match; ++k)
+			// Whole steps that end past the match, where the output goes on: what they write too much is
+			// written again. A step must not be longer than the offset, or it would read its own output.
+			if (offset >= 16 && std::size_t(outEnd - out) >= match + 16)
 			{
-				out[k] = from[k];
+				for (std::size_t k = 0; k < match; k += 16)
+				{
+					std::memcpy(out + k, from + k, 16);
+				}
+			}
+			else if (offset >= 8 && std::size_t(outEnd - out) >= match + 8)
+			{
+				for (std::size_t k = 0; k < match; k += 8)
+				{
+					std::memcpy(out + k, from + k, 8);
+				}
+			}
+			else
+			{
+				// Byte by byte: matches may overlap their own output (runs).
+				for (std::size_t k = 0; k < match; ++k)
+				{
+					out[k] = from[k];
+				}
 			}
 
 			out += match;

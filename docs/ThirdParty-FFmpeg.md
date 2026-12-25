@@ -43,7 +43,8 @@ They are not fetched until that dependency is approved. Set `AMF_INCLUDE` to ena
 `cmake/VideoDependencies.cmake` finds FFmpeg in this order. Configure never fails over it: without FFmpeg, the export uses Media Foundation and PNG.
 
 1. **A folder you name.** `-DSWIM_FFMPEG_ROOT=<folder>` (with `include/` and `lib/`).
-2. **The per-user cache.** `%LOCALAPPDATA%/SwimEngine/deps/ffmpeg-<tag>-<script hash>-<platform>` (Linux: `~/.cache/swim-engine/deps`).
+2. **The per-user cache.** `%USERPROFILE%/.swim-engine/deps/ffmpeg-<tag>-<script hash>-<platform>` (Linux: `~/.cache/swim-engine/deps`).
+   - It is not in `%LOCALAPPDATA%`, because Windows hides what a packaged app writes there from every other program.
    - Clean builds do not delete it.
    - Any change to the pins or the build script changes the folder name, so it builds again.
 3. **The pinned prebuilt zip.** Used when `SWIM_FFMPEG_PREBUILT_URL` and `SWIM_FFMPEG_PREBUILT_SHA256` are set. Both are empty until an archive is published.

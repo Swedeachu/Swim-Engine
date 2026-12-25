@@ -89,15 +89,27 @@ namespace Swim::RhiVulkan
 
 		auto getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(Platform::Internal::GetVulkanInstanceProcAddress());
 
-		// Streamline wraps the whole function lookup, from before the instance exists: it is
-		// started once for the process and stays loaded (the device builder keeps the entry
-		// points it was first given). Static, not leaked: slShutdown has to run at exit, before
-		// its plugin libraries unload, or their teardown calls into unloaded code.
+		// Streamline wraps the whole function lookup, from before the instance exists: its library
+		// stays loaded for the process (the device builder keeps the entry points it was first
+		// given), started again when a later device wants features it was started without. Static,
+		// not leaked: slShutdown has to run at exit, before its plugin libraries unload, or their
+		// teardown calls into unloaded code.
 		if (desc.Upscalers)
 		{
-			static std::once_flag once;
+			static std::mutex guard;
 			static std::shared_ptr<RhiStreamline::Runtime> kept;
-			std::call_once(once, [&] { kept = RhiStreamline::Load(*log, RhiStreamline::Api::Vulkan); });
+			static std::uint32_t loaded = 0;
+			static bool tried = false;
+			const std::scoped_lock lock(guard);
+
+			// Not while another device uses it.
+			if (!tried || (kept && kept.use_count() == 1 && (desc.UpscalerFeatures & ~loaded) != 0u))
+			{
+				tried = true;
+				loaded |= desc.UpscalerFeatures;
+				kept.reset();
+				kept = RhiStreamline::Load(*log, RhiStreamline::Api::Vulkan, loaded);
+			}
 
 			if (kept)
 			{

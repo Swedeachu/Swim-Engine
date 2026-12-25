@@ -1,10 +1,11 @@
 #pragma once
 
+#include "Engine/Platform/MappedFile.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -38,6 +39,15 @@ namespace Swim::IO
 		PackCodec Codec = PackCodec::None;
 	};
 
+	// An entry's bytes: where they lie in the pack when they are stored as they are, else
+	// unpacked. Good for as long as this and the reader are.
+	struct PackData
+	{
+		std::span<const std::byte> Bytes;
+		std::unique_ptr<std::byte[]> Unpacked;
+	};
+
+	// Thread-safe: any number of threads read and unpack at once.
 	class PackReader
 	{
 
@@ -45,7 +55,8 @@ namespace Swim::IO
 		// A pack in memory that outlives the reader (embedded in the binary).
 		static std::shared_ptr<PackReader> FromMemory(std::span<const std::byte> bytes, std::string label, std::string* error = nullptr);
 
-		// A pack file: the table is read now, entries on demand.
+		// A pack file: the table is read now, entries on demand. The file is mapped, so an entry is
+		// unpacked straight from the system's file cache.
 		static std::shared_ptr<PackReader> FromFile(const std::filesystem::path& path, std::string* error = nullptr);
 
 		const std::string& GetLabel() const { return label; }
@@ -55,15 +66,19 @@ namespace Swim::IO
 		const PackEntry* Find(std::string_view name) const;
 
 		// The entry's bytes, decompressed. Empty optional when it is missing or corrupt.
+		std::optional<PackData> Open(std::string_view name) const;
+
+		// The same as a copy of its own.
 		std::optional<std::vector<std::byte>> Read(std::string_view name) const;
 
 	  private:
-		bool Parse(std::span<const std::byte> header, std::string* error);
+		bool Parse(std::string* error);
+
+		std::span<const std::byte> GetStored(const PackEntry& entry) const;
 
 		std::string label;
-		std::span<const std::byte> memory; // Empty for file packs.
-		std::filesystem::path file;
-		mutable std::mutex fileMutex;
+		Swim::Platform::MappedFile file; // Not open for a pack in memory.
+		std::span<const std::byte> memory;
 		std::vector<PackEntry> entries; // Sorted by name.
 	};
 

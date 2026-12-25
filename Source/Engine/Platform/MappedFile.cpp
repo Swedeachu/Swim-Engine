@@ -173,6 +173,24 @@ namespace Swim::Platform
 		impl->Size = 0;
 	}
 
+	void MappedFile::WillNeed(std::span<const std::byte> part)
+	{
+		if (part.empty())
+		{
+			return;
+		}
+
+	#if defined(_WIN32)
+		WIN32_MEMORY_RANGE_ENTRY range{ const_cast<std::byte*>(part.data()), part.size() };
+		PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
+	#else
+		const auto page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
+		const auto begin = reinterpret_cast<std::uintptr_t>(part.data());
+		const std::uintptr_t from = begin / page * page;
+		madvise(reinterpret_cast<void*>(from), static_cast<size_t>(begin + part.size() - from), MADV_WILLNEED);
+	#endif
+	}
+
 	bool MappedFile::IsOpen() const
 	{
 		if (!impl)

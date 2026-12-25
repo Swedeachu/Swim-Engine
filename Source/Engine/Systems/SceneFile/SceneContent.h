@@ -25,6 +25,7 @@
 namespace Swim::Assets
 {
 
+	struct SassetDecodedAsset;
 	class AssetSystem;
 
 }
@@ -132,6 +133,9 @@ namespace Engine
 	std::vector<std::byte> JoinCooked(const CookedFiles& files);
 
 	CookedFiles SplitCooked(std::span<const std::byte> bytes);
+
+	// The same without copies: the files are parts of `bytes`. Returns why there are none.
+	std::string SplitCooked(std::span<const std::byte> bytes, std::vector<std::span<const std::byte>>& files);
 
 	// One node of a model file that holds several things for code to place: a car's wheel, a
 	// goal's net, one of a crowd's bodies.
@@ -293,6 +297,7 @@ namespace Engine
 		{
 			CookedFiles Result;
 			std::shared_ptr<PreparedModel> Prepared;
+			std::shared_ptr<Swim::Assets::SassetDecodedAsset> Picture;
 			std::array<std::vector<std::byte>, 6> Faces; // Of a sky.
 			std::uint32_t FaceSize = 0;
 			std::atomic<bool> Done = false;

@@ -64,6 +64,8 @@ function(swim_sdk_find_engine_libraries result)
 			# What the engine's build made is named from its folder; the rest are the system's.
 			if(NOT library MATCHES "^-" AND EXISTS "${SWIM_SDK_BUILD_FOLDER}/${library}")
 				cmake_path(ABSOLUTE_PATH library BASE_DIRECTORY "${SWIM_SDK_BUILD_FOLDER}" NORMALIZE)
+			elseif(IS_ABSOLUTE "${library}" AND NOT EXISTS "${library}")
+				message(FATAL_ERROR "The engine was built with ${library}, which is not there (any more). Configure and build the engine again.")
 			endif()
 			list(APPEND libraries "${library}")
 		endforeach()

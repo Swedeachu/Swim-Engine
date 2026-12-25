@@ -12,7 +12,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $Build) {
-    $Cache = Join-Path $env:LOCALAPPDATA "SwimEngine/deps"
+    $Cache = Join-Path $env:USERPROFILE ".swim-engine/deps"
     $Found = Get-ChildItem -Path $Cache -Directory -Filter "ffmpeg-*-windows-x64-msvc" -ErrorAction SilentlyContinue |
         Where-Object { Test-Path (Join-Path $_.FullName "lib/avcodec.lib") } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1

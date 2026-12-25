@@ -50,11 +50,19 @@ the sound, as `SwimIntro.h` does.
 `Engine/Runtime/StartupFilm` plays the film over the engine's window from its own thread and graphics
 device, so it runs while the main thread creates devices and loads plugins.
 
-- It starts as soon as the window shows. When loading is done it says "Click to skip"; a click, key
+- `SwimEngine::Start` opens the film before anything else (`StartupFilm::Open`: its libraries, its file, the
+  first pictures, on its own thread), so that it plays as soon as there is a window. When loading is done it says "Click to skip"; a click, key
   or gamepad button then fades it out. Untouched, it plays to its end. If loading takes longer than
   the film, it holds on black with "Loading".
-- Loading starts once the film's first pictures are on the screen, at most four seconds later.
-- The engine's first frame waits for the film to end, and the black lifts once frames are drawn.
+- Physics, jobs and packs load beside it. The graphics driver and the upscalers wait for the film's first
+  pictures (at most four seconds): Windows loads one library at a time, and theirs take the longest.
+- The first frames run behind the film, without input or sound: the first scene loads, and a game's own
+  loading cards come and go. Once nothing is left to load the game stands still until the film ends or
+  is skipped, and the black lifts once frames are drawn (`SwimEngine::GuideStartupFilm`).
+- Only the upscaler parts the settings used last are loaded at the start (`engine_upscaler_features`, saved
+  by the engine). Others load when they are first switched on; the device is made again for that.
+- `SWIM_DEBUG_LOG_LEVEL=2` logs `[Engine] Start:` lines with where the time goes. `--hidden --intro=on` plays all of
+  it in a window that is never shown.
 - `--intro=off` leaves it out, `--intro=<file>` plays another film. The saved setting
   `engine_startup_film` turns it off for good. Its volume is the setting named by
   `EngineConfig::StartupFilmVolume`: `audio_volume_master` unless the application names its own, as

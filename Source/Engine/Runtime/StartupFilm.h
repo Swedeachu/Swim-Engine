@@ -3,6 +3,7 @@
 #include "Engine/Platform/PlatformTypes.h"
 
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,7 +14,6 @@ namespace Engine
 	struct StartupFilmDesc
 	{
 		Swim::Platform::NativeWindowHandle Window;
-		std::vector<std::byte> Film; // A whole MP4 (H.264, AAC).
 		float Volume = 1.0f;		 // 0..1.
 		// The window's size in pixels and in the desktop's units (Linux; Windows asks the window).
 		int Width = 0;
@@ -27,7 +27,8 @@ namespace Engine
 	//
 	// It plays from a thread and graphics device of its own, composed above whatever the window
 	// shows, so it needs nothing of the engine and runs smoothly while the main thread is busy
-	// creating devices. The engine reports its progress:
+	// creating devices. It is opened before there is a window (Open), so that it starts at once when
+	// there is one (Show). The engine reports its progress:
 	//
 	//	 SetLoaded()  loading is over: the film may be skipped (a hint says so), and it ends by itself;
 	//	 Skip()       fade to black (ignored until loaded);
@@ -42,6 +43,19 @@ namespace Engine
 	  public:
 		virtual ~StartupFilm() = default;
 
+		// Plays on this window, from now on or as soon as it can. Once.
+		virtual void Show(StartupFilmDesc desc) = 0;
+
+		// Its pictures are on the screen, and it needs nothing more to be loaded. Any thread.
+		virtual bool IsRunning() const = 0;
+
+		// Until it is running, or cannot play (IsGone): at most a few seconds. The window's thread.
+		virtual void WaitUntilRunning() const = 0;
+
+		// It is not wanted after all. Returns at once; what it had begun ends by itself, or as it is
+		// destroyed.
+		virtual void Cancel() = 0;
+
 		virtual void SetLoaded() = 0;
 
 		virtual void Skip() = 0;
@@ -55,8 +69,9 @@ namespace Engine
 		// The window changed size.
 		virtual void SetSize(int width, int height, int logicalWidth, int logicalHeight) = 0;
 
-		// Starts at once. Null where there is no player (macOS, or Linux built without FFmpeg).
-		static std::unique_ptr<StartupFilm> Play(StartupFilmDesc desc);
+		// An MP4 (H.264, AAC): a file, or all of its bytes. Loads the player and opens the film on a
+		// thread of its own. Null where there is no player (macOS, or Linux built without FFmpeg).
+		static std::unique_ptr<StartupFilm> Open(std::filesystem::path file, std::vector<std::byte> bytes = {});
 	};
 
 } // namespace Engine

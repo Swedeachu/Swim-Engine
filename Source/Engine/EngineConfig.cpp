@@ -190,6 +190,12 @@ namespace Engine
 				{
 					config.Window.Activate = false;
 				} },
+			{ "--hidden",
+				[](EngineConfig& config)
+				{
+					config.Window.Hidden = true;
+					config.Window.Activate = false;
+				} },
 			{ "--no-vsync",
 				[](EngineConfig& config)
 				{
@@ -752,6 +758,7 @@ namespace Engine
 			<< "  --width=<px> --height=<px>          Window size (or --size=<W>x<H>)\n"
 			<< "  --display=<n|primary>               Monitor to open on, numbered from 1\n"
 			<< "  --no-activate                       Open the window without taking focus\n"
+			<< "  --hidden                            Never show the window (measuring a start: with --intro=on, its film too)\n"
 			<< "  --input=<all|none>                  none: ignore OS keyboard and mouse, never capture the cursor\n"
 			<< "  --vsync=on|off, --no-vsync          Present with/without vsync\n"
 			<< "  --audio=device|null|off             Audio output (null: no device, voices still advance)\n"

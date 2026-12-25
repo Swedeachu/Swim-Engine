@@ -133,6 +133,9 @@ namespace Engine
 
 		// How long a frame may spend on what the active scene still has to load. With 0 (the
 		// default, for tools and tests) all of it is done at the start of the next frame.
+		// What the project's content still reads (SceneContent::GetPendingCount).
+		std::size_t GetPendingContentCount() const;
+
 		void SetLoadingBudget(double seconds) { loadingBudget = seconds; }
 
 		bool IsLoading() const { return activeScene && !activeScene->GetLoader().IsDone(); }

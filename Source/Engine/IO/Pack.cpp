@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
+#include <mutex>
 #include <shared_mutex>
 
 namespace Swim::IO
@@ -36,10 +36,8 @@ namespace Swim::IO
 			return true;
 		}
 
-		bool Decode(const PackEntry& entry, std::span<const std::byte> stored, std::vector<std::byte>& out)
+		bool Decode(const PackEntry& entry, std::span<const std::byte> stored, std::span<std::byte> out)
 		{
-			out.resize(static_cast<std::size_t>(entry.RawSize));
-
 			if (entry.Codec == PackCodec::None)
 			{
 				if (stored.size() != out.size())
@@ -47,7 +45,11 @@ namespace Swim::IO
 					return false;
 				}
 
-				std::memcpy(out.data(), stored.data(), stored.size());
+				if (!stored.empty())
+				{
+					std::memcpy(out.data(), stored.data(), stored.size());
+				}
+
 				return true;
 			}
 
@@ -68,8 +70,9 @@ namespace Swim::IO
 
 	} // namespace
 
-	bool PackReader::Parse(std::span<const std::byte> bytes, std::string* error)
+	bool PackReader::Parse(std::string* error)
 	{
+		const std::span<const std::byte> bytes = memory;
 		const auto fail = [&](const std::string& reason)
 		{
 			if (error)
@@ -99,31 +102,16 @@ namespace Swim::IO
 			return fail("pack version " + std::to_string(version) + " (this build reads " + std::to_string(Version) + ")");
 		}
 
-		std::vector<std::byte> fileTable;
-		std::span<const std::byte> table;
-
-		if (!memory.empty())
+		if (tableOffset > bytes.size() || tableSize > bytes.size() - tableOffset)
 		{
-			if (tableOffset > memory.size() || tableSize > memory.size() - tableOffset)
-			{
-				return fail("truncated");
-			}
-
-			table = memory.subspan(static_cast<std::size_t>(tableOffset), static_cast<std::size_t>(tableSize));
+			return fail("truncated");
 		}
-		else
+
+		const auto table = bytes.subspan(static_cast<std::size_t>(tableOffset), static_cast<std::size_t>(tableSize));
+
+		if (count > table.size() / (sizeof(std::uint32_t) * 2 + sizeof(std::uint64_t) * 3))
 		{
-			std::ifstream stream(file, std::ios::binary);
-			fileTable.resize(static_cast<std::size_t>(tableSize));
-			stream.seekg(static_cast<std::streamoff>(tableOffset));
-			stream.read(reinterpret_cast<char*>(fileTable.data()), static_cast<std::streamsize>(fileTable.size()));
-
-			if (!stream)
-			{
-				return fail("truncated");
-			}
-
-			table = fileTable;
+			return fail("bad table");
 		}
 
 		entries.clear();
@@ -152,7 +140,7 @@ namespace Swim::IO
 
 			entry.Codec = static_cast<PackCodec>(codec);
 
-			if (entry.Offset + entry.StoredSize > tableOffset || entry.Offset < HeaderSize)
+			if (entry.Offset < HeaderSize || entry.Offset > tableOffset || entry.StoredSize > tableOffset - entry.Offset)
 			{
 				return fail("entry " + entry.Name + " out of range");
 			}
@@ -173,19 +161,15 @@ namespace Swim::IO
 		auto reader = std::make_shared<PackReader>();
 		reader->label = std::move(label);
 		reader->memory = bytes;
-		return reader->Parse(bytes, error) ? reader : nullptr;
+		return reader->Parse(error) ? reader : nullptr;
 	}
 
 	std::shared_ptr<PackReader> PackReader::FromFile(const std::filesystem::path& path, std::string* error)
 	{
 		auto reader = std::make_shared<PackReader>();
 		reader->label = path.string();
-		reader->file = path;
-		std::ifstream stream(path, std::ios::binary);
-		std::vector<std::byte> header(HeaderSize);
-		stream.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
 
-		if (!stream)
+		if (!reader->file.OpenReadOnly(path))
 		{
 			if (error)
 			{
@@ -195,7 +179,8 @@ namespace Swim::IO
 			return nullptr;
 		}
 
-		return reader->Parse(header, error) ? reader : nullptr;
+		reader->memory = reader->file.Bytes();
+		return reader->Parse(error) ? reader : nullptr;
 	}
 
 	const PackEntry* PackReader::Find(std::string_view name) const
@@ -208,7 +193,20 @@ namespace Swim::IO
 		return it != entries.end() && it->Name == name ? &*it : nullptr;
 	}
 
-	std::optional<std::vector<std::byte>> PackReader::Read(std::string_view name) const
+	std::span<const std::byte> PackReader::GetStored(const PackEntry& entry) const
+	{
+		const auto stored = memory.subspan(static_cast<std::size_t>(entry.Offset), static_cast<std::size_t>(entry.StoredSize));
+
+		// Small ones are a page or two: not worth the call.
+		if (file.IsOpen() && stored.size() > 65536)
+		{
+			Swim::Platform::MappedFile::WillNeed(stored);
+		}
+
+		return stored;
+	}
+
+	std::optional<PackData> PackReader::Open(std::string_view name) const
 	{
 		const PackEntry* entry = Find(name);
 
@@ -217,38 +215,38 @@ namespace Swim::IO
 			return std::nullopt;
 		}
 
-		std::vector<std::byte> out;
+		const auto stored = GetStored(*entry);
 
-		if (!memory.empty())
+		if (entry->Codec == PackCodec::None)
 		{
-			if (!Decode(*entry, memory.subspan(static_cast<std::size_t>(entry->Offset), static_cast<std::size_t>(entry->StoredSize)), out))
-			{
-				return std::nullopt;
-			}
-
-			return out;
+			return stored.size() == entry->RawSize ? std::optional(PackData{ stored, nullptr }) : std::nullopt;
 		}
 
-		std::vector<std::byte> stored(static_cast<std::size_t>(entry->StoredSize));
-
-		{
-			std::lock_guard lock(fileMutex);
-			std::ifstream stream(file, std::ios::binary);
-			stream.seekg(static_cast<std::streamoff>(entry->Offset));
-			stream.read(reinterpret_cast<char*>(stored.data()), static_cast<std::streamsize>(stored.size()));
-
-			if (!stream)
-			{
-				return std::nullopt;
-			}
-		}
-
-		if (!Decode(*entry, stored, out))
+		// No format unpacks to more than this many times its size: a damaged table asks for no memory.
+		if (entry->RawSize / 256 > entry->StoredSize)
 		{
 			return std::nullopt;
 		}
 
-		return out;
+		PackData data;
+		const auto size = static_cast<std::size_t>(entry->RawSize);
+		data.Unpacked = std::make_unique_for_overwrite<std::byte[]>(size);
+		const std::span<std::byte> out{ data.Unpacked.get(), size };
+		data.Bytes = out;
+		return Decode(*entry, stored, out) ? std::optional(std::move(data)) : std::nullopt;
+	}
+
+	std::optional<std::vector<std::byte>> PackReader::Read(std::string_view name) const
+	{
+		const PackEntry* entry = Find(name);
+
+		if (!entry || entry->RawSize / 256 > entry->StoredSize)
+		{
+			return std::nullopt;
+		}
+
+		std::vector<std::byte> bytes(static_cast<std::size_t>(entry->RawSize));
+		return Decode(*entry, GetStored(*entry), bytes) ? std::optional(std::move(bytes)) : std::nullopt;
 	}
 
 	void PackWriter::Add(std::string name, std::span<const std::byte> bytes, bool compress)

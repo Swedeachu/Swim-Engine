@@ -38,6 +38,10 @@ namespace Swim::Platform
 
 		std::span<const std::byte> Bytes() const { return { Data(), Size() }; }
 
+		// A part of it is about to be read whole: the system fetches it in large pieces, instead of
+		// page by page as each is touched. Returns at once. Any thread.
+		static void WillNeed(std::span<const std::byte> part);
+
 	private:
 
 		struct Impl;
