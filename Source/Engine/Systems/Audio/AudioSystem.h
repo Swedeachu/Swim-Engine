@@ -198,6 +198,8 @@ namespace Engine
 		std::filesystem::path AssetRoot;
 	};
 
+	class ProjectFiles;
+
 	// Playback, 3D sound, buses, sound groups and events over a backend running on its
 	// own threads. Every call is main-thread only and never blocks on decoding or the
 	// device: requests go through a lock-free queue to the audio thread, and finished and
@@ -229,6 +231,12 @@ namespace Engine
 
 		bool IsRootMounted(std::string_view name) const;
 
+		// The open game project, or the pack of an exported one: a relative path is looked for in
+		// its Assets first, then under AssetRoot. Sounds asked for by path from now on are of the
+		// new one. Null: none.
+		void SetProjectFiles(std::shared_ptr<const ProjectFiles> files);
+
+		// A sound in a pack has a path only this system can open.
 		std::filesystem::path ResolvePath(std::string_view path) const;
 
 		// Registers a file (no IO until it plays). The same path returns the same handle.
@@ -249,6 +257,9 @@ namespace Engine
 		void StopBus(BusHandle bus, float fadeSeconds = 0.0f);
 
 		void SetPaused(VoiceHandle voice, bool paused);
+
+		// Everything stands still where it is, and goes on from there (a tool that holds the game).
+		void SetHeld(bool held);
 
 		void SetVolume(VoiceHandle voice, float volume, float fadeSeconds = 0.0f);
 

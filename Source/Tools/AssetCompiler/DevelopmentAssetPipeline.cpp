@@ -6,18 +6,24 @@
 #include "Tools/AssetCompiler/GltfImporter.h"
 #include "Tools/AssetCompiler/MeshOptimizer.h"
 #include "Tools/AssetCompiler/SassetWriter.h"
+#include "Tools/AssetCompiler/SourceImageTextureCompiler.h"
 #include "Tools/AssetCompiler/StaticModelCompiler.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -92,6 +98,14 @@ namespace Swim::AssetCompiler
 		{
 			std::ifstream file(path, std::ios::binary | std::ios::ate);
 
+			// Another program may be moving a fresh file here (WriteFileReplace): over in a moment.
+			for (int attempt = 0; !file && errno != ENOENT && attempt < 100; ++attempt)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				file.clear();
+				file.open(path, std::ios::binary | std::ios::ate);
+			}
+
 			if (!file)
 			{
 				throw std::runtime_error("failed to open file: " + path.string());
@@ -137,6 +151,8 @@ namespace Swim::AssetCompiler
 			return cookedRoot / relative;
 		}
 
+		// Two programs may cook the same file at once (the editor and a game it started), or one
+		// may be reading it: each writes a file of its own beside it and moves that over the old one.
 		bool WriteFileReplace(const std::filesystem::path& path, std::span<const std::byte> bytes)
 		{
 			std::error_code error;
@@ -147,29 +163,20 @@ namespace Swim::AssetCompiler
 				return false;
 			}
 
+			static const std::uint32_t process = std::random_device{}();
+			static std::atomic<std::uint32_t> written = 0;
 			std::filesystem::path temporary = path;
-			temporary += ".new";
-			std::filesystem::path backup = path;
-			backup += ".old";
-			std::filesystem::remove(temporary, error);
-			error.clear();
-			std::filesystem::remove(backup, error);
-			error.clear();
+			temporary += "." + std::to_string(process) + "-" + std::to_string(++written) + ".new";
 
 			{
 				std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-
-				if (!file)
-				{
-					return false;
-				}
 
 				if (!bytes.empty())
 				{
 					file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 				}
 
-				file.flush();
+				file.close();
 
 				if (!file)
 				{
@@ -178,41 +185,22 @@ namespace Swim::AssetCompiler
 				}
 			}
 
-			const bool destinationExists = std::filesystem::is_regular_file(path, error) && !error;
-			error.clear();
-
-			if (destinationExists)
+			// Windows refuses the move while somebody reads the old file: that is over in a moment.
+			for (int attempt = 0; attempt < 100; ++attempt)
 			{
-				std::filesystem::rename(path, backup, error);
+				std::filesystem::rename(temporary, path, error);
 
-				if (error)
+				if (!error)
 				{
-					std::filesystem::remove(temporary, error);
-					return false;
-				}
-			}
-
-			std::filesystem::rename(temporary, path, error);
-
-			if (error)
-			{
-				std::error_code cleanupError;
-				std::filesystem::remove(temporary, cleanupError);
-
-				if (destinationExists)
-				{
-					std::filesystem::rename(backup, path, cleanupError);
+					return true;
 				}
 
-				return false;
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
 			}
 
-			if (destinationExists)
-			{
-				std::filesystem::remove(backup, error);
-			}
-
-			return true;
+			std::error_code ignored;
+			std::filesystem::remove(temporary, ignored);
+			return false;
 		}
 
 		std::filesystem::path CanonicalDependencyPath(
@@ -600,6 +588,238 @@ namespace Swim::AssetCompiler
 			return true;
 		}
 
+		// The cooked root of a source, cooked now unless it is current. Nothing: result says why.
+		std::optional<std::filesystem::path> CookOne(const std::filesystem::path& source, const std::filesystem::path& assetRoot,
+			const std::filesystem::path& cookedRoot, const std::string& logicalPrefix, CookedFileCache& files,
+			DevelopmentAssetBootstrapResult& result)
+		{
+			const GltfImporter importer;
+			const MeshOptimizer optimizer;
+			const StaticModelCompiler compiler;
+			CookInspection inspection;
+
+			try
+			{
+				inspection = InspectCooked(assetRoot, cookedRoot, source);
+			}
+			catch (const std::exception& inspectError)
+			{
+				result.Errors.push_back({ DevelopmentAssetErrorStage::Inspect, source, inspectError.what() });
+				inspection.RootSasset = RootCookedPath(assetRoot, cookedRoot, source);
+			}
+
+			if (inspection.Current)
+			{
+				++result.Stats.SourcesCurrent;
+				files.merge(inspection.Files);
+				return inspection.RootSasset;
+			}
+
+			const GltfImportResult imported = importer.Import(source);
+
+			if (!imported)
+			{
+				if (imported.Error.Code == GltfImportErrorCode::UnsupportedFeature)
+				{
+					++result.Stats.SourcesSkippedUnsupported;
+					return std::nullopt;
+				}
+
+				result.Errors.push_back({ DevelopmentAssetErrorStage::Import, source, imported.Error.Message });
+				return std::nullopt;
+			}
+
+			IntermediateModel optimizedModel = imported.Model;
+			const MeshOptimizationResult optimized = optimizer.Optimize(optimizedModel);
+
+			if (!optimized)
+			{
+				result.Errors.push_back({ DevelopmentAssetErrorStage::Optimize, source, optimized.Error.Message });
+				return std::nullopt;
+			}
+
+			std::vector<Swim::Assets::SassetSourceDependency> sourceDependencies;
+
+			try
+			{
+				sourceDependencies = BuildSourceDependencies(assetRoot, source, optimizedModel);
+			}
+			catch (const std::exception& dependencyError)
+			{
+				result.Errors.push_back({ DevelopmentAssetErrorStage::Compile, source, dependencyError.what() });
+				return std::nullopt;
+			}
+
+			const std::string sourceLogicalPath = logicalPrefix + CanonicalDependencyPath(assetRoot, source).generic_string();
+			const StaticModelCompileResult compiled = compiler.Compile(optimizedModel, sourceLogicalPath, std::move(sourceDependencies));
+
+			if (!compiled)
+			{
+				result.Errors.push_back({ DevelopmentAssetErrorStage::Compile, source, compiled.Error.Message });
+				return std::nullopt;
+			}
+
+			if (!PublishCookedAssets(inspection.RootSasset, cookedRoot, compiled))
+			{
+				result.Errors.push_back({ DevelopmentAssetErrorStage::Publish, source, "failed to publish one or more cooked .sasset files" });
+				return std::nullopt;
+			}
+
+			++result.Stats.SourcesCooked;
+			result.Stats.MeshLodLevels += compiled.Stats.LodLevels;
+			if (!compiled.Assets.empty())
+			{
+				// The fresh cook's sources are current: stamp them so the next start skips hashing.
+				const auto rootBytes = ReadFile(inspection.RootSasset);
+				const auto rootParsed = Swim::Assets::ParseSasset(rootBytes, false);
+
+				if (rootParsed)
+				{
+					WriteSourceStamp(assetRoot, inspection.RootSasset, rootParsed.Metadata.SourceDependencies, rootParsed.Metadata.SourceHash);
+				}
+			}
+
+			return inspection.RootSasset;
+		}
+
+		// The files of a cooked model, what each needs before it.
+		bool CollectGraph(const std::filesystem::path& path, const std::filesystem::path& cookedRoot,
+			std::unordered_set<Swim::Assets::AssetId>& seen, CookedFileCache& files, std::vector<std::vector<std::byte>>& out, std::string& error)
+		{
+			std::vector<std::byte> bytes;
+
+			if (const auto cached = files.find(path.string()); cached != files.end())
+			{
+				bytes = std::move(cached->second);
+				files.erase(cached);
+			}
+			else
+			{
+				bytes = ReadFile(path);
+			}
+
+			const auto parsed = Swim::Assets::ParseSasset(bytes, VerifyCookedHashes());
+
+			if (!parsed)
+			{
+				error = parsed.Error.Message;
+				return false;
+			}
+
+			if (!seen.insert(parsed.Metadata.Id).second)
+			{
+				return true;
+			}
+
+			for (const Swim::Assets::AssetId dependency : parsed.Metadata.Dependencies)
+			{
+				if (!CollectGraph(ObjectPath(cookedRoot, dependency), cookedRoot, seen, files, out, error))
+				{
+					return false;
+				}
+			}
+
+			out.push_back(std::move(bytes));
+			return true;
+		}
+
+	}
+
+	CookedSource CookModelSource(const std::filesystem::path& source, const std::filesystem::path& assetRoot,
+		const std::filesystem::path& cookedRoot, const std::string& logicalPrefix)
+	{
+		CookedSource cooked;
+
+		try
+		{
+			DevelopmentAssetBootstrapResult result;
+			CookedFileCache files;
+			const auto root = CookOne(source, assetRoot, cookedRoot, logicalPrefix, files, result);
+
+			if (!root)
+			{
+				cooked.Error = result.Errors.empty() ? "it uses a part of glTF the importer does not know" : result.Errors.front().Message;
+				return cooked;
+			}
+
+			std::unordered_set<Swim::Assets::AssetId> seen;
+			CollectGraph(*root, cookedRoot, seen, files, cooked.Files, cooked.Error);
+		}
+		catch (const std::exception& error)
+		{
+			cooked.Error = error.what();
+		}
+
+		return cooked;
+	}
+
+	CookedSource CookTextureSource(const std::filesystem::path& source, const std::filesystem::path& cookedFile, const std::string& logicalPath,
+		const TextureCooking& cooking)
+	{
+		CookedSource cooked;
+
+		try
+		{
+			const auto bytes = ReadFile(source);
+			const std::string settings = "texture 1 " + std::to_string(static_cast<int>(cooking.ColorSpace)) + " " + std::to_string(static_cast<int>(cooking.Semantic)) +
+				(cooking.AlphaCoverageCutoff > 0.0f ? " covers " + std::to_string(cooking.AlphaCoverageCutoff) : std::string()) + (cooking.Plain ? " plain" : "");
+			const auto profile = Swim::Assets::ComputeContentHash(std::as_bytes(std::span(settings)));
+			const auto hash = Swim::Assets::ComputeContentHash(bytes);
+			std::error_code code;
+
+			if (std::filesystem::is_regular_file(cookedFile, code))
+			{
+				auto old = ReadFile(cookedFile);
+				const auto parsed = Swim::Assets::ParseSasset(old, VerifyCookedHashes());
+
+				if (parsed && parsed.Metadata.SourceHash == hash && parsed.Metadata.CompilerProfileHash == profile)
+				{
+					cooked.Files.push_back(std::move(old));
+					return cooked;
+				}
+			}
+
+			auto compiled = CompileSourceImageTexture(bytes, DetectSourceImageMimeType(bytes), cooking.ColorSpace, cooking.Semantic,
+				cooking.Plain ? CookedTextureEncoding::Rgba8 : CookedTextureEncoding::Bc7, cooking.AlphaCoverageCutoff);
+
+			if (!compiled)
+			{
+				cooked.Error = compiled.Error.Message;
+				return cooked;
+			}
+
+			if (cooking.Plain)
+			{
+				auto& payload = compiled.Asset.Payloads.front();
+				payload.Mips.resize(1);
+				payload.Bytes.resize(static_cast<std::size_t>(payload.Mips.front().SizeBytes));
+			}
+
+			SassetBuildInput input;
+			input.Type = Swim::Assets::SassetAssetType::Texture;
+			Swim::Assets::AssetDatabase ids;
+			input.LogicalPath = Swim::Assets::NormalizeAssetPath(logicalPath);
+			input.Id = ids.GetOrCreate(input.LogicalPath);
+			input.CompilerProfileHash = profile;
+			input.SourceHash = hash;
+			input.Payload = SerializeAssetPayload(compiled.Asset);
+			auto built = BuildSasset(input);
+
+			if (!built)
+			{
+				cooked.Error = built.Error.Message;
+				return cooked;
+			}
+
+			WriteFileReplace(cookedFile, built.Bytes); // Not written: cooked again next time.
+			cooked.Files.push_back(std::move(built.Bytes));
+		}
+		catch (const std::exception& error)
+		{
+			cooked.Error = error.what();
+		}
+
+		return cooked;
 	}
 
 	DevelopmentAssetBootstrapResult RunDevelopmentAssetBootstrap(
@@ -649,98 +869,14 @@ namespace Swim::AssetCompiler
 		std::sort(sources.begin(), sources.end());
 		result.Stats.SourcesDiscovered = sources.size();
 
-		GltfImporter importer;
-		MeshOptimizer optimizer;
-		StaticModelCompiler compiler;
 		std::vector<std::filesystem::path> rootsToLoad;
 		CookedFileCache files; // What the inspections read, handed to the load.
 
 		for (const std::filesystem::path& source : sources)
 		{
-			CookInspection inspection;
-
-			try
+			if (auto root = CookOne(source, assetRoot, cookedRoot, {}, files, result))
 			{
-				inspection = InspectCooked(assetRoot, cookedRoot, source);
-			}
-			catch (const std::exception& inspectError)
-			{
-				result.Errors.push_back({ DevelopmentAssetErrorStage::Inspect, source, inspectError.what() });
-				inspection.RootSasset = RootCookedPath(assetRoot, cookedRoot, source);
-			}
-
-			if (inspection.Current)
-			{
-				++result.Stats.SourcesCurrent;
-				rootsToLoad.push_back(inspection.RootSasset);
-				files.merge(inspection.Files);
-				continue;
-			}
-
-			const GltfImportResult imported = importer.Import(source);
-
-			if (!imported)
-			{
-				if (imported.Error.Code == GltfImportErrorCode::UnsupportedFeature)
-				{
-					++result.Stats.SourcesSkippedUnsupported;
-					continue;
-				}
-
-				result.Errors.push_back({ DevelopmentAssetErrorStage::Import, source, imported.Error.Message });
-				continue;
-			}
-
-			IntermediateModel optimizedModel = imported.Model;
-			const MeshOptimizationResult optimized = optimizer.Optimize(optimizedModel);
-
-			if (!optimized)
-			{
-				result.Errors.push_back({ DevelopmentAssetErrorStage::Optimize, source, optimized.Error.Message });
-				continue;
-			}
-
-			std::vector<Swim::Assets::SassetSourceDependency> sourceDependencies;
-
-			try
-			{
-				sourceDependencies = BuildSourceDependencies(assetRoot, source, optimizedModel);
-			}
-			catch (const std::exception& dependencyError)
-			{
-				result.Errors.push_back({ DevelopmentAssetErrorStage::Compile, source, dependencyError.what() });
-				continue;
-			}
-
-			const std::string sourceLogicalPath = CanonicalDependencyPath(assetRoot, source).generic_string();
-			const StaticModelCompileResult compiled = compiler.Compile(optimizedModel, sourceLogicalPath, std::move(sourceDependencies));
-
-			if (!compiled)
-			{
-				result.Errors.push_back({ DevelopmentAssetErrorStage::Compile, source, compiled.Error.Message });
-				continue;
-			}
-
-			if (!PublishCookedAssets(inspection.RootSasset, cookedRoot, compiled))
-			{
-				result.Errors.push_back({ DevelopmentAssetErrorStage::Publish, source, "failed to publish one or more cooked .sasset files" });
-				continue;
-			}
-
-			++result.Stats.SourcesCooked;
-			result.Stats.MeshLodLevels += compiled.Stats.LodLevels;
-			rootsToLoad.push_back(inspection.RootSasset);
-
-			if (!compiled.Assets.empty())
-			{
-				// The fresh cook's sources are current: stamp them so the next start skips hashing.
-				const auto rootBytes = ReadFile(inspection.RootSasset);
-				const auto rootParsed = Swim::Assets::ParseSasset(rootBytes, false);
-
-				if (rootParsed)
-				{
-					WriteSourceStamp(assetRoot, inspection.RootSasset, rootParsed.Metadata.SourceDependencies, rootParsed.Metadata.SourceHash);
-				}
+				rootsToLoad.push_back(std::move(*root));
 			}
 		}
 

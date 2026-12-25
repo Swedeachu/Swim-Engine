@@ -1,0 +1,27 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Man Cat",
+  "StartupScene": "Scenes/Title.swimscene",
+  "Module": "ManCat",
+  "StartupFilm": "Intro/SwimEngine.mp4",
+  "AlwaysExport": [
+    "Animations",
+    "Audio",
+    "Materials/Cast",
+    "Materials/Props",
+    "Materials/Reel",
+    "Models/Cast",
+    "Models/Props",
+    "Textures/Icons",
+    "Textures/Sky"
+  ],
+  "ExportUpscaling": true,
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "mancat_",
+      "demo_volume"
+    ]
+  }
+}

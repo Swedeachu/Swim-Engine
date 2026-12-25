@@ -143,6 +143,7 @@ namespace Engine
 			stats.PageSlots = static_cast<std::uint32_t>(pageSlots);
 			stats.ReflectionProbes = 0;
 			stats.ReflectionProbeFaces = 0;
+			stats.LiveViews = 0;
 			stats.PlanarReflections = 0;
 			stats.PlanarCaptures = 0;
 			stats.PlanarCandidates = 0;
@@ -282,8 +283,15 @@ namespace Engine
 
 		RecordVisibility(in, scenePasses);
 		lap("Build: Visibility and clusters");
+		scenePasses.Forward.BindlessTextures = frameLiveTextures;
 		RecordForward(in, geometry, scenePasses);
 		lap("Build: Forward+");
+
+		if (liveViews->GetJob())
+		{
+			frameLiveSource = LiveSource{ scenePasses.Forward, scenePasses.Grid };
+		}
+
 		const CaptureInputs captures{ in.Graph, in.Settings, in.Input, in.Stats, in.IndexPages, in.Geometry, in.Scene, in.Lights,
 			in.Environment, in.Targets, scenePasses.Grid, scenePasses.Forward };
 		RecordReflectionProbes(captures, probeInputs);
@@ -329,6 +337,7 @@ namespace Engine
 
 		// --- Uploads and persistent imports ---------------------------------------
 		auto imports = ImportFrame(graph, out.Pending, in.Settings);
+		ImportLiveViews(graph);
 		// Local lights off: the frame clusters, assigns and shades none, even if some are still uploaded.
 		if (!settings.LocalLights)
 		{
@@ -544,6 +553,13 @@ namespace Engine
 		directFrame.reset();
 
 		lap("Build: capture and presentation");
+
+		if (frameLiveSource && !in.DryRun)
+		{
+			out.Pending.LiveView = RecordLiveView(sceneInputs);
+			lap("Build: Live view");
+		}
+
 		const auto hitsBefore = graphCache.GetHits();
 		const auto missesBefore = graphCache.GetMisses();
 		const bool explain = Logging::GetDebugLevel() >= 2;
@@ -1050,6 +1066,7 @@ namespace Engine
 			}
 		}
 
+		impl->liveViews->Extract(lastCompletion, settings.Shadows);
 		impl->ExtractLibraries();
 		extracted = true;
 	}

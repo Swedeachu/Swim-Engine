@@ -11,7 +11,7 @@ and reads. Global defaults stay as they are, so no project's look changes.
   It renders one box headless at 1920×1080 with four configurations: minimal settings, minimal
   plus MSAA 4x, minimal plus MSAA 4x and SMAA, and the defaults. For each it prints the averages
   of the tick, every CPU phase and every GPU pass. It also runs the MSAA edge test below.
-- `RHI.{Vulkan,D3D12}.Smoke.DemoGamesFrameCostAndGrabs` (Tests/Suites/Game/DemoFrameCostSmokeTests.cpp)
+- `RHI.{Vulkan,D3D12}.Smoke.DemoGamesFrameCostAndGrabs` (gone since the games are projects; `scripts/profiling` times one)
   times the racing game, the portal lab, the cat-man demo and the sandbox, and saves one grab of
   each to `SWIM_DEMO_GRAB_DIR`. Each demo line also gives the worst tick, and a scene line gives
   object and resident mesh counts, vertex megabytes and index millions.

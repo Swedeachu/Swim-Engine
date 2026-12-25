@@ -1,0 +1,18 @@
+{
+  "$Type": "Paint",
+  "Color": {
+    "Color": [
+      0.10000000149011612,
+      0.30000001192092896,
+      0.11999999731779099,
+      1
+    ]
+  },
+  "Finish": {
+    "Enum": "Matte"
+  },
+  "Name": "Ranger Green",
+  "Rims": {
+    "Enum": "Bronze"
+  }
+}

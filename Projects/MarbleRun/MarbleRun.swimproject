@@ -1,0 +1,7 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Marble Run",
+  "StartupScene": "Scenes/Main.swimscene",
+  "Module": "MarbleRun"
+}

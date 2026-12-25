@@ -34,6 +34,7 @@ namespace Engine
 {
 
 	class Scene;
+	class UiLibrary;
 
 	// The runtime side of retained UI (Phase 23): the fonts (Assets/Fonts), the theme
 	// every document shares, one glyph atlas, the canvas router and the input bridge.
@@ -65,6 +66,11 @@ namespace Engine
 		const std::shared_ptr<const Swim::Text::FontCollection>& GetMonoFonts() const { return monoFonts; }
 
 		const std::shared_ptr<const Swim::UI::UiTheme>& GetTheme() const { return theme; }
+
+		// The open project's interfaces, fonts and pictures. Null in a program without them (tests).
+		UiLibrary* GetLibrary() const { return library; }
+
+		void SetLibrary(UiLibrary* value) { library = value; }
 
 		Swim::UI::UiCanvasRouter& GetRouter() { return router; }
 
@@ -110,6 +116,32 @@ namespace Engine
 		void SetSceneOpacity(float opacity) { sceneOpacity = opacity; }
 
 		void RemoveOverlay(std::uint32_t overlay);
+
+		// Finished quads drawn above everything else each frame, for tools that paint their own
+		// interface instead of keeping a document. They are read when the frame renders: keep them
+		// unchanged until then. Text input is on while `wantsText`.
+		void SetPaintLayer(std::span<const Swim::UI::UiPaintQuad> quads, float dpiScale, bool wantsText)
+		{
+			paintLayer = quads;
+			paintLayerScale = dpiScale;
+			paintLayerWantsText = wantsText;
+		}
+
+		// The part of the window (pixels) the scene's own screen canvases and the overlays fill,
+		// for a game shown inside a tool's window. Empty size: all of it.
+		void SetSceneArea(Swim::UI::UiPoint offset, Swim::UI::UiPoint size)
+		{
+			sceneAreaOffset = offset;
+			sceneAreaSize = size;
+		}
+
+		// The game has only a part of the window: what works on the whole picture must keep to it,
+		// or it takes the tool's interface with it.
+		bool HasSceneArea() const { return sceneAreaSize.X > 0.0f && sceneAreaSize.Y > 0.0f; }
+
+		Swim::UI::UiPoint GetSceneAreaOffset() const { return sceneAreaOffset; }
+
+		Swim::UI::UiPoint GetSceneAreaSize() const { return sceneAreaSize; }
 
 	  private:
 
@@ -160,9 +192,15 @@ namespace Engine
 		Swim::UI::UiCanvasHandle caretCanvas;
 		std::uint64_t caretFocusRevision = 0;
 		Scene* scene = nullptr;
+		UiLibrary* library = nullptr;
 		ViewDesc view;
 		std::unordered_map<entt::entity, CanvasState> canvases;
 		float sceneOpacity = 1.0f;
+		std::span<const Swim::UI::UiPaintQuad> paintLayer;
+		float paintLayerScale = 1.0f;
+		bool paintLayerWantsText = false;
+		Swim::UI::UiPoint sceneAreaOffset;
+		Swim::UI::UiPoint sceneAreaSize;
 		static inline std::uint64_t made = 0;
 		std::uint64_t serial = ++made;
 		std::uint64_t sequence = 0;

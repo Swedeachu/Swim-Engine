@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 7
+  },
+  "Body": {
+    "Enum": "Rally"
+  },
+  "Boost": {
+    "Float": 3
+  },
+  "EnginePitch": {
+    "Float": 1.149999976158142
+  },
+  "Handling": {
+    "Float": 9
+  },
+  "Name": "Dirt Devil",
+  "Paint": {
+    "Asset": "Paints/7_pearl_white.swimdata"
+  },
+  "Speed": {
+    "Float": 6
+  },
+  "Strength": {
+    "Float": 5
+  },
+  "Tagline": "Rally hatch that lives sideways.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

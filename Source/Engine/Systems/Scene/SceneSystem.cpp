@@ -1,6 +1,9 @@
 #include "Engine/Systems/Scene/SceneSystem.h"
 
+#include "Engine/Systems/SceneFile/SceneContent.h"
 #include "Engine/Runtime/FrameProfiler.h"
+#include "Engine/Systems/Renderer/Runtime/RenderServices.h"
+#include "Engine/Systems/Scene/RenderExtraction/Runtime/SceneRenderBridge.h"
 #include "Engine/Systems/Scene/SceneCommandBuffer.h"
 
 #include <iostream>
@@ -8,9 +11,41 @@
 namespace Engine
 {
 
+	namespace
+	{
+
+		void ServeContent(const SceneServices& services)
+		{
+			if (services.Content)
+			{
+				services.Content->SetServices(services.Render, services.Assets, services.Jobs);
+			}
+		}
+
+	} // namespace
+
+	void SceneSystem::SetProject(std::shared_ptr<const ProjectFiles> files, const TypeRegistry* types, SceneContent* content)
+	{
+		services.Project = std::move(files);
+		services.Types = types;
+		services.Content = content;
+		ServeContent(services);
+
+		for (auto& [name, loaded] : scenes)
+		{
+			(void)name;
+			InjectServices(*loaded.Instance);
+		}
+	}
+
 	void SceneSystem::SetServices(SceneServices value)
 	{
+		// The project may have been set before the engine started.
+		value.Project = value.Project ? std::move(value.Project) : std::move(services.Project);
+		value.Types = value.Types ? value.Types : services.Types;
+		value.Content = value.Content ? value.Content : services.Content;
 		services = std::move(value);
+		ServeContent(services);
 		services.Behaviors = &behaviorRegistry;
 
 		for (auto& [name, loaded] : scenes)
@@ -22,7 +57,46 @@ namespace Engine
 
 	void SceneSystem::RegisterSceneType(std::string name, SceneFactory sceneFactory)
 	{
-		sceneCatalog.Register(std::move(name), std::move(sceneFactory));
+		if (awake && scenes.contains(name))
+		{
+			throw std::runtime_error("Scene instance with name '" + name + "' is already registered.");
+		}
+
+		sceneCatalog.Register(name, sceneFactory);
+
+		if (awake)
+		{
+			AddLoaded(name, sceneFactory(name));
+		}
+	}
+
+	bool SceneSystem::RemoveSceneType(std::string_view name)
+	{
+		const auto loaded = scenes.find(std::string(name));
+
+		if (loaded != scenes.end())
+		{
+			if (loaded->second.Instance == activeScene)
+			{
+				return false;
+			}
+
+			// The renderer lets go of a scene when it draws the next one, which may not have been yet.
+			if (auto* bridge = services.Render ? services.Render->Bridge : nullptr; bridge && bridge->GetAttached() == loaded->second.Instance.get())
+			{
+				bridge->Attach(nullptr, 0);
+			}
+
+			scenes.erase(loaded);
+		}
+
+		if (pendingScene == name)
+		{
+			pendingScene.clear();
+		}
+
+		sceneCatalog.Remove(name);
+		return true;
 	}
 
 	void SceneSystem::AddLoaded(const std::string& name, std::shared_ptr<Scene> scene)
@@ -159,37 +233,62 @@ namespace Engine
 		activeScene->InternalSceneExit();
 	}
 
+	template <typename Work> void SceneSystem::Guard(const Work& work)
+	{
+		if (!onFailure)
+		{
+			work();
+			return;
+		}
+
+		try
+		{
+			work();
+		}
+		catch (const std::exception& error)
+		{
+			if (!onFailure(error.what()))
+			{
+				throw;
+			}
+		}
+	}
+
 	void SceneSystem::BeginFrame(bool startTransformTracking)
 	{
-		if (!pendingScene.empty())
-		{
-			std::string name = std::move(pendingScene);
-			pendingScene.clear();
-			pendingReload = false;
-			SetScene(name);
-		}
-		else if (pendingReload)
-		{
-			pendingReload = false;
-			ReloadActiveScene();
-		}
-
-		if (activeScene && startTransformTracking)
-		{
-			activeScene->BeginFrameTransformTracking();
-		}
-
-		if (IsLoading())
-		{
-			if (loadingBudget > 0.0)
+		Guard(
+			[&]
 			{
-				activeScene->GetLoader().Run(loadingBudget);
-			}
-			else
-			{
-				activeScene->GetLoader().Finish();
-			}
-		}
+				if (!pendingScene.empty())
+				{
+					std::string name = std::move(pendingScene);
+					pendingScene.clear();
+					pendingReload = false;
+					SetScene(name);
+				}
+				else if (pendingReload)
+				{
+					pendingReload = false;
+					ReloadActiveScene();
+				}
+
+				if (activeScene && startTransformTracking)
+				{
+					activeScene->BeginFrameTransformTracking();
+				}
+
+				if (IsLoading())
+				{
+					if (loadingBudget > 0.0)
+					{
+						activeScene->GetLoader().Run(loadingBudget);
+					}
+					else
+					{
+						activeScene->GetLoader().Finish();
+					}
+				}
+			});
 	}
 
 	const std::string& SceneSystem::GetLoadingText() const
@@ -200,35 +299,48 @@ namespace Engine
 
 	void SceneSystem::Update(double dt)
 	{
-		if (activeScene && !IsLoading())
-		{
-			activeScene->InternalSceneUpdate(dt);
-
-			if (services.Profiler && services.Profiler->IsMeasuring())
+		Guard(
+			[&]
 			{
+				if (activeScene && !IsLoading())
 				{
-					FrameProfiler::Scope scope(*services.Profiler, "Scene: scene update");
+					if (services.Content)
+					{
+						services.Content->Update(*activeScene);
+					}
+
+					activeScene->InternalSceneUpdate(dt);
+
+					if (services.Profiler && services.Profiler->IsMeasuring())
+					{
+						{
+							FrameProfiler::Scope scope(*services.Profiler, "Scene: scene update");
+							activeScene->Update(dt);
+						}
+
+						FrameProfiler::Scope scope(*services.Profiler, "Scene: timers");
+						activeScene->InternalScenePostUpdate(dt);
+						return;
+					}
+
 					activeScene->Update(dt);
+					activeScene->InternalScenePostUpdate(dt);
 				}
-
-				FrameProfiler::Scope scope(*services.Profiler, "Scene: timers");
-				activeScene->InternalScenePostUpdate(dt);
-				return;
-			}
-
-			activeScene->Update(dt);
-			activeScene->InternalScenePostUpdate(dt);
-		}
+			});
 	}
 
 	void SceneSystem::FixedUpdate(unsigned int tickThisSecond)
 	{
-		if (activeScene && !IsLoading())
-		{
-			activeScene->InternalFixedUpdate(tickThisSecond);
-			activeScene->FixedUpdate(tickThisSecond);
-			activeScene->InternalFixedPostUpdate(tickThisSecond);
-		}
+		Guard(
+			[&]
+			{
+				if (activeScene && !IsLoading())
+				{
+					activeScene->InternalFixedUpdate(tickThisSecond);
+					activeScene->FixedUpdate(tickThisSecond);
+					activeScene->InternalFixedPostUpdate(tickThisSecond);
+				}
+			});
 	}
 
 	int SceneSystem::Exit()

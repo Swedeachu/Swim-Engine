@@ -204,6 +204,9 @@ namespace Engine
 
 		bool HasPhysicsTarget() const { return physicsHasTarget; }
 
+		// The next pose of the body is taken as it is: it was put somewhere else, or is another one.
+		void ForgetPhysicsPoses() { physicsHasTarget = false; }
+
 	};
 
 } // Namespace Engine

@@ -1,0 +1,93 @@
+{
+  "AlphaCutoff": {
+    "Float": 0.5
+  },
+  "BaseColor": {
+    "Color": [
+      0.05000000074505806,
+      0.20000000298023224,
+      0.23999999463558197,
+      1
+    ]
+  },
+  "BaseColorTexture": {
+    "Asset": ""
+  },
+  "DoubleSided": false,
+  "Emissive": {
+    "Color": [
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "EmissiveStrength": {
+    "Float": 1
+  },
+  "EmissiveTexture": {
+    "Asset": ""
+  },
+  "Kind": {
+    "Enum": "Water"
+  },
+  "LandTile": {
+    "Float": 8
+  },
+  "Metallic": {
+    "Float": 0
+  },
+  "NormalStrength": {
+    "Float": 1.25
+  },
+  "NormalTexture": {
+    "Asset": ""
+  },
+  "OcclusionStrength": {
+    "Float": 1
+  },
+  "PaintEdge": {
+    "Color": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "PaintFlake": {
+    "Float": 0
+  },
+  "Pattern": {
+    "Enum": "None"
+  },
+  "PatternCells": {
+    "Int": 8
+  },
+  "PatternColor": {
+    "Color": [
+      0.20000000298023224,
+      0.20000000298023224,
+      0.20000000298023224,
+      1
+    ]
+  },
+  "Rain": {
+    "Enum": "World"
+  },
+  "Roughness": {
+    "Float": 0.09000000357627869
+  },
+  "Sampling": {
+    "Enum": "Smooth"
+  },
+  "Surface": {
+    "Enum": "Opaque"
+  },
+  "SurfaceTexture": {
+    "Asset": ""
+  },
+  "Unlit": false,
+  "WaterFlow": {
+    "Float": 0.3499999940395355
+  }
+}

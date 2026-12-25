@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 8
+  },
+  "Body": {
+    "Enum": "Hatch"
+  },
+  "Boost": {
+    "Float": 6
+  },
+  "EnginePitch": {
+    "Float": 1.1799999475479126
+  },
+  "Handling": {
+    "Float": 8
+  },
+  "Name": "Striker",
+  "Paint": {
+    "Asset": "Paints/0_signal_yellow.swimdata"
+  },
+  "Speed": {
+    "Float": 5
+  },
+  "Strength": {
+    "Float": 3
+  },
+  "Tagline": "Light hatch. Flicks into corners, fills boost fast.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

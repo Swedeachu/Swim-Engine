@@ -69,14 +69,13 @@ endif()
 set(CPM_USE_NAMED_CACHE_DIRECTORIES ON CACHE BOOL
 	"Keep CPM dependency cache directories human-readable" FORCE)
 
-# The engine runtime is the static library Swim::Engine (Source/Engine); the sandbox
-# game (Source/Game + main.cpp) is the SwimEngine executable that links it. Phase 23 made
-# both cross-platform: they render only through the modern RHI (Vulkan) and build on
-# Windows and Linux. Turn SWIM_BUILD_ENGINE off for foundation-only configures (module
-# tests without the runtime). The sandbox, examples and tests default on only when the
-# engine is the top project.
+# The engine runtime is the static library Swim::Engine (Source/Engine); the editor
+# (Source/Editor) is the program that links it. No game is part of this build: games are
+# projects with a build of their own (Projects/, docs/Editor.md). Turn SWIM_BUILD_ENGINE off
+# for foundation-only configures (module tests without the runtime). The editor, examples and
+# tests default on only when the engine is the top project.
 option(SWIM_BUILD_ENGINE "Build the Swim::Engine runtime library (Source/Engine)" ON)
-option(SWIM_BUILD_SANDBOX "Build the SwimEngine sandbox executable (Source/Game)" ${PROJECT_IS_TOP_LEVEL})
+option(SWIM_BUILD_EDITOR "Build the Swim Editor (Source/Editor), the player and the package projects are built with" ${PROJECT_IS_TOP_LEVEL})
 if(WIN32 AND MSVC)
 	set(SWIM_ENABLE_PHYSX_BACKEND_DEFAULT ON)
 else()
@@ -89,7 +88,7 @@ option(SWIM_BUILD_FOUNDATION_TESTS "Build platform/input foundation tests" ${PRO
 option(SWIM_BUILD_ASSET_COMPILER "Build offline asset compiler/import modules" ON)
 option(SWIM_BUILD_SHADER_COMPILER "Build Slang shader compiler/reflection tooling" ON)
 # Optional engine modules. An application that embeds the engine turns on the ones it uses
-# (set them before add_subdirectory); the engine's own build (sandbox, tests) has them all.
+# (set them before add_subdirectory); the engine's own build (editor, tests) has them all.
 option(SWIM_WITH_REPLAY_EDITOR "Replay recording, playback, editing and its edit tools (Systems/Replay)" ${PROJECT_IS_TOP_LEVEL})
 option(SWIM_WITH_VIDEO_EXPORT "Offline video export and its encoders, FFmpeg included (Systems/Video; needs the replay editor)" ${PROJECT_IS_TOP_LEVEL})
 option(SWIM_WITH_SHADER_LAB "User shaders compiled while running (Systems/ShaderLab; needs the replay editor)" ${PROJECT_IS_TOP_LEVEL})
@@ -638,6 +637,8 @@ if(TARGET SwimSlangCompiler AND SWIM_ENABLE_VULKAN_RHI)
 	swim_add_runtime_shader(ScanVision SOURCE Source/Shaders/Slang/Features/ScanVision.slang)
 	# The opaque scene copied before the transparent pass (RenderGeometryResources::SceneCopy).
 	swim_add_runtime_shader(SceneCopy SOURCE Source/Shaders/Slang/Features/SceneCopy.slang)
+	# A live view's picture and its mips (Engine::LiveViews).
+	swim_add_runtime_shader(LiveViewResolve SOURCE Source/Shaders/Slang/Features/LiveViewResolve.slang)
 	# Non-temporal anti-aliasing and sharpening (RenderSettings::AntiAliasing / Sharpening).
 	swim_add_runtime_shader(ScreenAaFxaa SOURCE Source/Shaders/Slang/PostProcess/ScreenAntiAliasing.slang DEFINES SCREEN_AA_PASS=0)
 	swim_add_runtime_shader(ScreenAaEdges SOURCE Source/Shaders/Slang/PostProcess/ScreenAntiAliasing.slang DEFINES SCREEN_AA_PASS=1)
@@ -1523,13 +1524,6 @@ if(SWIM_VULKAN_RHI_AVAILABLE OR SWIM_D3D12_RHI_AVAILABLE)
 	list(APPEND SWIM_ENGINE_SOURCES ${SWIM_STREAMLINE_RHI_SOURCES})
 endif()
 
-# The sandbox game: scenes, behaviours and UI panels (Source/Game).
-file(GLOB_RECURSE SWIM_GAME_SOURCES
-	${PROJECT_SOURCE_DIR}/Source/Game/*.cpp
-	${PROJECT_SOURCE_DIR}/Source/Game/*.h
-	${PROJECT_SOURCE_DIR}/Source/Game/*.hpp
-)
-
 file(GLOB_RECURSE SWIM_SHADER_SOURCES
 	${PROJECT_SOURCE_DIR}/Source/Shaders/*.slang
 )
@@ -1605,7 +1599,7 @@ if(SWIM_D3D12_RHI_AVAILABLE)
 	target_compile_definitions(SwimEngineRuntime PRIVATE ${SWIM_D3D12_RHI_PRIVATE_DEFINITIONS})
 endif()
 
-# Compile options shared by the runtime library and the sandbox executable.
+# Compile options shared by the runtime library and the programs.
 function(swim_apply_engine_compile_options target)
 	if(MSVC)
 		target_compile_options(${target} PRIVATE
@@ -1754,7 +1748,16 @@ function(swim_configure_engine_executable target)
 				string(APPEND dev_paths "DxcDirectory=${SWIM_SLANG_DXC_DIR}\nDxilProfile=${SWIM_SLANG_DXIL_PROFILE}\n")
 			endif()
 		endif()
-		file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/DevPaths.cfg" CONTENT "${dev_paths}")
+		# Once for each folder: programs built side by side share it.
+		get_target_property(dev_paths_folder ${target} RUNTIME_OUTPUT_DIRECTORY)
+		if(NOT dev_paths_folder)
+			set(dev_paths_folder "${CMAKE_CURRENT_BINARY_DIR}")
+		endif()
+		get_property(dev_paths_folders GLOBAL PROPERTY SWIM_DEV_PATHS_FOLDERS)
+		if(NOT dev_paths_folder IN_LIST dev_paths_folders)
+			set_property(GLOBAL APPEND PROPERTY SWIM_DEV_PATHS_FOLDERS "${dev_paths_folder}")
+			file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/DevPaths.cfg" CONTENT "${dev_paths}")
+		endif()
 	endif()
 
 	# Packaged runs get the pinned shader compiler beside the executable (ShaderCompiler/:
@@ -1826,154 +1829,136 @@ function(swim_configure_engine_executable target)
 	endif()
 endfunction()
 
-if(SWIM_BUILD_SANDBOX)
-	# The sandbox's own programs, declared the way an application embedding the engine
-	# declares them (after the engine's runtime set exists).
-	swim_add_runtime_shader(BoxFieldGenerate SOURCE Source/Game/Shaders/BoxFieldCompute.slang DEFINES BOX_GENERATE=1)
-	swim_add_runtime_shader(BoxFieldReset SOURCE Source/Game/Shaders/BoxFieldCompute.slang DEFINES BOX_RESET=1)
-	swim_add_runtime_shader(BoxFieldCull SOURCE Source/Game/Shaders/BoxFieldCompute.slang)
-	swim_add_runtime_shader(BoxFieldLateCull SOURCE Source/Game/Shaders/BoxFieldCompute.slang DEFINES BOX_LATE=1)
-	swim_add_runtime_shader(BoxField SOURCE Source/Game/Shaders/BoxField.slang)
-	swim_add_runtime_shader(BoxFieldDepth SOURCE Source/Game/Shaders/BoxField.slang DEFINES BOX_DEPTH_ONLY=1)
-	swim_add_runtime_shader(BoxFieldShadow SOURCE Source/Game/Shaders/BoxField.slang DEFINES BOX_SHADOW=1)
-	swim_add_runtime_shader(WaterDemo SOURCE Source/Game/Shaders/WaterDemo.slang)
-	swim_add_runtime_shader(CullDemo SOURCE Source/Game/Shaders/CullDemo.slang)
-	swim_add_runtime_shader(CullDemoDepth SOURCE Source/Game/Shaders/CullDemo.slang DEFINES CULL_DEMO_DEPTH=1)
-	swim_add_runtime_shader(CullDemoShadow SOURCE Source/Game/Shaders/CullDemo.slang DEFINES CULL_DEMO_SHADOW=1)
-	swim_add_runtime_shader(CullDemoXray SOURCE Source/Game/Shaders/CullDemo.slang DEFINES CULL_DEMO_XRAY=1)
-	add_executable(SwimEngine
-		Source/main.cpp
-		${SWIM_GAME_SOURCES}
+# Cinema: the offline renderer that shoots the engine's films (Assets/Intro) from their
+# source: modelling, a liquid solver, a path tracer and sound. docs/Cinema.md.
+# Built on request: cmake --build --preset <preset> --target SwimCinema
+if(SWIM_WITH_VIDEO_EXPORT AND PROJECT_IS_TOP_LEVEL)
+	# Its programs are its own: staged apart from the runtime set, SPIR-V only.
+	set(SWIM_CINEMA_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Shaders/Cinema")
+	set(SWIM_CINEMA_SHADERS "")
+	function(swim_add_cinema_shader name source)
+		set(SWIM_SLANG_DXC_DIR "")
+		swim_add_slang_program(${name}
+			SOURCE "Source/Shaders/Slang/Cinema/${source}"
+			OUTPUT_DIRECTORY "${SWIM_CINEMA_SHADER_DIR}"
+			PROFILE spirv_1_5
+			DEFINES ${ARGN}
+		)
+		set(SWIM_CINEMA_SHADERS ${SWIM_CINEMA_SHADERS} "${${name}_SPIRV}" "${${name}_REFLECTION}" PARENT_SCOPE)
+	endfunction()
+	foreach(pass IN ITEMS Clear:0 Mass:1 Momentum:2 Grid:3 Move:4 Snapshot:5 FieldClear:6 Splat:7 Smooth:8 Vertices:9 Triangles:10 Wet:11 Drops:12)
+		string(REPLACE ":" ";" pass "${pass}")
+		list(GET pass 0 pass_name)
+		list(GET pass 1 pass_index)
+		swim_add_cinema_shader(CinemaWater${pass_name} CinemaWater.slang CINEMA_PASS=${pass_index})
+	endforeach()
+	foreach(pass IN ITEMS Resolve:0 Haze:1 Variance:2 Denoise:3 BloomDown:4 BloomUp:5 Grade:6)
+		string(REPLACE ":" ";" pass "${pass}")
+		list(GET pass 0 pass_name)
+		list(GET pass 1 pass_index)
+		swim_add_cinema_shader(Cinema${pass_name} CinemaFinish.slang CINEMA_PASS=${pass_index})
+	endforeach()
+	swim_add_cinema_shader(CinemaTrace CinemaTrace.slang)
+	swim_add_cinema_shader(CinemaClear CinemaClear.slang)
+	add_custom_target(SwimCinemaShaders DEPENDS ${SWIM_CINEMA_SHADERS})
+	swim_set_solution_folder(SwimCinemaShaders "Tools")
+	file(GLOB_RECURSE SWIM_CINEMA_SOURCES "${PROJECT_SOURCE_DIR}/Source/Tools/Cinema/*.cpp" "${PROJECT_SOURCE_DIR}/Source/Tools/Cinema/*.h")
+	add_executable(SwimCinema EXCLUDE_FROM_ALL ${SWIM_CINEMA_SOURCES})
+	add_dependencies(SwimCinema SwimCinemaShaders)
+	target_link_libraries(SwimCinema PRIVATE Swim::Engine)
+	target_include_directories(SwimCinema PRIVATE ${PROJECT_SOURCE_DIR}/Source)
+	target_compile_definitions(SwimCinema PRIVATE
+		SWIM_CINEMA_SHADER_DIR="${SWIM_CINEMA_SHADER_DIR}"
+		_CRT_SECURE_NO_WARNINGS
+		$<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
+		$<$<PLATFORM_ID:Windows>:NOMINMAX>
 	)
-	target_link_libraries(SwimEngine PRIVATE Swim::Engine)
-	set_property(TARGET SwimEngine PROPERTY EXPORT_COMPILE_COMMANDS ON)
-	set_target_properties(SwimEngine PROPERTIES
-		OUTPUT_NAME "Swim Engine"
+	swim_apply_engine_compile_options(SwimCinema)
+	swim_set_solution_folder(SwimCinema "Tools")
+endif()
+
+# The editor: opens game projects (Projects/, or a folder anywhere) and edits their scenes.
+# docs/Editor.md. No project is part of this build: each has a CMakeLists.txt of its own, which the
+# editor builds with the package written by ModuleSdk.cmake.
+if(SWIM_BUILD_EDITOR)
+	include(cmake/ModuleSdk.cmake)
+	file(GLOB_RECURSE SWIM_EDITOR_SOURCES CONFIGURE_DEPENDS
+		${PROJECT_SOURCE_DIR}/Source/Editor/*.cpp
+		${PROJECT_SOURCE_DIR}/Source/Editor/*.h
 	)
-	source_group(TREE ${PROJECT_SOURCE_DIR} FILES
-		${PROJECT_SOURCE_DIR}/Source/main.cpp
-		${SWIM_GAME_SOURCES}
+	list(REMOVE_ITEM SWIM_EDITOR_SOURCES ${SWIM_EDITOR_CORE_SOURCES}) # A library: ModuleSdk.cmake.
+	# model_make and texture_make, the agent tools that write a model or a picture.
+	list(APPEND SWIM_EDITOR_SOURCES
+		${PROJECT_SOURCE_DIR}/Source/Tools/AssetBaker/AssetBaker.cpp
+		${PROJECT_SOURCE_DIR}/Source/Tools/AssetBaker/AssetRecipe.cpp
 	)
-	set_property(
-		DIRECTORY ${PROJECT_SOURCE_DIR}
-		PROPERTY VS_STARTUP_PROJECT SwimEngine
+	add_executable(SwimEditor ${SWIM_EDITOR_SOURCES})
+	target_link_libraries(SwimEditor PRIVATE SwimEditorCore Swim::Engine)
+	swim_host_games(SwimEditor)
+	set_target_properties(SwimEditor PROPERTIES
+		OUTPUT_NAME "Swim Editor"
+		EXPORT_COMPILE_COMMANDS ON
+		VS_DEBUGGER_WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
 	)
-	set_property(
-		TARGET SwimEngine
-		PROPERTY VS_DEBUGGER_WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-	)
-	target_include_directories(SwimEngine PRIVATE ${PROJECT_SOURCE_DIR}/Source/Engine/Utility)
-	target_compile_definitions(SwimEngine PRIVATE
+	set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT SwimEditor)
+	source_group(TREE ${PROJECT_SOURCE_DIR} FILES ${SWIM_EDITOR_SOURCES})
+	target_include_directories(SwimEditor PRIVATE ${PROJECT_SOURCE_DIR}/Source/Engine/Utility)
+	target_compile_definitions(SwimEditor PRIVATE
 		_CONSOLE
 		UNICODE
 		_UNICODE
 		_CRT_SECURE_NO_WARNINGS
 		$<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
 		$<$<PLATFORM_ID:Windows>:NOMINMAX>
+		SWIM_EDITOR_PROJECTS="${PROJECT_SOURCE_DIR}/Projects"
+		SWIM_EDITOR_PLUGINS="${PROJECT_SOURCE_DIR}/Plugins"
+		SWIM_EDITOR_SDK="${PROJECT_BINARY_DIR}/Sdk"
 	)
-	swim_apply_engine_compile_options(SwimEngine)
+	swim_apply_engine_compile_options(SwimEditor)
 	if(MSVC)
-		target_link_options(SwimEngine PRIVATE
+		target_link_options(SwimEditor PRIVATE
 			/SUBSYSTEM:CONSOLE
 			"$<$<CONFIG:Release>:/DEBUG:FULL>"
 			"$<$<CONFIG:Release>:/OPT:REF>"
 			"$<$<CONFIG:Release>:/OPT:ICF>"
 		)
 	endif()
-	swim_configure_engine_executable(SwimEngine)
+	swim_configure_engine_executable(SwimEditor)
 
-	# Takedown Rush's content inspector: an MCP server over stdio (tracks, cars, meshes).
-	# Built on request: cmake --build --preset <preset> --target TakedownRushTools
-	add_executable(TakedownRushTools EXCLUDE_FROM_ALL
-		Source/Tools/RacingTools/RacingToolsMain.cpp
-		Source/Game/Racing/CarBody.cpp
-		Source/Game/Racing/SceneryTextures.cpp
-		Source/Game/Racing/CarDamage.cpp
-		Source/Game/Racing/CarModel.cpp
-		Source/Engine/Systems/Renderer/Runtime/MeshDeform.cpp
-		Source/Engine/Systems/Renderer/Runtime/SculptMesh.cpp
-		Source/Game/MeshDetail.cpp
-		Source/Game/Racing/FlatMesh.cpp
-		Source/Game/Racing/RaceTypes.cpp
-		Source/Game/Racing/RacingTextures.cpp
-		Source/Game/Racing/RacingWork.cpp
-		Source/Game/Racing/Track.cpp
-		Source/Game/Racing/TrackMap.cpp
-		Source/Game/Racing/CourseAudit.cpp
-		Source/Game/Racing/ClipCheck.cpp
-		Source/Game/Racing/FlickerCheck.cpp
-		Source/Game/Racing/BoostMeterArt.cpp
-		Source/Game/Racing/ZFightCheck.cpp
-		Source/Game/Racing/DriveCheck.cpp
-		Source/Game/Racing/CourseFile.cpp
-		Source/Game/Racing/TrackLand.cpp
-		Source/Game/Racing/TrackScenery.cpp
-		Source/Game/Racing/SceneryProps.cpp
-		Source/Game/Racing/SceneryLandmarks.cpp
-		Source/Game/Racing/SetPieces.cpp
-		Source/Game/Racing/SetPieceModels.cpp
-		Source/Game/Racing/Tunnels.cpp
-		Source/Game/Racing/Byways.cpp
-		Source/Game/Racing/LocalPlaces.cpp
-		Source/Game/Racing/SceneryLife.cpp
-		Source/Game/Racing/RacingContent.cpp
-	)
-	target_link_libraries(TakedownRushTools PRIVATE Swim::Engine)
-	target_compile_definitions(TakedownRushTools PRIVATE
-		_CRT_SECURE_NO_WARNINGS
-		$<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
-		$<$<PLATFORM_ID:Windows>:NOMINMAX>
-	)
-	swim_apply_engine_compile_options(TakedownRushTools)
-	swim_set_solution_folder(TakedownRushTools "Tools")
-
-	# Cinema: the offline renderer that shoots the engine's films (Assets/Intro) from their
-	# source: modelling, a liquid solver, a path tracer and sound. docs/Cinema.md.
-	# Built on request: cmake --build --preset <preset> --target SwimCinema
-	if(SWIM_WITH_VIDEO_EXPORT)
-		# Its programs are its own: staged apart from the runtime set, SPIR-V only.
-		set(SWIM_CINEMA_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Shaders/Cinema")
-		set(SWIM_CINEMA_SHADERS "")
-		function(swim_add_cinema_shader name source)
-			set(SWIM_SLANG_DXC_DIR "")
-			swim_add_slang_program(${name}
-				SOURCE "Source/Shaders/Slang/Cinema/${source}"
-				OUTPUT_DIRECTORY "${SWIM_CINEMA_SHADER_DIR}"
-				PROFILE spirv_1_5
-				DEFINES ${ARGN}
-			)
-			set(SWIM_CINEMA_SHADERS ${SWIM_CINEMA_SHADERS} "${${name}_SPIRV}" "${${name}_REFLECTION}" PARENT_SCOPE)
-		endfunction()
-		foreach(pass IN ITEMS Clear:0 Mass:1 Momentum:2 Grid:3 Move:4 Snapshot:5 FieldClear:6 Splat:7 Smooth:8 Vertices:9 Triangles:10 Wet:11 Drops:12)
-			string(REPLACE ":" ";" pass "${pass}")
-			list(GET pass 0 pass_name)
-			list(GET pass 1 pass_index)
-			swim_add_cinema_shader(CinemaWater${pass_name} CinemaWater.slang CINEMA_PASS=${pass_index})
-		endforeach()
-		foreach(pass IN ITEMS Resolve:0 Haze:1 Variance:2 Denoise:3 BloomDown:4 BloomUp:5 Grade:6)
-			string(REPLACE ":" ";" pass "${pass}")
-			list(GET pass 0 pass_name)
-			list(GET pass 1 pass_index)
-			swim_add_cinema_shader(Cinema${pass_name} CinemaFinish.slang CINEMA_PASS=${pass_index})
-		endforeach()
-		swim_add_cinema_shader(CinemaTrace CinemaTrace.slang)
-		swim_add_cinema_shader(CinemaClear CinemaClear.slang)
-		add_custom_target(SwimCinemaShaders DEPENDS ${SWIM_CINEMA_SHADERS})
-		swim_set_solution_folder(SwimCinemaShaders "Tools")
-		file(GLOB_RECURSE SWIM_CINEMA_SOURCES "${PROJECT_SOURCE_DIR}/Source/Tools/Cinema/*.cpp" "${PROJECT_SOURCE_DIR}/Source/Tools/Cinema/*.h")
-		add_executable(SwimCinema EXCLUDE_FROM_ALL ${SWIM_CINEMA_SOURCES})
-		add_dependencies(SwimCinema SwimCinemaShaders)
-		target_link_libraries(SwimCinema PRIVATE Swim::Engine)
-		target_include_directories(SwimCinema PRIVATE ${PROJECT_SOURCE_DIR}/Source)
-		target_compile_definitions(SwimCinema PRIVATE
-			SWIM_CINEMA_SHADER_DIR="${SWIM_CINEMA_SHADER_DIR}"
-			_CRT_SECURE_NO_WARNINGS
-			$<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
-			$<$<PLATFORM_ID:Windows>:NOMINMAX>
-		)
-		swim_apply_engine_compile_options(SwimCinema)
-		swim_set_solution_folder(SwimCinema "Tools")
+	# What an exported game without C++ is run by (Editor/Core/GameExport.h): the engine without
+	# editor, developer paths or files of its own beside it. One with C++ is linked with the same
+	# objects by its project (cmake/SwimGame.cmake).
+	add_executable(SwimPlayer "${PROJECT_SOURCE_DIR}/Source/Player/NoGame.cpp" $<TARGET_OBJECTS:SwimPlayerObjects>)
+	target_link_libraries(SwimPlayer PRIVATE Swim::Engine)
+	set_target_properties(SwimPlayer PROPERTIES OUTPUT_NAME "Swim Player" EXPORT_COMPILE_COMMANDS ON)
+	source_group(TREE ${PROJECT_SOURCE_DIR} FILES ${SWIM_PLAYER_SOURCES})
+	if(TARGET mimalloc-obj AND NOT SWIM_OFFLINE_DEPENDENCY_STUBS)
+		target_sources(SwimPlayer PRIVATE $<TARGET_OBJECTS:mimalloc-obj>)
 	endif()
+	if(MSVC)
+		target_link_options(SwimPlayer PRIVATE
+			/SUBSYSTEM:WINDOWS
+			/ENTRY:mainCRTStartup
+			"/PDBALTPATH:%_PDB%"
+			"$<$<CONFIG:Release>:/OPT:REF>"
+			"$<$<CONFIG:Release>:/OPT:ICF>"
+		)
+	endif()
+	# The libraries' checks name their source files with the whole path: not in a shipped game.
+	add_custom_command(TARGET SwimPlayer POST_BUILD
+		COMMAND SwimModuleSdk cut-paths --out "$<TARGET_FILE:SwimPlayer>" --text "${PROJECT_SOURCE_DIR}" --text "$ENV{USERPROFILE}" "$<TARGET_FILE:SwimPlayer>"
+		VERBATIM
+	)
+	add_dependencies(SwimEditor SwimPlayer)
+
+	# On request: every project under Projects/ with its tests, each as a build of its own.
+	add_custom_target(SwimProjects
+		COMMAND "${CMAKE_COMMAND}" "-DSDK=${PROJECT_BINARY_DIR}/Sdk" -P "${PROJECT_SOURCE_DIR}/cmake/BuildProjects.cmake"
+		DEPENDS SwimEditor
+		USES_TERMINAL
+		VERBATIM
+	)
+	swim_set_solution_folder(SwimProjects "${SWIM_SOLUTION_FOLDER_TOOLS}")
 endif()
 
 # The full configure has the widest dependency surface (EnTT, GLM, the physics

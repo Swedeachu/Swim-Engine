@@ -1,0 +1,8 @@
+{
+  "BaseColor": { "Color": [1, 1, 1, 1] },
+  "BaseColorTexture": { "Asset": "Textures/Flower.png" },
+  "DoubleSided": true,
+  "Roughness": { "Float": 0.4 },
+  "Sampling": { "Enum": "Pixels" },
+  "Surface": { "Enum": "Cut Out" }
+}

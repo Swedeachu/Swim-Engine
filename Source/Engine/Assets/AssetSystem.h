@@ -12,6 +12,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -346,8 +347,8 @@ namespace Swim::Assets
 		template<typename T>
 		static const void* TypeToken()
 		{
-			static const std::uint8_t Token = 0;
-			return &Token;
+			// The same number in the program and in game modules, which have statics of their own.
+			return reinterpret_cast<const void*>(typeid(T).hash_code());
 		}
 
 		template<typename T>

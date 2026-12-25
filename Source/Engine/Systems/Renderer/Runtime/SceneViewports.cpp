@@ -5,6 +5,7 @@
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphExecutor.h"
 #include "Engine/Systems/Renderer/RenderGraph/RenderGraphTransfers.h"
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
+#include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/ScreenSpace/ScreenSpaceReference.h"
 #include "Engine/Systems/Renderer/Visibility/RenderViewDesc.h"
 
@@ -27,6 +28,7 @@ namespace Engine
 		constexpr std::uint32_t DrawsBinding = 0;
 		constexpr std::uint32_t VerticesBinding = 1;
 		constexpr std::uint32_t OverlaysBinding = 2;
+		constexpr std::uint32_t StudioBinding = 3;
 		constexpr std::uint32_t BindlessSpace = 1;
 		constexpr S::Format ColorFormat = S::Format::RGBA8UnormSrgb;
 
@@ -49,6 +51,35 @@ namespace Engine
 		constexpr std::uint32_t DrawLit = 1u;
 		constexpr std::uint32_t DrawTranslucent = 2u;
 		constexpr std::uint32_t DrawFlat = 4u;
+		constexpr std::uint32_t DrawStudioLit = 8u;
+		constexpr std::uint32_t DrawMirrored = 16u;
+		constexpr std::uint32_t OutputStudio = 2u; // GpuConstants::OutputFlags.
+
+		// DrawStudio's items: StandardMaterialRows (StandardMaterialParameters.slang) and what
+		// the lighting needs of the transform.
+		struct GpuStudioDraw
+		{
+			std::array<float, 12> WorldFromLocal;
+			std::array<float, 4> BaseColor;
+			std::array<float, 3> Emissive;
+			float Metallic;
+			float Roughness;
+			float NormalScale;
+			float OcclusionStrength;
+			float AlphaCutoff;
+			std::uint32_t BaseColorTexture;
+			std::uint32_t MetallicRoughnessTexture;
+			std::uint32_t NormalTexture;
+			std::uint32_t OcclusionTexture;
+			std::uint32_t EmissiveTexture;
+			std::uint32_t Sampler;
+			std::uint32_t Flags;
+			float Glint;
+			std::array<float, 4> Overlay;
+			std::array<float, 4> Effect;
+		};
+
+		static_assert(sizeof(GpuStudioDraw) == 160);
 		constexpr std::uint32_t ModeOverlay = 2u;
 
 		// clipFromLocal^-1 (0, 0, 1, 0): with reverse-Z, the point (or direction) every view ray
@@ -126,6 +157,13 @@ namespace Engine
 
 	} // namespace
 
+	struct SceneViewports::Queued
+	{
+		SceneViewportScene Scene;
+		std::vector<MaterialDesc> Materials; // One for each item, or none (Draw).
+		bool Studio = false;
+	};
+
 	struct SceneViewports::Viewport
 	{
 		SceneViewportDesc Desc;
@@ -134,7 +172,7 @@ namespace Engine
 		std::unique_ptr<S::TextureView> View;
 		R::BindlessTextureHandle Handle;
 		bool Initialized = false;
-		std::vector<SceneViewportScene> Queue;
+		std::vector<Queued> Queue;
 		std::size_t Recorded = 0; // Queued scenes drawn this frame (dropped on CommitFrame).
 		bool Written = false;	  // Drawn or cleared this frame.
 		// Readback: wanted after this many queued scenes; recorded this frame; submitted
@@ -147,7 +185,7 @@ namespace Engine
 		bool PixelsReady = false;
 		// Owner side while staging: draws and a readback request to apply, a destroy already
 		// staged, and what the last finished frame left (idle, finished readback pixels).
-		std::vector<SceneViewportScene> Staged;
+		std::vector<Queued> Staged;
 		std::optional<std::size_t> StagedReadback; // After this many staged draws.
 		bool DestroyStaged = false;
 		bool PublishedIdle = true;
@@ -159,7 +197,7 @@ namespace Engine
 	{
 		SceneViewportHandle Handle;
 		SceneViewportDesc Desc;
-		std::vector<SceneViewportScene> Draws;
+		std::vector<Queued> Draws;
 		std::optional<std::size_t> ReadbackAfter;
 		bool Cancelled = false; // Destroyed before it was made: the generation is still used up.
 	};
@@ -464,10 +502,31 @@ namespace Engine
 
 	void SceneViewports::Draw(SceneViewportHandle handle, SceneViewportScene scene)
 	{
+		Enqueue(handle, { std::move(scene), {}, false });
+	}
+
+	void SceneViewports::DrawStudio(SceneViewportHandle handle, SceneViewportScene scene, std::vector<MaterialDesc> materials)
+	{
+		if (materials.size() != scene.Items.size())
+		{
+			throw std::invalid_argument("Scene viewport: a studio scene needs one material for each item");
+		}
+
+		for (std::size_t i = 0; i < materials.size(); ++i)
+		{
+			scene.Items[i].Translucent = materials[i].Blend == MaterialBlend::Transparent;
+		}
+
+		scene.Clay = false;
+		Enqueue(handle, { std::move(scene), std::move(materials), true });
+	}
+
+	void SceneViewports::Enqueue(SceneViewportHandle handle, Queued queued)
+	{
 		if (auto* pending = staging ? FindPending(handle) : nullptr)
 		{
-			FitRegion(pending->Desc, scene);
-			pending->Draws.push_back(std::move(scene));
+			FitRegion(pending->Desc, queued.Scene);
+			pending->Draws.push_back(std::move(queued));
 			return;
 		}
 
@@ -478,8 +537,8 @@ namespace Engine
 			throw std::invalid_argument("Scene viewport: invalid handle");
 		}
 
-		FitRegion(viewport->Desc, scene);
-		(staging ? viewport->Staged : viewport->Queue).push_back(std::move(scene));
+		FitRegion(viewport->Desc, queued.Scene);
+		(staging ? viewport->Staged : viewport->Queue).push_back(std::move(queued));
 	}
 
 	SceneViewportImage SceneViewports::GetImage(SceneViewportHandle handle) const
@@ -650,6 +709,7 @@ namespace Engine
 		struct ViewportBatch
 		{
 			std::vector<GpuDraw> Draws;
+			std::vector<GpuStudioDraw> Studio; // As Draws, once a studio scene is among them.
 			std::vector<Call> Calls;
 			std::vector<Region> Regions;
 			std::vector<OverlayRecord> Overlays;
@@ -678,11 +738,57 @@ namespace Engine
 				return Residency.GetState(MeshOf(item)) == R::AssetResidencyState::Resident &&
 					(!texture || Residency.GetState(texture) == R::AssetResidencyState::Resident);
 			}
+
+			using TextureHandle = Swim::Assets::AssetHandle<Swim::Assets::TextureAsset>;
+
+			TextureHandle Resolve(TextureHandle texture) const { return Resolver.Texture && texture ? Resolver.Texture(texture) : texture; }
+
+			// Also when a texture failed: the material shows without it.
+			bool Resident(const MaterialDesc& material) const
+			{
+				const std::array textures{ material.BaseColorTexture, material.MetallicRoughnessTexture, material.NormalTexture,
+					material.EmissiveTexture, material.OcclusionTexture };
+				return std::all_of(textures.begin(), textures.end(),
+					[this](TextureHandle texture)
+					{
+						const auto state = texture ? Residency.GetState(Resolve(texture)) : R::AssetResidencyState::Resident;
+						return state == R::AssetResidencyState::Resident || state == R::AssetResidencyState::Failed;
+					});
+			}
+
+			GpuStudioDraw MakeStudioDraw(const SceneViewportItem& item, const MaterialDesc& material) const
+			{
+				const auto index = [this](TextureHandle texture)
+				{
+					return texture ? Residency.GetBindlessIndex(Resolve(texture)) : 0u;
+				};
+				const auto parameters = MaterialLibrary::ToParameters(material);
+				GpuStudioDraw draw{};
+				std::copy_n(item.Transform.begin(), 12, draw.WorldFromLocal.begin());
+				draw.BaseColor = parameters.BaseColorFactor;
+				draw.Emissive = { material.Emissive[0], material.Emissive[1], material.Emissive[2] };
+				draw.Metallic = parameters.MetallicFactor;
+				draw.Roughness = parameters.RoughnessFactor;
+				draw.NormalScale = parameters.NormalScale;
+				draw.OcclusionStrength = parameters.OcclusionStrength;
+				draw.AlphaCutoff = parameters.AlphaCutoff;
+				draw.BaseColorTexture = index(material.BaseColorTexture);
+				draw.MetallicRoughnessTexture = index(material.MetallicRoughnessTexture);
+				draw.NormalTexture = index(material.NormalTexture);
+				draw.OcclusionTexture = index(material.OcclusionTexture);
+				draw.EmissiveTexture = index(material.EmissiveTexture);
+				draw.Sampler = material.PixelArt || material.PointSampled ? MaterialPoint : MaterialLinear;
+				draw.Flags = parameters.Flags;
+				draw.Overlay = material.Overlay;
+				draw.Effect = material.CarPaint && !material.EmissiveShaded ? material.PaintEffect : material.EmissiveShade;
+				return draw;
+			}
 		};
 
 		// Adds a scene's region, draws and calls; the number of items drawn. Opaque items come
 		// first in order, then translucent ones (when blended) from the farthest origin.
-		std::uint32_t AddScene(ViewportBatch& batch, const SceneViewportScene& scene, const SceneItemSource& source, bool blended)
+		std::uint32_t AddScene(ViewportBatch& batch, const SceneViewportScene& scene, std::span<const MaterialDesc> materials, bool studio,
+			const SceneItemSource& source, bool blended)
 		{
 			auto& calls = batch.Calls;
 			std::uint32_t items = 0;
@@ -694,6 +800,15 @@ namespace Engine
 			region.Constants.ViewWidth = static_cast<float>(scene.Region[2]);
 			region.Constants.ViewHeight = static_cast<float>(scene.Region[3]);
 			const auto clipFromWorld = R::MultiplyRowMajor(scene.Projection, scene.View);
+
+			if (studio)
+			{
+				// The studio stands around the camera: which way is right, and where the eye is.
+				region.Constants.LightDirection = Direction({ scene.View[0], scene.View[1], scene.View[2] });
+				region.Constants.LightColor = LocalEye(clipFromWorld);
+				region.Constants.OutputFlags = OutputStudio;
+			}
+
 			// Reverse-Z depth of each translucent item's origin: the smallest is the farthest.
 			std::vector<std::pair<float, const SceneViewportItem*>> order;
 			order.reserve(scene.Items.size());
@@ -759,6 +874,16 @@ namespace Engine
 					draw.Flags = DrawLit | DrawFlat | (translucent ? DrawTranslucent : 0u);
 				}
 				const auto drawIndex = static_cast<std::uint32_t>(batch.Draws.size());
+
+				if (studio)
+				{
+					const auto& m = item.Transform;
+					const float turn = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+					draw.Flags = DrawStudioLit | (translucent ? DrawTranslucent : 0u) | (turn < 0.0f ? DrawMirrored : 0u);
+					batch.Studio.resize(drawIndex);
+					batch.Studio.push_back(source.MakeStudioDraw(item, materials[static_cast<std::size_t>(&item - scene.Items.data())]));
+				}
+
 				batch.Draws.push_back(draw);
 				const auto submeshes = source.Geometry.GetSubmeshes(mesh);
 
@@ -842,6 +967,7 @@ namespace Engine
 			R::GraphTexture Depth;
 			R::GraphBuffer Draws;
 			R::GraphBuffer Overlays;
+			R::GraphBuffer Studio;
 			std::vector<Region> Regions;
 			std::vector<Call> Calls;
 			PageLookup Pages;
@@ -881,8 +1007,9 @@ namespace Engine
 					throw std::runtime_error(pass.Name + " descriptor table could not be created");
 				}
 
-				const std::array<S::DescriptorWrite, 3> writes{ BufferWrite(c, DrawsBinding, pass.Draws),
-					BufferWrite(c, VerticesBinding, pass.Pages(page)), BufferWrite(c, OverlaysBinding, pass.Overlays) };
+				const std::array<S::DescriptorWrite, 4> writes{ BufferWrite(c, DrawsBinding, pass.Draws),
+					BufferWrite(c, VerticesBinding, pass.Pages(page)), BufferWrite(c, OverlaysBinding, pass.Overlays),
+					BufferWrite(c, StudioBinding, pass.Studio) };
 				table->WriteIfChanged(writes);
 				vertexTable = &static_cast<S::DescriptorTable&>(c.Retain(std::move(table)));
 				list.BindDescriptorTable(0, *vertexTable);
@@ -980,6 +1107,8 @@ namespace Engine
 
 			const auto overlayBuffer =
 				graph.CreateUpload(std::as_bytes(std::span(batch.Overlays)), name + " overlay", S::BufferUsage::Storage, 16);
+			batch.Studio.resize(std::max<std::size_t>(batch.Studio.size(), 1));
+			const auto studioBuffer = graph.CreateUpload(std::as_bytes(std::span(batch.Studio)), name + " studio", S::BufferUsage::Storage, 16);
 			S::TextureDesc depthDesc;
 			depthDesc.Extent = { desc.Width, desc.Height, 1 };
 			depthDesc.PixelFormat = S::Format::D32Float;
@@ -996,7 +1125,7 @@ namespace Engine
 				pageBuffers.push_back(buffer);
 			}
 
-			ViewportPass pass{ program, name, texture, depth, drawBuffer, overlayBuffer, std::move(batch.Regions), std::move(batch.Calls),
+			ViewportPass pass{ program, name, texture, depth, drawBuffer, overlayBuffer, studioBuffer, std::move(batch.Regions), std::move(batch.Calls),
 				std::move(lookup), load, desc.Width, desc.Height, &bindlessTable };
 			graph.AddPass(
 				name, S::QueueType::Graphics,
@@ -1014,6 +1143,7 @@ namespace Engine
 					b.Write(depth, S::ResourceState::DepthStencilWrite);
 					b.Read(drawBuffer, S::ResourceState::ShaderRead);
 					b.Read(overlayBuffer, S::ResourceState::ShaderRead);
+					b.Read(studioBuffer, S::ResourceState::ShaderRead);
 
 					for (const auto buffer : pageBuffers)
 					{
@@ -1064,14 +1194,15 @@ namespace Engine
 			// Scenes are drawn in order up to the first one still waiting for residency.
 			ViewportBatch batch;
 
-			for (const auto& scene : viewport.Queue)
+			for (const auto& [scene, materials, studio] : viewport.Queue)
 			{
-				if (!std::all_of(scene.Items.begin(), scene.Items.end(), resident))
+				if (!std::all_of(scene.Items.begin(), scene.Items.end(), resident) ||
+					!std::all_of(materials.begin(), materials.end(), [&source](const MaterialDesc& material) { return source.Resident(material); }))
 				{
 					break;
 				}
 
-				lastItems += AddScene(batch, scene, source, program.TranslucentPipeline != nullptr);
+				lastItems += AddScene(batch, scene, materials, studio, source, program.TranslucentPipeline != nullptr);
 				++viewport.Recorded;
 			}
 
@@ -1140,8 +1271,8 @@ namespace Engine
 				}
 
 				// The mesh bindings are unused in overlay mode; the records fill them.
-				const std::array<S::DescriptorWrite, 3> writes{ BufferWrite(c, DrawsBinding, buffer),
-					BufferWrite(c, VerticesBinding, buffer), BufferWrite(c, OverlaysBinding, buffer) };
+				const std::array<S::DescriptorWrite, 4> writes{ BufferWrite(c, DrawsBinding, buffer),
+					BufferWrite(c, VerticesBinding, buffer), BufferWrite(c, OverlaysBinding, buffer), BufferWrite(c, StudioBinding, buffer) };
 				table->WriteIfChanged(writes);
 				list.BindDescriptorTable(0, static_cast<S::DescriptorTable&>(c.Retain(std::move(table))));
 				list.SetViewport({ 0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f });

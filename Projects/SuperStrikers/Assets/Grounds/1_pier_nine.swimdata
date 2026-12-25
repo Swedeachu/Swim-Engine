@@ -1,0 +1,57 @@
+{
+  "$Type": "Ground",
+  "CityGlow": {
+    "Color": [
+      0.026000000536441803,
+      0.041999999433755875,
+      0.0560000017285347,
+      1
+    ]
+  },
+  "CloudSeed": {
+    "Int": 23
+  },
+  "DayHaze": {
+    "Color": [
+      0.5199999809265137,
+      0.6000000238418579,
+      0.6399999856948853,
+      1
+    ]
+  },
+  "Dust": {
+    "Float": 1.7999999523162842
+  },
+  "HighlightTint": {
+    "Vec3": [
+      0.012000000104308128,
+      0.00800000037997961,
+      0.0
+    ]
+  },
+  "Inside": {
+    "Color": [
+      0.0,
+      0.0,
+      0.0,
+      1
+    ]
+  },
+  "Name": "PIER NINE",
+  "Place": "Container Docks",
+  "Saturation": {
+    "Float": 0.9399999976158142
+  },
+  "Screens": true,
+  "ShadowTint": {
+    "Vec3": [
+      -0.007000000216066837,
+      0.0020000000949949026,
+      0.007000000216066837
+    ]
+  },
+  "Temperature": {
+    "Float": -0.05999999865889549
+  },
+  "Text": "Rain off the sea, floodlights on the gantries and the game thrown on the hull of a rusting freighter."
+}

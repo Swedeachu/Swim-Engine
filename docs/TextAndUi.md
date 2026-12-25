@@ -1,5 +1,8 @@
 # Text and retained UI
 
+To make a game's interface as files that the editor shows and changes, see [UiPrefabs.md](UiPrefabs.md). It is built on
+what this document describes.
+
 Critical-path item **79** (Phase 20). Checkpoints:
 
 - **2026-09-24 — foundation:** font faces, horizontal run shaping, the MSDF glyph atlas and the retained `UiDocument` (layout, paint records, pointer/focus input).

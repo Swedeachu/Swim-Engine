@@ -86,6 +86,7 @@ namespace Swim::Render::StandardPbr
 	inline constexpr std::uint32_t FlagWater = 1u << 9; // Moving water (WaterSurface.slang).
 	inline constexpr std::uint32_t FlagLand = 1u << 10; // Ground laid on from world space (LandSurface.slang).
 	inline constexpr std::uint32_t FlagCarPaint = 1u << 11; // Flakes and turning colour (PaintSurface.slang).
+	inline constexpr std::uint32_t FlagScreen = 1u << 12;	// Unlit, showing a live view: the path tracer does not average it.
 	// glTF alphaMode BLEND: the pixel is blended over what is behind it with its
 	// alpha (Clustered Forward+ draws these in the sorted transparent pass, item 67).
 	inline constexpr std::uint32_t FlagAlphaBlend = 1u << 2;

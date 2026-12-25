@@ -219,6 +219,7 @@ struct HitSurface
 	float3 Emission;
 	float Alpha;
 	bool Masked; // The alpha test rejected the texel.
+	bool Screen; // Shows a live view (StandardMaterialFlagScreen).
 };
 
 // The mip of a texture on a surface with `spread` uv units to the ray's footprint.
@@ -285,6 +286,7 @@ HitSurface ResolveHit(TriangleFetch f, float3x4 objectToWorld, float3x4 worldToO
 	s.GeometricNormal = geometric;
 	const float2 uv = FetchUv(f);
 	s.Masked = false;
+	s.Screen = false;
 
 	if ((f.Instance.Flags & RtInstanceFlagVoxel) != 0)
 	{
@@ -413,6 +415,7 @@ HitSurface ResolveHit(TriangleFetch f, float3x4 objectToWorld, float3x4 worldToO
 	s.Metallic = surface.Metallic;
 	s.Roughness = surface.PerceptualRoughness;
 	s.Emission = surface.Emissive;
+	s.Screen = (m.Flags & StandardMaterialFlagScreen) != 0;
 	s.Alpha = surface.Alpha;
 	s.Masked = surface.Discard;
 	return s;
@@ -941,6 +944,24 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 			: view.DebugView == DebugNormal				   ? firstSurface.Normal * 0.5 + 0.5
 														   : float3(0.0, 0.5, 0.0);
 		Radiance[pixel] = float4(shown, 1.0);
+		return;
+	}
+
+	if (firstSurface.Screen)
+	{
+		// A picture, not light: nothing to average (no distance: the history is not used), and
+		// nothing for the denoiser to smooth, whose guide it is, lit by 1.
+		Radiance[pixel] = float4(firstSurface.Emission, 1.0);
+		Surface[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+		DiffuseAlbedo[pixel] = float4(saturate(firstSurface.Emission), 1.0);
+		SpecularAlbedo[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+		NormalRoughness[pixel] = float4(firstSurface.Normal, 1.0);
+		SpecularHitDistance[pixel] = 0.0;
+
+		if ((view.Flags & PathTraceFlagTemporalLights) != 0)
+		{
+			Reservoirs[pixel.y * view.Width + pixel.x] = PackReservoir(EmptyReservoir(), 0.0, float3(0.0, 1.0, 0.0));
+		}
 		return;
 	}
 

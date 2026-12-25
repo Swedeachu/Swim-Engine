@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 8
+  },
+  "Body": {
+    "Enum": "Hot Rod"
+  },
+  "Boost": {
+    "Float": 6
+  },
+  "EnginePitch": {
+    "Float": 0.949999988079071
+  },
+  "Handling": {
+    "Float": 4
+  },
+  "Name": "Deuce Rod",
+  "Paint": {
+    "Asset": "Paints/4_grape.swimdata"
+  },
+  "Speed": {
+    "Float": 7
+  },
+  "Strength": {
+    "Float": 5
+  },
+  "Tagline": "Chopped hot rod with a supercharger whine.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

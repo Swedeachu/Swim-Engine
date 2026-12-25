@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Undertow"
+  },
+  "AbilityName": "UNDERTOW",
+  "AbilityText": "Drags the ball and every opponent near in to the captain's feet.",
+  "Accent": {
+    "Color": [
+      0.20000000298023224,
+      0.949999988079071,
+      0.8500000238418579,
+      1
+    ]
+  },
+  "Captain": "Marlow Tide",
+  "CaptainAggression": {
+    "Float": 62.0
+  },
+  "CaptainAgility": {
+    "Float": 65.0
+  },
+  "CaptainDefending": {
+    "Float": 80.0
+  },
+  "CaptainPace": {
+    "Float": 68.0
+  },
+  "CaptainPassing": {
+    "Float": 81.0
+  },
+  "CaptainShooting": {
+    "Float": 76.0
+  },
+  "CaptainStamina": {
+    "Float": 82.0
+  },
+  "CaptainStrength": {
+    "Float": 78.0
+  },
+  "CaptainTechnique": {
+    "Float": 81.0
+  },
+  "Directness": {
+    "Float": 0.3499999940395355
+  },
+  "Epithet": "Eight arms' worth of dockside patience under one sou'wester",
+  "Flair": {
+    "Float": 0.4000000059604645
+  },
+  "Home": {
+    "Enum": "Docks"
+  },
+  "KeeperHandling": {
+    "Float": 78.0
+  },
+  "KeeperReach": {
+    "Float": 82.0
+  },
+  "KeeperReflexes": {
+    "Float": 74.0
+  },
+  "LongShots": {
+    "Float": 0.4000000059604645
+  },
+  "Minion": "Barnacles",
+  "MinionAggression": {
+    "Float": 60.0
+  },
+  "MinionAgility": {
+    "Float": 62.0
+  },
+  "MinionDefending": {
+    "Float": 74.0
+  },
+  "MinionPace": {
+    "Float": 64.0
+  },
+  "MinionPassing": {
+    "Float": 71.0
+  },
+  "MinionShooting": {
+    "Float": 63.0
+  },
+  "MinionStamina": {
+    "Float": 78.0
+  },
+  "MinionStrength": {
+    "Float": 72.0
+  },
+  "MinionTechnique": {
+    "Float": 67.0
+  },
+  "Motto": "THE TIDE COMES IN",
+  "Name": "Harbour Krakens",
+  "Press": {
+    "Float": 0.3499999940395355
+  },
+  "Primary": {
+    "Color": [
+      0.07000000029802322,
+      0.36000001430511475,
+      0.41999998688697815,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.4000000059604645
+  },
+  "Secondary": {
+    "Color": [
+      0.8999999761581421,
+      0.8600000143051147,
+      0.7400000095367432,
+      1
+    ]
+  },
+  "Short": "KRK",
+  "Tempo": {
+    "Float": 0.4000000059604645
+  },
+  "Violence": {
+    "Float": 0.44999998807907104
+  },
+  "Width": {
+    "Float": 0.550000011920929
+  }
+}

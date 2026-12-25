@@ -507,6 +507,7 @@ def check_machine_specific_paths(failures: list[str]) -> None:
     for directory, children, files in os.walk(ROOT):
         if Path(directory) == ROOT:
             children[:] = [name for name in children if name not in {".git", ".cache", "build", "Deprecated"}]
+        children[:] = [name for name in children if name != ".swim"]  # What a project's build makes.
         if Path(directory) == ROOT / "Assets":
             children[:] = [name for name in children if name != "Cooked"]
         for name in files:
@@ -523,7 +524,7 @@ def check_machine_specific_paths(failures: list[str]) -> None:
 def check_legacy_library_includes(failures: list[str]) -> None:
     include_pattern = re.compile(r'^\s*#\s*include\s*[<"]Library/', re.MULTILINE)
 
-    for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Game"):
+    for source_root in (ROOT / "Source" / "Engine",):
         if not source_root.exists():
             continue
 
@@ -920,7 +921,7 @@ def check_foundation_architecture_boundaries(failures: list[str]) -> None:
             fail(f"foundation public-header compile coverage is missing: {public_input_header}", failures)
 
     hardcoded_asset_path = re.compile(r'Assets\\\\')
-    for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Game"):
+    for source_root in (ROOT / "Source" / "Engine",):
         for path in source_root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in SOURCE_SUFFIXES:
                 continue
@@ -1016,7 +1017,7 @@ def check_phase2_engine_architecture(failures: list[str]) -> None:
         "FontPool::GetInstance()",
         "EntityFactory::GetInstance()",
     )
-    for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Game"):
+    for source_root in (ROOT / "Source" / "Engine",):
         for path in source_root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in SOURCE_SUFFIXES:
                 continue
@@ -1037,23 +1038,6 @@ def check_phase2_engine_architecture(failures: list[str]) -> None:
     for fragment in ("Scene::Scene()", "Scene::Scene(const std::string&", "Scene::~Scene()"):
         if fragment not in scene_source:
             fail(f"Scene incomplete-type ownership boundary is missing out-of-line definition: {fragment}", failures)
-
-    # Gameplay translation units include the concrete service headers they dereference.
-    game_service_include_rules = (
-        ("scene->", "Engine/Systems/Scene/Scene.h"),
-        ("input->", "Engine/Input/InputSystem.h"),
-        ("cameraSystem->", "Engine/Systems/Camera/CameraSystem.h"),
-        ("sceneSystem->", "Engine/Systems/Scene/SceneSystem.h"),
-    )
-    for path in (ROOT / "Source" / "Game").rglob("*.cpp"):
-        text = path.read_text(encoding="utf-8", errors="ignore").replace("\\", "/")
-        for expression, include_path in game_service_include_rules:
-            if expression in text and include_path not in text:
-                fail(
-                    f"gameplay source dereferences a forward-declared service without its concrete header: "
-                    f"{path.relative_to(ROOT)}: {expression} requires {include_path}",
-                    failures,
-                )
 
 
 def check_phase20_text_dependencies(failures: list[str]) -> None:
@@ -1135,7 +1119,7 @@ def check_phase20_text_dependencies(failures: list[str]) -> None:
     )
     library_includes = ("<ft2build.h>", "FT_FREETYPE_H", "<freetype/", "<hb.h>", "<hb-", "<msdfgen", "<SheenBidi/",
                         "<linebreak.h>", "<graphemebreak.h>", "<wordbreak.h>", "<unibreak")
-    for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Game", ROOT / "Source" / "Tools", ROOT / "Source" / "Tests"):
+    for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Tools", ROOT / "Source" / "Tests"):
         if not source_root.exists():
             continue
         for path in source_root.rglob("*"):
@@ -1304,7 +1288,7 @@ def check_phase3_job_architecture(failures: list[str]) -> None:
     if "TaskScheduler.h" not in job_source:
         fail("JobSystem implementation no longer binds the scheduler backend", failures)
 
-    for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Game"):
+    for source_root in (ROOT / "Source" / "Engine",):
         if not source_root.exists():
             continue
         for path in source_root.rglob("*"):
@@ -1741,14 +1725,7 @@ def check_phase4_asset_architecture(failures: list[str]) -> None:
             fail(f"obsolete runtime source-import package remains in Dependencies.cmake: {stale_package}", failures)
 
 
-    for source_root in (ROOT / "Source" / "Game",):
-        for path in source_root.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in SOURCE_SUFFIXES:
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            for stale_fragment in ("RegisterMaterialData", "GetMaterialData", "std::shared_ptr<Engine::MaterialData>", "LoadAndRegisterCompositeMaterialFromGLB"):
-                if stale_fragment in text:
-                    fail(f"game code still uses removed material/geometry-coupled compatibility API: {path.relative_to(ROOT)} -> {stale_fragment}", failures)
+
 
             # Scene::AddComponent<T> takes an already-constructed T by value.
             # LegacyRenderBinding -> Material is intentionally explicit, so a
@@ -2095,11 +2072,9 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
     scene_source = (scene_root / "Scene.cpp").read_text(encoding="utf-8", errors="ignore")
     behavior_header = (ROOT / "Source" / "Engine" / "Systems" / "Entity" / "Behavior.h").read_text(encoding="utf-8", errors="ignore")
     behavior_source = (ROOT / "Source" / "Engine" / "Systems" / "Entity" / "Behavior.cpp").read_text(encoding="utf-8", errors="ignore")
-    main_source = (ROOT / "Source" / "main.cpp").read_text(encoding="utf-8", errors="ignore")
+    main_source = (ROOT / "Source" / "Editor" / "main.cpp").read_text(encoding="utf-8", errors="ignore")
     engine_header = (ROOT / "Source" / "Engine" / "SwimEngine.h").read_text(encoding="utf-8", errors="ignore")
     engine_source = (ROOT / "Source" / "Engine" / "SwimEngine.cpp").read_text(encoding="utf-8", errors="ignore")
-    sandbox_header = (ROOT / "Source" / "Game" / "Scenes" / "Sandbox.h").read_text(encoding="utf-8", errors="ignore")
-    sandbox_source = (ROOT / "Source" / "Game" / "Scenes" / "Sandbox.cpp").read_text(encoding="utf-8", errors="ignore")
     cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8", errors="ignore")
 
     for fragment in (
@@ -2144,13 +2119,6 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
         if fragment not in scene_id_header:
             fail(f"Phase 5 runtime SceneId contract is missing: {fragment}", failures)
 
-    game_source = (ROOT / "Source" / "Game" / "Game.cpp").read_text(encoding="utf-8", errors="ignore")
-    if "Game::Register(*engine.GetSceneSystem())" not in main_source:
-        fail("application-owned scene registration is missing from main.cpp: Game::Register(*engine.GetSceneSystem())", failures)
-    for fragment in ('scenes.RegisterSceneType<Sandbox>("Sandbox")', 'scenes.SetStartupScene("MainMenu")'):
-        if fragment not in game_source:
-            fail(f"application-owned scene registration/startup selection is missing from Game.cpp: {fragment}", failures)
-
     # SceneSystem exists from construction so scenes can be registered before Start.
     scene_system_construction = "sceneSystem = std::make_unique<SceneSystem>();"
     constructor_begin = engine_source.find("SwimEngine::SwimEngine(")
@@ -2162,14 +2130,8 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
     if "Engine/Systems/Scene/SceneSystem.h" not in engine_source:
         fail("SwimEngine.cpp must explicitly include SceneSystem.h for its owned SceneSystem construction", failures)
 
-    if "DEFINE_SCENE" in sandbox_header or "REGISTER_SCENE" in sandbox_header:
-        fail("Sandbox scene regained static scene-registration macros", failures)
-    if "SetScene(" in sandbox_source:
-        fail("Sandbox regained self-selection as the active scene", failures)
-
     check_suite_is_compiled("Scene/Headless", "SceneCatalogTests.cpp", failures)
     check_suite_is_compiled("Engine", "SceneRuntimeTests.cpp", failures)
-    check_suite_is_compiled("Game", "SandboxRuntimeTests.cpp", failures)
 
     for forbidden in (
         "VulkanRenderer",
@@ -2366,7 +2328,7 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
     )
     if any(path.exists() for path in old_entity_factory_paths):
         fail("legacy EntityFactory files returned after the SceneCommandBuffer migration", failures)
-    for source_root in (ROOT / "Source" / "Game", scene_root):
+    for source_root in (scene_root,):
         for path in source_root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in SOURCE_SUFFIXES:
                 continue
@@ -2397,7 +2359,7 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
         if (ROOT / "Source" / "Engine" / "Systems" / "Entity" / legacy_name).exists():
             fail(f"legacy global behavior registration file returned: {legacy_name}", failures)
     for forbidden in ("BehaviorFactory::GetInstance", "REGISTER_BEHAVIOR", "DEFINE_BEHAVIOR"):
-        for source_root in (ROOT / "Source" / "Engine", ROOT / "Source" / "Game"):
+        for source_root in (ROOT / "Source" / "Engine",):
             for path in source_root.rglob("*"):
                 if path.is_file() and path.suffix.lower() in SOURCE_SUFFIXES:
                     if forbidden in path.read_text(encoding="utf-8", errors="ignore"):
@@ -2405,10 +2367,8 @@ def check_phase5_scene_architecture(failures: list[str]) -> None:
     for fragment in (
         "BehaviorRegistry behaviorRegistry",
         "RegisterBehaviorType(const std::string& name)",
-        'RegisterBehaviorType<Spin>("Spin")',
-        'RegisterBehaviorType<BallShooter>("BallShooter")',
     ):
-        if fragment not in scene_system_header and fragment not in game_source:
+        if fragment not in scene_system_header:
             fail(f"explicit behavior registration seam is missing: {fragment}", failures)
     check_suite_is_compiled("Scene/Ecs", "BehaviorRegistryTests.cpp", failures)
 
@@ -3464,7 +3424,7 @@ def check_phase9_vulkan_rhi_architecture(failures: list[str]) -> None:
 def check_runtime_logging_contract(failures: list[str]) -> None:
     cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8", errors="ignore")
     dependencies_text = (ROOT / "cmake" / "Dependencies.cmake").read_text(encoding="utf-8", errors="ignore")
-    main_source = (ROOT / "Source" / "main.cpp").read_text(encoding="utf-8", errors="ignore")
+    main_source = (ROOT / "Source" / "Editor" / "main.cpp").read_text(encoding="utf-8", errors="ignore")
     log_header_path = ROOT / "Source" / "Engine" / "Logging" / "Log.h"
     log_source_path = ROOT / "Source" / "Engine" / "Logging" / "Log.cpp"
 
@@ -3513,7 +3473,7 @@ def check_runtime_logging_contract(failures: list[str]) -> None:
     for fragment in (
         "Engine::Logging::Initialize()",
         "Engine::Logging::Shutdown()",
-        "Unhandled startup/runtime exception",
+        "Unhandled exception",
     ):
         if fragment not in main_source:
             fail(f"process logging lifetime/error boundary is missing: {fragment}", failures)
@@ -3540,7 +3500,7 @@ def check_source_files_are_utf8(failures: list[str]) -> None:
                         failures,
                     )
 
-def check_include_case_and_sandbox_assets(failures: list[str]) -> None:
+def check_include_case(failures: list[str]) -> None:
     # Windows resolves includes case-insensitively, Linux does not: every quoted include
     # of a first-party header must name the file with its exact case (SandBox.h vs
     # Sandbox.h broke the Linux build once).
@@ -3571,11 +3531,6 @@ def check_include_case_and_sandbox_assets(failures: list[str]) -> None:
                     f"include does not match the file's case: {path.relative_to(ROOT)}:{line_number} ({match.group(1)})",
                     failures,
                 )
-
-    # The sandbox loads this Sponza; without it only the light swarm appears.
-    sponza = ROOT / "Assets" / "Models" / "Sponza" / "sponza-ktx-draco.glb"
-    if (ROOT / "Assets").is_dir() and not sponza.is_file():
-        fail("Assets/Models/Sponza/sponza-ktx-draco.glb is missing (the sandbox's Sponza source)", failures)
 
 def check_retirement_boundaries(failures: list[str]) -> None:
     for path in (ROOT / "Deprecated").rglob("*"):
@@ -4099,8 +4054,6 @@ def check_phase22_23_runtime(failures: list[str]) -> None:
         "Source/Engine/Systems/Renderer/Runtime/FrameRenderer.h",
         "Source/Engine/Systems/Renderer/Runtime/RenderDevice.h",
         "Source/Engine/Systems/Scene/RenderExtraction/Runtime/SceneRenderBridge.h",
-        "Source/Game/Scenes/Sandbox.h",
-        "Source/Game/Ui/SandboxHud.h",
         "Assets/Fonts/DejaVuSans.ttf",
         "docs/EngineRuntime.md",
         "Deprecated/README.md",
@@ -4112,7 +4065,6 @@ def check_phase22_23_runtime(failures: list[str]) -> None:
         ("Engine", "SimulationClockTests.cpp"),
         ("Engine", "SceneRuntimeTests.cpp"),
         ("Engine", "UiRuntimeTests.cpp"),
-        ("Game", "SandboxRuntimeTests.cpp"),
     ):
         check_suite_is_compiled(suite, file_name, failures)
 
@@ -4150,7 +4102,7 @@ def main() -> int:
     check_phase22_23_runtime(failures)
     check_runtime_logging_contract(failures)
     check_source_files_are_utf8(failures)
-    check_include_case_and_sandbox_assets(failures)
+    check_include_case(failures)
 
     if failures:
         print("Swim Engine build-layout verification FAILED:")

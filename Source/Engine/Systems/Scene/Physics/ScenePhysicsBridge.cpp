@@ -279,6 +279,7 @@ namespace Engine
 			world->SetBuoyancy(body, buoyancy);
 		}
 
+		transform.ForgetPhysicsPoses(); // Those of the one before.
 		rigidbody.body = body;
 		bodyEntities[body] = entity;
 		rigidbody.dirty = false;
@@ -430,7 +431,8 @@ namespace Engine
 		registry.view<Transform, Rigidbody>().each(
 			[&](entt::entity entity, Transform& transform, Rigidbody& rigidbody)
 			{
-				if (rigidbody.type != RigidbodyType::Dynamic || !rigidbody.body || !world->IsBodyValid(rigidbody.body) ||
+				// Not of a body that is about to be made anew: the transform says where.
+				if (rigidbody.type != RigidbodyType::Dynamic || rigidbody.dirty || !rigidbody.body || !world->IsBodyValid(rigidbody.body) ||
 					!transform.HasPhysicsTarget())
 				{
 					return;

@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Ghost Step"
+  },
+  "AbilityName": "GHOST STEP",
+  "AbilityText": "Vanishes and reappears past the next defender, ball still tied on.",
+  "Accent": {
+    "Color": [
+      0.25,
+      0.949999988079071,
+      1.0,
+      1
+    ]
+  },
+  "Captain": "Vixa",
+  "CaptainAggression": {
+    "Float": 48.0
+  },
+  "CaptainAgility": {
+    "Float": 90.0
+  },
+  "CaptainDefending": {
+    "Float": 55.0
+  },
+  "CaptainPace": {
+    "Float": 92.0
+  },
+  "CaptainPassing": {
+    "Float": 72.0
+  },
+  "CaptainShooting": {
+    "Float": 73.0
+  },
+  "CaptainStamina": {
+    "Float": 72.0
+  },
+  "CaptainStrength": {
+    "Float": 47.0
+  },
+  "CaptainTechnique": {
+    "Float": 87.0
+  },
+  "Directness": {
+    "Float": 0.699999988079071
+  },
+  "Epithet": "Courier, racer, gone before the lights change",
+  "Flair": {
+    "Float": 0.8799999952316284
+  },
+  "Home": {
+    "Enum": "Rooftop"
+  },
+  "KeeperHandling": {
+    "Float": 64.0
+  },
+  "KeeperReach": {
+    "Float": 64.0
+  },
+  "KeeperReflexes": {
+    "Float": 80.0
+  },
+  "LongShots": {
+    "Float": 0.3499999940395355
+  },
+  "Minion": "Kits",
+  "MinionAggression": {
+    "Float": 46.0
+  },
+  "MinionAgility": {
+    "Float": 79.0
+  },
+  "MinionDefending": {
+    "Float": 52.0
+  },
+  "MinionPace": {
+    "Float": 80.0
+  },
+  "MinionPassing": {
+    "Float": 63.0
+  },
+  "MinionShooting": {
+    "Float": 60.0
+  },
+  "MinionStamina": {
+    "Float": 68.0
+  },
+  "MinionStrength": {
+    "Float": 45.0
+  },
+  "MinionTechnique": {
+    "Float": 70.0
+  },
+  "Motto": "BLINK AND WE'VE SCORED",
+  "Name": "Neon Foxes",
+  "Press": {
+    "Float": 0.6000000238418579
+  },
+  "Primary": {
+    "Color": [
+      0.949999988079071,
+      0.18000000715255737,
+      0.5199999809265137,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.6000000238418579
+  },
+  "Secondary": {
+    "Color": [
+      0.10000000149011612,
+      0.07999999821186066,
+      0.20000000298023224,
+      1
+    ]
+  },
+  "Short": "FOX",
+  "Tempo": {
+    "Float": 0.75
+  },
+  "Violence": {
+    "Float": 0.25
+  },
+  "Width": {
+    "Float": 0.6499999761581421
+  }
+}

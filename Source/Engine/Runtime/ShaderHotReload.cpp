@@ -15,11 +15,13 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Engine
@@ -69,7 +71,9 @@ namespace Engine
 		Swim::Commands::ConsoleVariable* watch = nullptr;
 		Swim::Commands::ConsoleVariable::SubscriptionId watchSubscription{};
 		std::vector<Program> programs; // The worker's once it runs.
-		std::vector<std::string> names;
+		std::vector<std::string> names; // Under the mutex, as what is below it.
+		std::optional<std::vector<Program>> fresh; // The game's, for the worker to take.
+		std::size_t engineCount = 0;			   // The first of both are the engine's.
 		std::mutex mutex;
 		std::condition_variable wake;
 		bool stop = false;
@@ -83,9 +87,10 @@ namespace Engine
 		{
 		}
 
-		bool ReadManifest()
+		static std::vector<Program> ReadManifest(const fs::path& manifest)
 		{
-			std::ifstream file(desc.Sources, std::ios::binary);
+			std::vector<Program> programs;
+			std::ifstream file(manifest, std::ios::binary);
 			std::string line;
 
 			while (file && std::getline(file, line))
@@ -130,11 +135,10 @@ namespace Engine
 					program.Files.insert(program.Files.begin(), program.Source);
 				}
 
-				names.push_back(program.Name);
 				programs.push_back(std::move(program));
 			}
 
-			return !programs.empty();
+			return programs;
 		}
 
 		static void Snapshot(Program& program)
@@ -196,7 +200,7 @@ namespace Engine
 				wake.wait_for(lock, std::chrono::seconds(1),
 					[&]
 					{
-						return stop || !requests.empty();
+						return stop || !requests.empty() || fresh;
 					});
 
 				if (stop)
@@ -206,7 +210,20 @@ namespace Engine
 
 				const auto asked = std::move(requests);
 				requests.clear();
+				auto taken = std::exchange(fresh, std::nullopt);
 				lock.unlock();
+
+				if (taken)
+				{
+					programs.resize(engineCount);
+
+					for (auto& program : *taken)
+					{
+						Snapshot(program);
+						programs.push_back(std::move(program));
+					}
+				}
+
 				const bool all = std::find(asked.begin(), asked.end(), "all") != asked.end();
 				std::vector<Program*> due;
 				std::unordered_map<fs::path::string_type, fs::file_time_type> stamps;
@@ -244,10 +261,24 @@ namespace Engine
 	{
 		std::error_code error;
 
-		if (!fs::is_regular_file(impl->desc.Compiler, error) || !impl->ReadManifest())
+		if (!fs::is_regular_file(impl->desc.Compiler, error))
 		{
 			return;
 		}
+
+		impl->programs = Impl::ReadManifest(impl->desc.Sources);
+
+		if (impl->programs.empty())
+		{
+			return;
+		}
+
+		for (const auto& program : impl->programs)
+		{
+			impl->names.push_back(program.Name);
+		}
+
+		impl->engineCount = impl->programs.size();
 
 		impl->watch = &commands.AddBool("shader_hot_reload", true, "Recompiles runtime shaders when their files change", "Developer/Shaders");
 		impl->watching = impl->watch->GetBool();
@@ -299,15 +330,45 @@ namespace Engine
 		return impl->worker.joinable();
 	}
 
+	void ShaderHotReload::SetGameSources(const std::filesystem::path& manifest)
+	{
+		if (!IsActive())
+		{
+			return;
+		}
+
+		auto programs = Impl::ReadManifest(manifest);
+
+		{
+			std::lock_guard guard(impl->mutex);
+			impl->names.resize(impl->engineCount);
+
+			for (const auto& program : programs)
+			{
+				impl->names.push_back(program.Name);
+			}
+
+			impl->fresh = std::move(programs);
+		}
+
+		impl->wake.notify_all();
+	}
+
 	bool ShaderHotReload::Reload(std::string_view name)
 	{
-		if (!IsActive() || (name != "all" && std::find(impl->names.begin(), impl->names.end(), name) == impl->names.end()))
+		if (!IsActive())
 		{
 			return false;
 		}
 
 		{
 			std::lock_guard guard(impl->mutex);
+
+			if (name != "all" && std::find(impl->names.begin(), impl->names.end(), name) == impl->names.end())
+			{
+				return false;
+			}
+
 			impl->requests.emplace_back(name);
 		}
 

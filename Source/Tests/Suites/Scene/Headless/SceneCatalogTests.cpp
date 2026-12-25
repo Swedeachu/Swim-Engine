@@ -23,23 +23,23 @@ namespace
 SWIM_TEST("Scene.SceneCatalog", "RegistrationPreservesDeclarationOrder")
 {
 	Engine::SceneCatalog catalog;
-	catalog.Register("Sandbox", MakeNullSceneFactory());
+	catalog.Register("Harbour", MakeNullSceneFactory());
 	catalog.Register("LightingTest", MakeNullSceneFactory());
 
-	SWIM_CHECK(catalog.Contains("Sandbox"));
+	SWIM_CHECK(catalog.Contains("Harbour"));
 	SWIM_CHECK(catalog.Contains("LightingTest"));
 	SWIM_CHECK(!catalog.Contains("Missing"));
 	SWIM_REQUIRE(catalog.GetDescriptors().size() == 2);
-	SWIM_CHECK_EQUAL(catalog.GetDescriptors()[0].Name, std::string("Sandbox"));
+	SWIM_CHECK_EQUAL(catalog.GetDescriptors()[0].Name, std::string("Harbour"));
 	SWIM_CHECK_EQUAL(catalog.GetDescriptors()[1].Name, std::string("LightingTest"));
 }
 
 SWIM_TEST("Scene.SceneCatalog", "InvalidRegistrationsAreRejectedByType")
 {
 	Engine::SceneCatalog catalog;
-	catalog.Register("Sandbox", MakeNullSceneFactory());
+	catalog.Register("Harbour", MakeNullSceneFactory());
 
-	SWIM_CHECK_THROWS(catalog.Register("Sandbox", MakeNullSceneFactory()), std::runtime_error);
+	SWIM_CHECK_THROWS(catalog.Register("Harbour", MakeNullSceneFactory()), std::runtime_error);
 	SWIM_CHECK_THROWS(catalog.Register("", MakeNullSceneFactory()), std::invalid_argument);
 }
 

@@ -1,6 +1,7 @@
 #include "InputSystem.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace Swim::Input
@@ -23,6 +24,8 @@ namespace Swim::Input
 		scanCodeState = {};
 		mouseButtonState = {};
 		gamepads.clear();
+		rumbles.clear();
+		gamepadInUse = 0;
 		cursorShape = Platform::CursorShape::Arrow;
 		cursorImage.reset();
 		hasFocus = true;
@@ -92,9 +95,81 @@ namespace Swim::Input
 		deferredTextCompositionLength = 0;
 	}
 
+	void InputSystem::Follow(const InputSystem& source, const Pass& pass)
+	{
+		hasFocus = source.hasFocus;
+		gamepadInUse = pass.Gamepads ? source.gamepadInUse : 0;
+		windowSize = source.windowSize;
+		const auto release = [](ButtonState& state)
+		{
+			state.Current = state.Deferred = false;
+		};
+		const bool keys = pass.Keys && hasFocus;
+		FollowButtonStates(keyState, source.keyState, keys);
+		FollowButtonStates(scanCodeState, source.scanCodeState, keys);
+		FollowButtonStates(mouseButtonState, source.mouseButtonState, pass.Buttons && hasFocus);
+
+		for (const Platform::KeyCode key : pass.Withheld)
+		{
+			release(keyState[ToIndex(key)]);
+		}
+
+		for (const Platform::ScanCode key : pass.WithheldPhysical)
+		{
+			release(scanCodeState[ToIndex(key)]);
+		}
+
+		std::erase_if(gamepads,
+			[&](const auto& entry)
+			{
+				return !source.gamepads.contains(entry.first);
+			});
+
+		for (const auto& [device, from] : source.gamepads)
+		{
+			auto& gamepad = gamepads[device];
+			FollowButtonStates(gamepad.Buttons, from.Buttons, pass.Gamepads);
+			gamepad.Axes = pass.Gamepads ? from.Axes : decltype(from.Axes){};
+			gamepad.DeferredAxes = gamepad.Axes;
+		}
+
+		mousePosition = pass.Pointer ? source.mousePosition : mousePosition;
+		mouseDelta = pass.Pointer ? source.mouseDelta : Platform::Float2{};
+		mouseWheelDelta = pass.Pointer ? source.mouseWheelDelta : 0.0f;
+		keyPresses.clear();
+		textInput.clear();
+		textEditEvents.clear();
+		textCompositionUpdated = keys && source.textCompositionUpdated;
+		textComposition = keys ? source.textComposition : std::string();
+		textCompositionStart = keys ? source.textCompositionStart : 0;
+		textCompositionLength = keys ? source.textCompositionLength : 0;
+
+		if (!keys)
+		{
+			return;
+		}
+
+		const auto withheld = [&](Platform::KeyCode key)
+		{
+			return std::find(pass.Withheld.begin(), pass.Withheld.end(), key) != pass.Withheld.end();
+		};
+		textInput = source.textInput;
+		std::copy_if(source.keyPresses.begin(), source.keyPresses.end(), std::back_inserter(keyPresses),
+			[&](Platform::KeyCode key)
+			{
+				return !withheld(key);
+			});
+		std::copy_if(source.textEditEvents.begin(), source.textEditEvents.end(), std::back_inserter(textEditEvents),
+			[&](const TextEditEvent& event)
+			{
+				return !withheld(event.Key);
+			});
+	}
+
 	// Key and physical-key state, plus the press and text-edit queues.
 	void InputSystem::ProcessKeyEvent(const Platform::InputEvent& event)
 	{
+		gamepadInUse = 0;
 		const bool down = event.Type == Platform::InputEventType::KeyDown;
 		const size_t keyIndex = ToIndex(event.Key);
 
@@ -133,6 +208,7 @@ namespace Swim::Input
 			case InputEventType::MouseButtonDown:
 			case InputEventType::MouseButtonUp:
 			{
+				gamepadInUse = 0;
 				const size_t index = ToIndex(event.Mouse);
 
 				if (index > 0 && index < mouseButtonState.size())
@@ -197,6 +273,7 @@ namespace Swim::Input
 
 			case InputEventType::GamepadRemoved:
 				gamepads.erase(event.Device);
+				gamepadInUse = gamepadInUse == event.Device ? 0 : gamepadInUse;
 				break;
 
 			case InputEventType::GamepadButtonDown:
@@ -208,6 +285,7 @@ namespace Swim::Input
 				if (index > 0 && index < gamepad.Buttons.size())
 				{
 					gamepad.Buttons[index].Deferred = event.Type == InputEventType::GamepadButtonDown;
+					gamepadInUse = event.Device;
 				}
 
 				break;
@@ -221,6 +299,7 @@ namespace Swim::Input
 				if (index > 0 && index < gamepad.DeferredAxes.size())
 				{
 					gamepad.DeferredAxes[index] = std::clamp(event.AxisValue, -1.0f, 1.0f);
+					gamepadInUse = std::abs(event.AxisValue) > 0.35f ? event.Device : gamepadInUse; // More than a stick at rest.
 				}
 
 				break;
@@ -315,6 +394,30 @@ namespace Swim::Input
 	bool InputSystem::IsAltDown() const
 	{
 		return IsKeyDown(Platform::KeyCode::LeftAlt) || IsKeyDown(Platform::KeyCode::RightAlt);
+	}
+
+	void InputSystem::Rumble(float low, float high, float seconds)
+	{
+		if (seconds > 0.0f && (low > 0.0f || high > 0.0f))
+		{
+			rumbles.push_back({ { std::clamp(low, 0.0f, 1.0f), std::clamp(high, 0.0f, 1.0f) }, seconds, seconds });
+		}
+	}
+
+	InputSystem::RumbleLevel InputSystem::AdvanceRumble(float seconds)
+	{
+		RumbleLevel level;
+
+		for (RumblePulse& pulse : rumbles)
+		{
+			const float share = pulse.Left / pulse.Length;
+			level.Low = std::max(level.Low, pulse.Level.Low * share);
+			level.High = std::max(level.High, pulse.Level.High * share);
+			pulse.Left -= seconds;
+		}
+
+		std::erase_if(rumbles, [](const RumblePulse& pulse) { return pulse.Left <= 0.0f; });
+		return level;
 	}
 
 	bool InputSystem::IsGamepadConnected(Platform::InputDeviceId device) const

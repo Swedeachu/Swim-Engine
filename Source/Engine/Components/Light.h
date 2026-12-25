@@ -33,4 +33,12 @@ namespace Engine
 		bool Enabled = true;
 	};
 
+	// Beside a directional Light: how the sun looks in the sky where that is not simply the
+	// light's colour (Engine::UpdateSceneSun).
+	struct SunDisc
+	{
+		glm::vec3 Color{ 1.0f, 1.0f, 1.0f }; // Linear.
+		float Brightness = 12.0f;
+	};
+
 } // namespace Engine

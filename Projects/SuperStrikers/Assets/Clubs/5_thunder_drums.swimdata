@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "War Drum"
+  },
+  "AbilityName": "WAR DRUM",
+  "AbilityText": "One beat on the ground floors everybody round the captain.",
+  "Accent": {
+    "Color": [
+      1.0,
+      0.8500000238418579,
+      0.25,
+      1
+    ]
+  },
+  "Captain": "Tamba Stripe",
+  "CaptainAggression": {
+    "Float": 66.0
+  },
+  "CaptainAgility": {
+    "Float": 77.0
+  },
+  "CaptainDefending": {
+    "Float": 62.0
+  },
+  "CaptainPace": {
+    "Float": 77.0
+  },
+  "CaptainPassing": {
+    "Float": 73.0
+  },
+  "CaptainShooting": {
+    "Float": 74.0
+  },
+  "CaptainStamina": {
+    "Float": 82.0
+  },
+  "CaptainStrength": {
+    "Float": 70.0
+  },
+  "CaptainTechnique": {
+    "Float": 78.0
+  },
+  "Directness": {
+    "Float": 0.5
+  },
+  "Epithet": "Keeps time with the whole street and a tiger's grin",
+  "Flair": {
+    "Float": 0.699999988079071
+  },
+  "Home": {
+    "Enum": "Scrapyard"
+  },
+  "KeeperHandling": {
+    "Float": 66.0
+  },
+  "KeeperReach": {
+    "Float": 72.0
+  },
+  "KeeperReflexes": {
+    "Float": 78.0
+  },
+  "LongShots": {
+    "Float": 0.44999998807907104
+  },
+  "Minion": "Bongos",
+  "MinionAggression": {
+    "Float": 62.0
+  },
+  "MinionAgility": {
+    "Float": 71.0
+  },
+  "MinionDefending": {
+    "Float": 59.0
+  },
+  "MinionPace": {
+    "Float": 71.0
+  },
+  "MinionPassing": {
+    "Float": 65.0
+  },
+  "MinionShooting": {
+    "Float": 61.0
+  },
+  "MinionStamina": {
+    "Float": 78.0
+  },
+  "MinionStrength": {
+    "Float": 62.0
+  },
+  "MinionTechnique": {
+    "Float": 66.0
+  },
+  "Motto": "FEEL THAT? THAT'S US",
+  "Name": "Thunder Drums",
+  "Press": {
+    "Float": 0.699999988079071
+  },
+  "Primary": {
+    "Color": [
+      0.9599999785423279,
+      0.6000000238418579,
+      0.07999999821186066,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.6200000047683716
+  },
+  "Secondary": {
+    "Color": [
+      0.11999999731779099,
+      0.36000001430511475,
+      0.20000000298023224,
+      1
+    ]
+  },
+  "Short": "DRM",
+  "Tempo": {
+    "Float": 0.800000011920929
+  },
+  "Violence": {
+    "Float": 0.5
+  },
+  "Width": {
+    "Float": 0.699999988079071
+  }
+}

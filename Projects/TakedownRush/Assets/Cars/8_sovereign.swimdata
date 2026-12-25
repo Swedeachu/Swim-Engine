@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 5
+  },
+  "Body": {
+    "Enum": "Grand Tourer"
+  },
+  "Boost": {
+    "Float": 5
+  },
+  "EnginePitch": {
+    "Float": 1
+  },
+  "Handling": {
+    "Float": 7
+  },
+  "Name": "Sovereign",
+  "Paint": {
+    "Asset": "Paints/8_gunmetal.swimdata"
+  },
+  "Speed": {
+    "Float": 8
+  },
+  "Strength": {
+    "Float": 5
+  },
+  "Tagline": "Grand tourer. Long legs, long boost.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

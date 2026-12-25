@@ -29,6 +29,7 @@
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/PathTracing/RtScene.h"
+#include "Engine/Systems/Renderer/Runtime/LiveViews.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MotionBlur.h"
 #include "Engine/Systems/Renderer/Runtime/RenderDevice.h"
@@ -254,6 +255,24 @@ namespace Engine
 		std::unique_ptr<R::UiRenderer> ui;
 		std::unique_ptr<R::UiAtlasTextures> atlasTextures;
 		std::unique_ptr<SceneViewports> viewports;
+
+		// Live views (FrameRendererLiveViews.cpp): scene cameras whose pictures materials and the
+		// UI show. The visibility instances and the shadow atlas are made with the first picture.
+		std::unique_ptr<LiveViews> liveViews;
+		std::unique_ptr<R::GpuVisibility> liveVisibility;
+		std::unique_ptr<R::GpuVisibility> liveShadowVisibility;
+		std::unique_ptr<R::ShadowAtlasAllocator> liveAtlas;
+		// This frame's graph: every picture something may sample (declared as reads), and what
+		// RecordLiveView needs of the main view, taken when one is due.
+		std::vector<R::GraphTexture> frameLiveTextures;
+
+		struct LiveSource
+		{
+			R::ForwardPlusFrame Forward;
+			R::ClusterGridDesc Grid;
+		};
+
+		std::optional<LiveSource> frameLiveSource;
 		const Swim::Text::GlyphAtlas* attachedAtlas = nullptr;
 		std::mutex atlasMutex; // FrameRenderer::GetGlyphAtlasMutex.
 		// This frame's glyph atlas upload: made by the first UI pass, reused by the next (a
@@ -804,6 +823,13 @@ namespace Engine
 			std::span<const R::ReflectionProbeDesc> probes, const R::ReflectionProbeRenderer::Atlases& atlases, std::size_t filtersPerFrame,
 			std::uint32_t prefilterSamples);
 
+		// Imports the live views' pictures, before anything that samples them.
+		void ImportLiveViews(R::RenderGraph& graph);
+		// Draws this frame's due live view: last in the graph, after everything that shows it.
+		// True when it was recorded.
+		bool RecordLiveView(const SceneInputs& in);
+		void EnsureLiveVisibility();
+
 		void RecordPlanarReflections(const CaptureInputs& in, std::uint32_t width, std::uint32_t height,
 			const std::array<float, 16>& viewProjection, const std::optional<R::ScreenSpaceFrame::ProbeInputs>& probeInputs,
 			std::optional<R::ScreenSpaceFrame::PlanarInputs>& planarInputs);
@@ -847,6 +873,7 @@ namespace Engine
 			bool Skinning = false;
 			bool Atlas = false;
 			bool Viewports = false;
+			bool LiveView = false;
 		};
 
 		void AbortFrame(const FramePending& pending);

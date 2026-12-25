@@ -47,11 +47,11 @@ All three start disabled and cost nothing until enabled.
 | Vintage | An old lens, film, ISO 400, 8000 K, a warm filter, low contrast and saturation |
 | Neutral photoreal | f/5.6, a perfect lens, ISO 100 |
 
-`ApplyCameraLook` writes the derived values into the three features and the grading, and each value stays editable afterwards. In the sandbox:
+`ApplyCameraLook` writes the derived values into the three features and the grading, and each value stays editable afterwards. In the Sandbox project:
 - `sandbox.camera 0..5` or the *Camera/Post* tab picks a preset;
 - `sandbox.dof <f-number> [focus m]` sets the depth of field.
 
-At the sandbox's 60° field of view (a 21 mm lens), depth of field is physically shallow only up close; narrow the field of view for a longer lens.
+At a 60° field of view (a 21 mm lens), depth of field is physically shallow only up close; narrow the field of view for a longer lens.
 
 ## Black holes (`Features/GravitationalLensing.h`)
 
@@ -69,7 +69,7 @@ Along the way the ray crosses the gas (steps ≤ 0.3 R_s), integrated front to b
 - **Electron-shell rings** (`Orbits`, 0–3): inclined orbits at 4.2, 5.6 and 7 R_s, the middle one retrograde. Each carries streaming gas and three bright clumps racing around it.
 - **Colour:** emission flows in rainbow hues with the gas, Doppler-brightened on the approaching side, scaled by `GasBrightness` and `GasDensity`. It is HDR, so it blooms.
 
-`TraceRay` and `GasDensityAt` are the CPU definition (tests), and `Upsert`/`Remove` let behaviours own lenses. The sandbox's black hole (bookmark 9, `Sandbox::BuildBlackHole`) rasterizes nothing:
+`TraceRay` and `GasDensityAt` are the CPU definition (tests), and `Upsert`/`Remove` let behaviours own lenses. The black hole of the Sandbox project (bookmark 9) rasterizes nothing:
 - an entity scaled to 2 R_s and tilted;
 - the `BlackHole` behaviour, which writes its position, R_s and disk axis to the feature every frame;
 - a `Pickable` the size of its shadow, and a `MouseDrag`.
@@ -89,7 +89,7 @@ The Rendering tab's *Black hole* section sets the gas density, brightness, speed
 - **Renderer:** `RenderFrameInput::Viewport` carries the rect (the engine fills it from the camera system). The sky, terrain, scene, post, screen effects, fades and letterbox render at the rect's size and are scaled into the rect, with black around it. World-space UI panels draw on the scene; screen UI covers the whole window.
 - **Resizing:** `ViewportSizer` keeps the scene's render size while the rect changes every frame (a drag), so targets and temporal history are not reallocated. It takes a new size once that size has held for 8 frames, or at once when it more than doubles or halves.
 
-`Game::MouseDrag` builds dragging on top of these:
+`MouseDrag` of the Sandbox project (`Source/Behaviors/BlackHole.h`) builds dragging on top of these:
 - a left press whose closest pick is the entity, or one of its children, grabs it;
 - while the button is held, the entity follows the mouse ray on the camera-facing plane through its centre, so it keeps its depth and the grabbed spot stays under the cursor;
 - the UI blocks grabs while it owns the pointer, the right button still flies the camera, and F still fires the ball shooter.
@@ -108,6 +108,6 @@ The Rendering tab's *Black hole* section sets the gas density, brightness, speed
 - `Engine.CameraEffects` (4): the thin-lens CoC (35 mm on full frame, the f² / (N (S − f)) limit, f-number scaling); lens geometry (identity, corner fit, barrel/pincushion direction, fisheye, monotonicity); presets (Off is neutral, every preset stays within subtle bounds, film has halation, age and speed increase vignetting and CA, grain ∝ √ISO, white balance signs, apply/undo); each feature records its passes in its stage on the mock device (half-resolution depth of field, quarter-resolution halation, RGBA8 sensor).
 - `Engine.GravitationalLensing` (3): geodesics (capture below the shadow radius, strong bending just outside it, the weak-field limit within 6 %, monotonic bending); the gas (empty inside 1.2 R_s and beyond its radius, a torus in the disk plane, flowing in time, rings off the plane); owned lenses and one pass.
 - `Engine.ProceduralMeshes.TheAnnulusIsAFlatRingBetweenItsRadii`, plus the annulus in the winding and tangent checks.
-- `Game.Sandbox`: `TheFourTabsFitInsideThePanel`, `CameraPresetsDriveTheFeaturesAndTheControlsFollow`, `TheBlackHoleLensesAndDragsOnACameraFacingPlane` (grab from its screen position, move 120 px, same camera depth, lens follows, shooter unaffected).
+- In the Sandbox project, `Sandbox.Scene`: `TheFourTabsFitInsideThePanel`, `CameraPresetsDriveTheFeaturesAndTheControlsFollow`, `TheBlackHoleLensesAndDragsOnACameraFacingPlane` (grab from its screen position, move 120 px, same camera depth, lens follows, shooter unaffected).
 - `Engine.Picking` (5, including the main viewport's aspect, projection and point mapping, and the sizer's hold-then-settle behaviour) and `Engine.RuntimeConsole` (4).
 - `RHI.D3D12.Smoke` / `RHI.Vulkan.Smoke` `MainViewportDrawsTheSceneIntoItsRect`: black outside the rect and sky inside it, a rect dragged every frame, then the whole window again, with no validation errors.

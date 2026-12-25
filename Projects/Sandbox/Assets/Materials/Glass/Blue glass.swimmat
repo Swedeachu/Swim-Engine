@@ -1,0 +1,20 @@
+{
+  "BaseColor": {
+    "Color": [
+      0.15,
+      0.35,
+      0.95,
+      0.35
+    ]
+  },
+  "Roughness": {
+    "Float": 0.08
+  },
+  "Metallic": {
+    "Float": 0.0
+  },
+  "Surface": {
+    "Enum": "Transparent"
+  },
+  "DoubleSided": true
+}

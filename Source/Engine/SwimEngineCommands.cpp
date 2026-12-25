@@ -20,6 +20,7 @@
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
 #include "Engine/Systems/Renderer/Resources/BindlessResourceTable.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
+#include "Engine/Systems/Renderer/Runtime/LiveViews.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/RenderDevice.h"
@@ -297,6 +298,94 @@ namespace Engine
 
 				deferredCommands.push_back({ totalFrames + static_cast<std::uint64_t>(std::max(0, std::stoi(arguments[0]))), line });
 			});
+		// input.key <name> [frames]: holds a key down for that many frames as if typed, so that menus
+		// and games can be driven without hands or a window (0: lets it go now).
+		commands.Register("input.key",
+			[this](const std::vector<std::string>& arguments)
+			{
+				Swim::Input::InputBinding binding;
+
+				if (arguments.empty() || !inputSystem || !Swim::Input::ParseBinding(arguments[0], binding) || binding.Type != Swim::Input::InputBindingType::ScanCode
+					|| binding.PhysicalKey > Swim::Platform::ScanCode::Grave)
+				{
+					throw std::invalid_argument("usage: input.key <name> [frames]");
+				}
+
+				// The two lists agree but for the two Super keys, which only the layout's has.
+				const int physical = static_cast<int>(binding.PhysicalKey);
+				const int key = physical + (binding.PhysicalKey >= Swim::Platform::ScanCode::Up ? 2 : 0);
+				static_assert(static_cast<int>(Swim::Platform::KeyCode::Grave) == static_cast<int>(Swim::Platform::ScanCode::Grave) + 2);
+
+				const int frames = arguments.size() > 1 ? std::max(0, std::stoi(arguments[1])) : 3;
+				Swim::Platform::InputEvent event;
+				event.Type = frames > 0 ? Swim::Platform::InputEventType::KeyDown : Swim::Platform::InputEventType::KeyUp;
+				event.Key = static_cast<Swim::Platform::KeyCode>(key);
+				event.PhysicalKey = binding.PhysicalKey;
+				inputSystem->ProcessInputEvent(event);
+				injectedInput = true;
+
+				if (frames > 0)
+				{
+					deferredCommands.push_back({ totalFrames + static_cast<std::uint64_t>(frames), "input.key " + arguments[0] + " 0" });
+				}
+			});
+		// input.mouse move <x> <y> | down [button] | up [button] | wheel <notches>, in window pixels,
+		// and input.text <text>: the pointer and typing, for driving menus and tools without hands.
+		// The system's own pointer does not move.
+		commands.Register("input.mouse",
+			[this](const std::vector<std::string>& arguments)
+			{
+				using namespace Swim::Platform;
+				const std::string action = arguments.empty() ? std::string() : arguments[0];
+				InputEvent event;
+				event.Position = inputSystem ? inputSystem->GetMousePosition() : Float2{};
+
+				if (action == "move" && arguments.size() == 3)
+				{
+					event.Type = InputEventType::MouseMove;
+					const Float2 target{ std::stof(arguments[1]), std::stof(arguments[2]) };
+					event.Delta = { target.X - event.Position.X, target.Y - event.Position.Y };
+					event.Position = target;
+				}
+				else if (action == "down" || action == "up")
+				{
+					const std::string button = arguments.size() > 1 ? arguments[1] : "left";
+					event.Type = action == "down" ? InputEventType::MouseButtonDown : InputEventType::MouseButtonUp;
+					event.Mouse = button == "right" ? MouseButton::Right : button == "middle" ? MouseButton::Middle : MouseButton::Left;
+				}
+				else if (action == "wheel" && arguments.size() == 2)
+				{
+					event.Type = InputEventType::MouseWheel;
+					event.Delta = { 0.0f, std::stof(arguments[1]) };
+				}
+				else
+				{
+					throw std::invalid_argument("usage: input.mouse move <x> <y> | down [button] | up [button] | wheel <notches>");
+				}
+
+				if (inputSystem)
+				{
+					inputSystem->ProcessInputEvent(event);
+					injectedInput = true;
+				}
+			});
+		commands.Register("input.text",
+			[this](const std::vector<std::string>& arguments)
+			{
+				Swim::Platform::InputEvent event;
+				event.Type = Swim::Platform::InputEventType::TextInput;
+
+				for (const std::string& argument : arguments)
+				{
+					event.Text += (event.Text.empty() ? "" : " ") + argument;
+				}
+
+				if (inputSystem)
+				{
+					inputSystem->ProcessInputEvent(event);
+					injectedInput = true;
+				}
+			});
 		// after.seconds <seconds> <command...>: runs the line once that many wall-clock seconds
 		// have passed ("after.seconds 20 capture shots/race.ppm" grabs a frame 20 s in).
 		commands.Register("after.seconds",
@@ -361,6 +450,21 @@ namespace Engine
 	void SwimEngine::RegisterProfilingCommands()
 	{
 		auto& commands = *commandRegistry;
+		// live.views: every live view (docs/LiveViews.md), its size and how many pictures it drew.
+		commands.Register("live.views",
+			[this](const std::vector<std::string>&)
+			{
+				const auto list = frameRenderer ? frameRenderer->GetLiveViews().List() : std::vector<LiveViewInfo>{};
+				std::cout << "live.views: " << list.size() << "\n";
+
+				for (const auto& view : list)
+				{
+					std::cout << "  " << view.Name << " " << view.Width << "x" << view.Height << " every " << view.Interval << " frames, " << view.Pictures
+							  << " pictures" << (view.Enabled ? "" : ", off") << (view.Ready ? "" : ", not ready") << "\n";
+				}
+
+				std::cout.flush();
+			});
 		// render.stats: the last frame's CPU/GPU times, the costliest GPU passes and the
 		// reflection probe work; render.stats <n>: print it every n frames (0 stops).
 		commands.Register("render.stats",
@@ -632,7 +736,7 @@ namespace Engine
 				throw std::invalid_argument("unknown render knob " + arguments[0] + " (render.set lists them)");
 			});
 		// bench <csv> <frames> <warmup> <ablate|base> <scenario>[|<scenario>...] [quit]
-		// A scenario is "<label>=<command>[;<command>...]" (e.g. "atrium=sandbox.view 5").
+		// A scenario is "<label>=<command>[;<command>...]" (e.g. "no sky=render.toggle sky 0").
 		// For each scenario: its commands, a baseline capture, and with "ablate" one capture
 		// per profiling switch turned off alone (and back on after). Captures append to the CSV
 		// labelled "<scenario>|baseline" or "<scenario>|-<switch>".
@@ -838,6 +942,7 @@ namespace Engine
 
 		auto& sensitivity = commands.AddFloat("look_sensitivity", config.LookSensitivityDefault, 0.0, 100.0, "Mouse look speed (0 to 100)",
 			"Controls/Mouse", VariableFlags::Saved);
+		rumbleStrength = &commands.AddFloat("input_rumble", 1.0, 0.0, 1.0, "How hard a controller shakes (0: not at all)", "Controls/Gamepad", VariableFlags::Saved);
 		auto& invert = commands.AddBool("mouse_invert_y", false, "Inverts vertical mouse look", "Controls/Mouse", VariableFlags::Saved);
 		actions.SetMouseSensitivity(LookSensitivityScale(sensitivity.GetFloat()));
 		actions.SetLookSetting(sensitivity.GetFloat());

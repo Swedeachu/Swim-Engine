@@ -23,7 +23,7 @@ namespace Engine
 		FrameRenderer* Renderer = nullptr;
 		MeshLibrary* Meshes = nullptr;		  // Procedural/cooked meshes and textures.
 		MaterialLibrary* Materials = nullptr; // Material sets for MeshRenderer parts.
-		RenderSettings* Settings = nullptr;	  // Live render switches (the sandbox panel edits them).
+		RenderSettings* Settings = nullptr;	  // Live render switches (a panel or the console edits them).
 		const RenderStats* Stats = nullptr;	  // Last frame's diagnostics.
 		SceneRenderBridge* Bridge = nullptr;  // Skinned meshes, extraction stats.
 		UiRuntime* Ui = nullptr;			  // Theme, fonts, the UI input frame.

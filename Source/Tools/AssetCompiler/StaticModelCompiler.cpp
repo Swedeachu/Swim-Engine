@@ -350,11 +350,21 @@ namespace Swim::AssetCompiler
 				order[joint] = joint;
 			}
 
-			std::stable_sort(order.begin(), order.end(),
-				[&](std::size_t a, std::size_t b)
+			// A skin that already lists parents first keeps its order: code poses such joints by number.
+			const bool parentsFirst = std::all_of(order.begin(), order.end(),
+				[&](std::size_t joint)
 				{
-					return depth[a] < depth[b];
+					return !parent[joint].has_value() || *parent[joint] < joint;
 				});
+
+			if (!parentsFirst)
+			{
+				std::stable_sort(order.begin(), order.end(),
+					[&](std::size_t a, std::size_t b)
+					{
+						return depth[a] < depth[b];
+					});
+			}
 
 			SkeletonLayout layout;
 			layout.Remap.resize(count);
@@ -741,7 +751,14 @@ namespace Swim::AssetCompiler
 					Emit(Swim::Assets::SassetAssetType::MaterialTemplate, templateHandle.GetId(), templatePath, {},
 						SerializeAssetPayload(templateAsset), false);
 
-					const std::string materialPath = ChildPath(result.RootLogicalPath, "material", index);
+					std::string materialPath = ChildPath(result.RootLogicalPath, "material", index);
+
+					// The name of a project's material file: that file is the material (GetModelMaterialFiles).
+					if (source.Name.ends_with(".swimmat"))
+					{
+						materialPath = Swim::Assets::NormalizeAssetPath(materialPath + "/" + source.Name);
+					}
+
 					const auto materialHandle = ids.Declare<Swim::Assets::MaterialInstanceAsset>(materialPath);
 					materialHandles[index] = materialHandle;
 					auto materialAsset = BuildMaterialInstance(source, templateHandle);
@@ -1179,7 +1196,7 @@ namespace Swim::AssetCompiler
 	{
 		return Swim::Assets::ComputeContentHash(
 			"SwimStaticModelCompiler:v2;sasset=1;fastgltf=0.9.0;draco=1.5.7;meshoptimizer=1.1;"
-			"mesh=float32-interleaved-v1;skin=u16x4-f32x4-sorted-v1;morph=dense-v1;skeleton=parents-first-v1;animation=v1;"
+			"mesh=float32-interleaved-v1;skin=u16x4-f32x4-sorted-v1;morph=dense-v1;skeleton=parents-first-v2;animation=v1;"
 			"lod=simplify-from-finest-v1;texture=ktx2-or-bc7-mips-v5;basisu=1.60-bc7;bc7=uastc-faster");
 	}
 

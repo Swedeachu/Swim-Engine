@@ -1,0 +1,93 @@
+{
+  "AlphaCutoff": {
+    "Float": 0.5
+  },
+  "BaseColor": {
+    "Color": [
+      0.9100000262260437,
+      0.5699999928474426,
+      0.004000000189989805,
+      1
+    ]
+  },
+  "BaseColorTexture": {
+    "Asset": "Textures/Cars/LacquerColor.png"
+  },
+  "DoubleSided": false,
+  "Emissive": {
+    "Color": [
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "EmissiveStrength": {
+    "Float": 1
+  },
+  "EmissiveTexture": {
+    "Asset": ""
+  },
+  "Kind": {
+    "Enum": "Car Paint"
+  },
+  "LandTile": {
+    "Float": 8
+  },
+  "Metallic": {
+    "Float": 0
+  },
+  "NormalStrength": {
+    "Float": 1
+  },
+  "NormalTexture": {
+    "Asset": ""
+  },
+  "OcclusionStrength": {
+    "Float": 0
+  },
+  "PaintEdge": {
+    "Color": [
+      0.6000000238418579,
+      0.3799999952316284,
+      0.003000000026077032,
+      1
+    ]
+  },
+  "PaintFlake": {
+    "Float": 0
+  },
+  "Pattern": {
+    "Enum": "None"
+  },
+  "PatternCells": {
+    "Int": 8
+  },
+  "PatternColor": {
+    "Color": [
+      0.20000000298023224,
+      0.20000000298023224,
+      0.20000000298023224,
+      1
+    ]
+  },
+  "Rain": {
+    "Enum": "Body"
+  },
+  "Roughness": {
+    "Float": 0.05999999865889549
+  },
+  "Sampling": {
+    "Enum": "Atlas"
+  },
+  "Surface": {
+    "Enum": "Opaque"
+  },
+  "SurfaceTexture": {
+    "Asset": "Textures/Cars/LacquerSurface.png"
+  },
+  "Unlit": false,
+  "WaterFlow": {
+    "Float": 0
+  }
+}

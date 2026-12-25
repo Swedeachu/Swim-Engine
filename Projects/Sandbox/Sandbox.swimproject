@@ -1,0 +1,18 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Sandbox",
+  "StartupScene": "Scenes/Sandbox.swimscene",
+  "Module": "Sandbox",
+  "AlwaysExport": [
+    "Materials/Flower.swimmat",
+    "Models/Tentacle.glb",
+    "Textures"
+  ],
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "demo_volume"
+    ]
+  }
+}

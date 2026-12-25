@@ -69,6 +69,9 @@ namespace Engine
 
 		MeshHandle Get(BuiltinMesh mesh) const { return builtins[static_cast<std::size_t>(mesh)]; }
 
+		// The same shape with its texture coordinates times `repeat`. Made once for each number.
+		MeshHandle Get(BuiltinMesh mesh, float repeat);
+
 		// Publishes (or replaces) "Procedural/<name>" and requests residency. A replacement is
 		// a new asset; handles to the old one keep working through Resolve (materials, scene
 		// meshes, viewports and GetBindlessIndex resolve automatically). The replaced asset

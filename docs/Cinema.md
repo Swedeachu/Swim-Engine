@@ -14,7 +14,6 @@ SwimCinema bake                                   simulate the water into the ca
 SwimCinema frame --at=1.5,4.5,7 --out=look.png    look at moments (several make a sheet)
 SwimCinema render                                 every frame into the cache; resumes where it stopped
 SwimCinema sound --out=film.wav                   the soundtrack alone
-SwimCinema boost-fire --out=Assets/Textures/Racing   the simulated fire, tyre and streak of Takedown Rush's boost meter
 SwimCinema encode --out=SwimEngine.mp4 --bitrate=28000            frames and sound into H.264 and AAC
 ```
 
@@ -54,6 +53,7 @@ device, so it runs while the main thread creates devices and loads plugins.
 - It starts as soon as the window shows. When loading is done it says "Click to skip"; a click, key
   or gamepad button then fades it out. Untouched, it plays to its end. If loading takes longer than
   the film, it holds on black with "Loading".
+- Loading starts once the film's first pictures are on the screen, at most four seconds later.
 - The engine's first frame waits for the film to end, and the black lifts once frames are drawn.
 - `--intro=off` leaves it out, `--intro=<file>` plays another film. The saved setting
   `engine_startup_film` turns it off for good. Its volume is the setting named by

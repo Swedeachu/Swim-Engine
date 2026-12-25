@@ -167,6 +167,19 @@ namespace Engine
 				thread.join();
 			}
 
+			// Until it is on the screen, or cannot play. Graphics drivers and upscalers take seconds to
+			// load, and Windows loads one library at a time: begun first, they would keep the film's own
+			// waiting behind a black window.
+			void WaitUntilRunning() const
+			{
+				for (const auto until = Clock::now() + std::chrono::seconds(4); !running && !gone && Clock::now() < until;)
+				{
+					MSG message;
+					PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE); // Lets other threads' calls to the window through.
+					Sleep(4);
+				}
+			}
+
 			void SetSize(int, int, int, int) override {} // ClientSize asks the window.
 
 			void SetLoaded() override { loaded = true; }
@@ -366,6 +379,8 @@ namespace Engine
 						++pictures;
 					}
 
+					running = pictures >= 3; // Sound too, by then.
+
 					// Fades: a skip, the hint, and at the very end the black over the engine.
 					if (skip && black < 1.0f)
 					{
@@ -503,6 +518,7 @@ namespace Engine
 			HWND window;
 			std::vector<std::byte> film;
 			float volume;
+			std::atomic<bool> running{ false };
 			std::atomic<bool> loaded{ false };
 			std::atomic<bool> skip{ false };
 			std::atomic<bool> over{ false };
@@ -521,7 +537,9 @@ namespace Engine
 			return nullptr;
 		}
 
-		return std::make_unique<WindowsFilm>(static_cast<HWND>(desc.Window.Window), std::move(desc.Film), std::clamp(desc.Volume, 0.0f, 1.0f));
+		auto film = std::make_unique<WindowsFilm>(static_cast<HWND>(desc.Window.Window), std::move(desc.Film), std::clamp(desc.Volume, 0.0f, 1.0f));
+		film->WaitUntilRunning();
+		return film;
 	}
 
 } // namespace Engine

@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Mud Bath"
+  },
+  "AbilityName": "MUD BATH",
+  "AbilityText": "Turns a stretch of pitch into bog. Only Mudlarks run through it.",
+  "Accent": {
+    "Color": [
+      0.6499999761581421,
+      0.949999988079071,
+      0.25,
+      1
+    ]
+  },
+  "Captain": "Big Moss",
+  "CaptainAggression": {
+    "Float": 76.0
+  },
+  "CaptainAgility": {
+    "Float": 64.0
+  },
+  "CaptainDefending": {
+    "Float": 87.0
+  },
+  "CaptainPace": {
+    "Float": 69.0
+  },
+  "CaptainPassing": {
+    "Float": 69.0
+  },
+  "CaptainShooting": {
+    "Float": 84.0
+  },
+  "CaptainStamina": {
+    "Float": 88.0
+  },
+  "CaptainStrength": {
+    "Float": 94.0
+  },
+  "CaptainTechnique": {
+    "Float": 67.0
+  },
+  "Directness": {
+    "Float": 0.5
+  },
+  "Epithet": "Came up out of the canal one spring and asked for a game",
+  "Flair": {
+    "Float": 0.20000000298023224
+  },
+  "Home": {
+    "Enum": "Docks"
+  },
+  "KeeperHandling": {
+    "Float": 76.0
+  },
+  "KeeperReach": {
+    "Float": 80.0
+  },
+  "KeeperReflexes": {
+    "Float": 74.0
+  },
+  "LongShots": {
+    "Float": 0.550000011920929
+  },
+  "Minion": "Peatlings",
+  "MinionAggression": {
+    "Float": 70.0
+  },
+  "MinionAgility": {
+    "Float": 65.0
+  },
+  "MinionDefending": {
+    "Float": 78.0
+  },
+  "MinionPace": {
+    "Float": 69.0
+  },
+  "MinionPassing": {
+    "Float": 65.0
+  },
+  "MinionShooting": {
+    "Float": 65.0
+  },
+  "MinionStamina": {
+    "Float": 84.0
+  },
+  "MinionStrength": {
+    "Float": 78.0
+  },
+  "MinionTechnique": {
+    "Float": 62.0
+  },
+  "Motto": "GET STUCK IN",
+  "Name": "Mudlark Rovers",
+  "Press": {
+    "Float": 0.4000000059604645
+  },
+  "Primary": {
+    "Color": [
+      0.30000001192092896,
+      0.4399999976158142,
+      0.1599999964237213,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.44999998807907104
+  },
+  "Secondary": {
+    "Color": [
+      0.36000001430511475,
+      0.23999999463558197,
+      0.14000000059604645,
+      1
+    ]
+  },
+  "Short": "MUD",
+  "Tempo": {
+    "Float": 0.3499999940395355
+  },
+  "Violence": {
+    "Float": 0.75
+  },
+  "Width": {
+    "Float": 0.3499999940395355
+  }
+}

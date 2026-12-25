@@ -560,6 +560,11 @@ namespace Engine
 
 					b.Read(voxelAlbedo.Texture, S::ResourceState::ShaderRead);
 
+					for (const auto picture : frameLiveTextures)
+					{
+						b.Read(picture, S::ResourceState::ShaderRead); // Screens: sampled through the bindless table.
+					}
+
 					if (surfaceMaps)
 					{
 						b.Read(voxelSurface.Texture, S::ResourceState::ShaderRead);

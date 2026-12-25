@@ -1,0 +1,38 @@
+{
+  "Format": "swim.animation",
+  "Version": 1,
+  "Loop": 5,
+  "Blend": 0.4,
+  "Settings": {
+    "Gaze": 0.2
+  },
+  "Channels": {
+    "Brow": 0.6,
+    "Head Nod": [ [0, 20], [0.35, 4], [0.6, 24], [0.67, 24], [0.78, 24] ],
+    "Head Turn": [ [0, 0], [0.35, 24], [0.6, 0], [0.67, 0], [0.78, 0] ],
+    "Left Arm Curl": 40,
+    "Left Arm Elbow": 108,
+    "Left Arm Raise": 12,
+    "Left Arm Swing": 46,
+    "Left Arm Twist": 54,
+    "Left Leg Knee": 4,
+    "Left Leg Point": -2,
+    "Left Leg Spread": 4,
+    "Left Leg Stand": 1,
+    "Left Leg Swing": 2,
+    "Left Leg Twist": 8,
+    "Lids": 0.4,
+    "Right Arm Curl": 40,
+    "Right Arm Elbow": 108,
+    "Right Arm Raise": 12,
+    "Right Arm Swing": 46,
+    "Right Arm Twist": 54,
+    "Right Leg Knee": [ [0, 4], [0.35, 4], [0.6, 40], [0.67, 10], [0.78, 4] ],
+    "Right Leg Point": [ [0, -2], [0.35, -2], [0.6, 20], [0.67, 10], [0.78, -2] ],
+    "Right Leg Spread": [ [0, 4], [0.35, 4], [0.6, 5], [0.67, 5], [0.78, 4] ],
+    "Right Leg Stand": [ [0, 1], [0.35, 1], [0.6, 0], [0.67, 0], [0.78, 1] ],
+    "Right Leg Swing": [ [0, 2], [0.35, 2], [0.6, -20], [0.67, 30], [0.78, 2] ],
+    "Right Leg Twist": [ [0, 8], [0.35, 8], [0.6, 0], [0.67, 0], [0.78, 0] ],
+    "Spine Bend": 12
+  }
+}

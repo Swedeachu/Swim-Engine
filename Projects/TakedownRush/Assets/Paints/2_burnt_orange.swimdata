@@ -1,0 +1,18 @@
+{
+  "$Type": "Paint",
+  "Color": {
+    "Color": [
+      1,
+      0.41999998688697815,
+      0.019999999552965164,
+      1
+    ]
+  },
+  "Finish": {
+    "Enum": "Metallic"
+  },
+  "Name": "Burnt Orange",
+  "Rims": {
+    "Enum": "Black"
+  }
+}

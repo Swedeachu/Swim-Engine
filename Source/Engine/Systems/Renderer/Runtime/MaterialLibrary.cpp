@@ -29,6 +29,7 @@ namespace Engine
 			flags |= desc.PixelArt && desc.PixelArtSmooth ? Pbr::FlagPixelArtSmooth : 0u;
 			flags |= desc.EmissiveShaded ? Pbr::FlagEmissiveShade : 0u;
 			flags |= desc.Unlit ? Pbr::FlagUnlit : 0u;
+			flags |= desc.Unlit && desc.EmissiveView.IsValid() ? Pbr::FlagScreen : 0u;
 			flags |= desc.Rain == SurfaceRain::World ? Pbr::FlagRainWorld : 0u;
 			flags |= desc.Rain == SurfaceRain::Body ? Pbr::FlagRainBody : 0u;
 			flags |= desc.Water ? Pbr::FlagWater : 0u;
@@ -105,6 +106,28 @@ namespace Engine
 
 		entry.Waiting = waiting;
 
+		// Live views stand in for the emissive and base colour textures.
+		const auto viewed = [&](LiveViewHandle view)
+		{
+			return view.IsValid() && viewResolver ? viewResolver(view) : ViewTexture{};
+		};
+		const ViewTexture emissiveView = viewed(d.EmissiveView);
+		const ViewTexture colorView = viewed(d.BaseColorView);
+		// Black, not the white fallback, while there is no picture.
+		const float emissiveScale = d.EmissiveView.IsValid() && emissiveView.Texture == 0 ? 0.0f : 1.0f;
+		const float colorScale = d.BaseColorView.IsValid() && colorView.Texture == 0 ? 0.0f : 1.0f;
+		const std::uint32_t viewSampler = std::max(emissiveView.Sampler, colorView.Sampler);
+
+		if (d.EmissiveView.IsValid())
+		{
+			indices[3] = emissiveView.Texture;
+		}
+
+		if (d.BaseColorView.IsValid())
+		{
+			indices[0] = colorView.Texture;
+		}
+
 		if (!force && indices == entry.TextureIndices)
 		{
 			return;
@@ -113,11 +136,12 @@ namespace Engine
 		entry.TextureIndices = indices;
 		auto& instance = *entry.Instance;
 		instance.SetVector("BaseColorFactor",
-			std::array<float, 4>{ Finite(d.BaseColor[0], 1, 0, 1), Finite(d.BaseColor[1], 1, 0, 1), Finite(d.BaseColor[2], 1, 0, 1),
-				Finite(d.BaseColor[3], 1, 0, 1) });
+			std::array<float, 4>{ Finite(d.BaseColor[0], 1, 0, 1) * colorScale, Finite(d.BaseColor[1], 1, 0, 1) * colorScale,
+				Finite(d.BaseColor[2], 1, 0, 1) * colorScale, Finite(d.BaseColor[3], 1, 0, 1) });
 		instance.SetVector("EmissiveFactor",
 			std::array<float, 3>{
-				Finite(d.Emissive[0], 0, 0, 1e4f), Finite(d.Emissive[1], 0, 0, 1e4f), Finite(d.Emissive[2], 0, 0, 1e4f) });
+				Finite(d.Emissive[0], 0, 0, 1e4f) * emissiveScale, Finite(d.Emissive[1], 0, 0, 1e4f) * emissiveScale,
+				Finite(d.Emissive[2], 0, 0, 1e4f) * emissiveScale });
 		instance.SetFloat("MetallicFactor", Finite(d.Metallic, 0, 0, 1));
 		instance.SetFloat("RoughnessFactor", Finite(d.Roughness, 0.5f, 0, 1));
 		instance.SetFloat("NormalScale", Finite(d.NormalScale, 1, 0, 10));
@@ -133,7 +157,7 @@ namespace Engine
 			std::array<float, 4>{ Finite(effect[0], 0, 0, 1), Finite(effect[1], 0, 0, 1), Finite(effect[2], 0, 0, 1), Finite(effect[3], 0, 0, 1) } :
 			std::array<float, 4>{ Finite(d.EmissiveShade[0], 1, -4, 4), Finite(d.EmissiveShade[1], 0, -4, 4), Finite(d.EmissiveShade[2], 0, -4, 4),
 				Finite(d.EmissiveShade[3], 1, 0, 4) });
-		instance.SetSampler("MaterialSampler", d.PixelArt ? GetPixelArtSamplers() : (d.PointSampled ? pointSampler : d.Atlas && atlasSampler ? atlasSampler : sampler));
+		instance.SetSampler("MaterialSampler", viewSampler != 0 ? viewSampler : d.PixelArt ? GetPixelArtSamplers() : (d.PointSampled ? pointSampler : d.Atlas && atlasSampler ? atlasSampler : sampler));
 		// A texture that is not resident yet samples the white fallback (element 0), which
 		// the shader treats as "no texture" for the base color and occlusion.
 		instance.SetTexture("BaseColorTexture", indices[0]);
@@ -357,10 +381,13 @@ namespace Engine
 		const bool registered = residency.GetBindlessGeneration() != generationSeen;
 		releasesSeen = residency.GetReleaseCount();
 		generationSeen = residency.GetBindlessGeneration();
+		const std::uint64_t views = viewGeneration ? viewGeneration() : 0;
+		const bool viewsChanged = views != viewsSeen;
+		viewsSeen = views;
 
 		for (auto& [set, entry] : entries)
 		{
-			if (all || (registered && entry.Waiting) || (rotate && (set & 15u) == turn))
+			if (all || (viewsChanged && (entry.Desc.EmissiveView.IsValid() || entry.Desc.BaseColorView.IsValid())) || (registered && entry.Waiting) || (rotate && (set & 15u) == turn))
 			{
 				Write(entry, false);
 			}

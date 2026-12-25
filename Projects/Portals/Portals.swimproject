@@ -1,0 +1,19 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Portals",
+  "StartupScene": "Scenes/Menu.swimscene",
+  "Module": "Portals",
+  "AlwaysExport": [
+    "Audio",
+    "Materials",
+    "Models",
+    "Textures/Panes"
+  ],
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "demo_volume"
+    ]
+  }
+}

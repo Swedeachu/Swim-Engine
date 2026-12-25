@@ -34,7 +34,7 @@ clouds->Settings.Coverage = 0.8f; // Storm coming.
 clouds->Enabled = false;          // Or switch it off.
 ```
 
-`FrameRenderer::AddFeature`, `RemoveFeature`, `GetFeatures` and `FindFeature<T>()` manage the list. Settings are plain structs on the feature object and are read when the frame is recorded. The sandbox keeps its three features in `Sandbox::AddAtmosphereFeatures` and exposes them on the Rendering tab.
+`FrameRenderer::AddFeature`, `RemoveFeature`, `GetFeatures` and `FindFeature<T>()` manage the list. Settings are plain structs on the feature object and are read when the frame is recorded. The Sandbox project shows three of them on its Rendering tab.
 
 ## Stages
 
@@ -119,7 +119,7 @@ The render-graph states (sampled read, storage write) are declared automatically
 
 ## Drawing geometry into the engine passes
 
-A feature can also add draws to the engine's own geometry passes: the depth prepass, the Forward+ opaque and transparent passes, and every rendered shadow-atlas tile. The geometry is lit by the clustered lights, receives and casts shadows, writes motion vectors and the screen-space targets, and is resolved by TAA like the scene. The intended shape is GPU-driven: a compute pass culls the feature's data into indirect arguments, and the vertex stage pulls its vertices from a storage buffer (no vertex or index buffers). `Game::BoxField` in the sandbox is a complete example (`Source/Game/Features/BoxField.*`, `Source/Game/Shaders/BoxField*.slang`, bookmark "Box field").
+A feature can also add draws to the engine's own geometry passes: the depth prepass, the Forward+ opaque and transparent passes, and every rendered shadow-atlas tile. The geometry is lit by the clustered lights, receives and casts shadows, writes motion vectors and the screen-space targets, and is resolved by TAA like the scene. The intended shape is GPU-driven: a compute pass culls the feature's data into indirect arguments, and the vertex stage pulls its vertices from a storage buffer (no vertex or index buffers). `BoxField` of the Sandbox project is a complete example (`Projects/Sandbox/Source/Features/BoxField.*`, `Projects/Sandbox/Shaders/BoxField*.slang`, bookmark "Box field").
 
 **1. Say which passes.** `GetGeometryPasses()` returns a mask of `RenderGeometryPassBit(RenderGeometryPass::DepthPrepass | Opaque | Transparent | Shadow)` (`RenderGeometryAllPasses` for all four). `GetStage()` and `Record()` have defaults, so a geometry-only feature overrides neither.
 
@@ -164,7 +164,7 @@ swim_add_runtime_shader(TerrainShadow SOURCE Shaders/Terrain.slang DEFINES TERRA
 2. `CullGeometry` tests everything in the frustum against the HZB (`HzbOccluded` in `Features/HzbOcclusion.slang`; bind the pyramid with `.Texture("Hzb", occlusion.Pyramid)`), appends what is visible and was not drawn early to the late set, and writes each object's visibility for the next frame into a persistent buffer.
 3. `DrawGeometry` draws the early set in the depth prepass and the opaque pass as usual, and the late set in the opaque pass with `RenderGeometryState::SkipsPrepass = true` (depth test and writes, as if there were no prepass).
 
-Newly visible objects are drawn in the same frame (a phase later), so nothing pops in. `Game::BoxField` culls its camera view this way (`BoxFieldLateCull` in `BoxFieldCompute.slang`). The engine's own scene objects are still frustum-culled only.
+Newly visible objects are drawn in the same frame (a phase later), so nothing pops in. `BoxField` culls its camera view this way (`BoxFieldLateCull` in `BoxFieldCompute.slang`). The engine's own scene objects are still frustum-culled only.
 
 **Culling with `IndirectCuller`.** `Engine::IndirectCuller` (`Features/IndirectCuller.h`) implements both phases for a feature's own items.
 - Each item has a world-space box and a `DrawIndirectCommand`.

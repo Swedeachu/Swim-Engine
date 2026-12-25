@@ -1,0 +1,110 @@
+{
+  "$Type": "Loading Tips",
+  "Tips": [
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "FREEFLOW",
+        "Text": "Look at a thug and strike: Man Cat flies to him. Look at the next one and strike again. Keep the beat and the combo climbs."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "COUNTER",
+        "Text": "Lines flash over a thug about to swing. Right click (or Y) to parry, then strike straight back for a riposte that drops him."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "CRITICAL STRIKE",
+        "Text": "Strike again just as a blow lands. Critical strikes double the hit and the combo."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "CAPE STUN",
+        "Text": "Ninjas block what they can see coming. Stun them with the cape (X, or Shift in a fight)."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "BEATDOWN",
+        "Text": "Mash strike on a stunned thug, eight or more a second, and Man Cat pins him with a flurry that ends in a knockout."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "CHAIRS",
+        "Text": "A thug lifting a chair means it is coming your way. Counter it to send it straight back."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "COMBAT",
+        "Title": "SPECIAL MOVES",
+        "Text": "A long combo charges E, Q, R and T. Caterang Storm takes out everyone already on the floor."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "GADGETS",
+        "Title": "QUICKFIRE",
+        "Text": "Double-tap a gadget key to fire it at the nearest thug without stopping the fight."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "GADGETS",
+        "Title": "EXPLOSIVE GEL",
+        "Text": "Gadget 3 sticks a gel charge to the floor. Look at it until it glows, then double-tap 3 to blow it and everyone near it."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "GADGETS",
+        "Title": "THE ZAPPER",
+        "Text": "A ball of current that locks a thug in a seizure, then jumps to two more nearby."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "GADGETS",
+        "Title": "ICE GRENADE",
+        "Text": "Frozen thugs shatter at the next blow. Out cold, no getting up."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "TRAVEL",
+        "Title": "GRAPNEL BOOST",
+        "Text": "Hold F (or tap Space) while the grapnel reels you in: Man Cat launches high over the edge straight into a glide."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "TRAVEL",
+        "Title": "DIVE AND PULL UP",
+        "Text": "Gliding, W pitches down to build speed and S pulls up to trade it for height. Shift dives steep. Pull out of a fast dive to swoop."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "TRAVEL",
+        "Title": "THE STORM",
+        "Text": "Nothing flies past the storm wall over the sea. It turns every glide back to the city."
+      }
+    },
+    {
+      "Object": {
+        "Kind": "DETECTIVE",
+        "Title": "CAT VISION",
+        "Text": "Press C. Red is armed, amber unarmed, blue is down for good. Chairs glow green."
+      }
+    }
+  ]
+}

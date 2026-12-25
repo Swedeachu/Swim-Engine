@@ -59,6 +59,15 @@ namespace Engine
 			return false;
 		}
 
+		bool Remove(std::string_view name)
+		{
+			return std::erase_if(descriptors,
+					   [&](const Descriptor& descriptor)
+					   {
+						   return descriptor.Name == name;
+					   }) != 0;
+		}
+
 		const std::vector<Descriptor>& GetDescriptors() const { return descriptors; }
 
 	private:

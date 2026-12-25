@@ -74,7 +74,7 @@ A `PlanarReflector` component (`Engine/Components/PlanarReflector.h`: `Shape` Bo
 **Controls.**
 - Settings: `RenderSettings::PlanarReflections` (`PlanarReflectionSettings`).
 - Console: `render.set planar.planes|atlas|captures|supersample|scale|min-screen|ssr-fallback|sphere-cos|motion|max-age|cull`.
-- Toggles: the `reflections.planar` toggle, `sandbox.planar 0|1` and the HUD checkbox.
+- Toggles: the `reflections.planar` toggle, in the Sandbox project `sandbox.planar 0|1` and the HUD checkbox.
 - Stats: `PlanarReflections` (records), `PlanarCaptures` (re-renders this frame), `PlanarCandidates`.
 
 ## Ghosting fixes (2026-10-06)
@@ -138,7 +138,7 @@ Measured frame by frame (14 frames of the block passing the floor ball): isolate
 
 ## Debug views
 
-`ReflectionSettings::Debug` (`sandbox.reflectdebug`, or the Rendering tab):
+`ReflectionSettings::Debug` (`sandbox.reflectdebug` of the Sandbox project, or its Rendering tab):
 - **Sources:** planar is yellow, SSR is red, rejected SSR (hidden side) magenta, probes green, the environment blue. Non-reflective pixels are dimmed grey.
 - **Probe age:** a hue per probe slot × its coverage, darkened as its oldest face ages (0 → 4 s).
 
@@ -157,5 +157,5 @@ GPU 12.1 ms with 15 active probes and 3 faces captured per frame, against 11.9 m
 - `Render.ScreenSpace.HitValidation` (3).
 - `Render.ScreenSpaceEffects.BackFaceDepthAndProbesReachTheirPasses`.
 - `Render.Visibility.CaptureViewsCullTheirExcludedObject`.
-- `Game.Sandbox.TheReflectionLabHasProbesAndADynamicFloor`.
+- `Sandbox.Scene.TheReflectionLabHasProbesAndADynamicFloor`, in the Sandbox project.
 - The validated `RHI.Vulkan.Smoke.ScreenSpace` frame with back faces.

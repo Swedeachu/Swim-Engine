@@ -1,0 +1,9 @@
+{
+  "Format": "swim.plugin",
+  "FormatVersion": 1,
+  "Name": "CatAnimation",
+  "Label": "Cat Animation",
+  "Description": "Shows the animations of Man Cat and the thugs on any of them while they are edited, with joints to turn.",
+  "Version": "1.0",
+  "NeedsGame": "ManCat"
+}

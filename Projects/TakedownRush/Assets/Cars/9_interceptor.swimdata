@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 6
+  },
+  "Body": {
+    "Enum": "Interceptor"
+  },
+  "Boost": {
+    "Float": 4
+  },
+  "EnginePitch": {
+    "Float": 0.8999999761581421
+  },
+  "Handling": {
+    "Float": 6
+  },
+  "Name": "Interceptor",
+  "Paint": {
+    "Asset": "Paints/9_midnight.swimdata"
+  },
+  "Speed": {
+    "Float": 7
+  },
+  "Strength": {
+    "Float": 7
+  },
+  "Tagline": "Pursuit sedan. Heavy, fast, mean.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "BaseColor": {
+    "Color": [
+      0.1,
+      0.32,
+      0.62,
+      1.0
+    ]
+  },
+  "Roughness": {
+    "Float": 0.35
+  },
+  "Metallic": {
+    "Float": 0.0
+  }
+}

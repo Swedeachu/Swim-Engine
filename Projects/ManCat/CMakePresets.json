@@ -1,0 +1,22 @@
+{
+	"version": 6,
+	"configurePresets": [
+		{
+			"name": "visual-studio",
+			"displayName": "Visual Studio 2022",
+			"generator": "Visual Studio 17 2022",
+			"architecture": "x64",
+			"binaryDir": "${sourceDir}/.swim/VisualStudio"
+		},
+		{
+			"name": "ninja",
+			"displayName": "Ninja",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/.swim/Ninja"
+		}
+	],
+	"buildPresets": [
+		{ "name": "visual-studio", "configurePreset": "visual-studio", "configuration": "Release" },
+		{ "name": "ninja", "configurePreset": "ninja" }
+	]
+}

@@ -5,7 +5,7 @@
 #include "Engine/Systems/Scene/Scene.h"
 #include "Engine/Systems/Scene/SceneCommandBuffer.h"
 #include "Engine/Systems/Scene/SceneSystem.h"
-#include "Game/SandboxContent.h"
+#include "Engine/Runtime/Spawning.h"
 #include "Tests/Framework/Test.h"
 #include "Tests/Suites/Engine/HeadlessEngine.h"
 
@@ -483,11 +483,11 @@ SWIM_TEST("Engine.SceneRuntime", "PhysicsBodiesFallCollideAndCanBeRaycast")
 
 	const entt::entity floor = scene.CreateEntity("Floor");
 	scene.AddComponent<Engine::Transform>(floor, Engine::Transform({ 0, -0.5f, 0 }, glm::vec3(1.0f)));
-	Game::AddBoxBody(scene, floor, Engine::RigidbodyType::Static, { 10.0f, 0.5f, 10.0f });
+	Engine::AddBoxBody(scene, floor, Engine::RigidbodyType::Static, { 10.0f, 0.5f, 10.0f });
 
 	const entt::entity ball = scene.CreateEntity("Ball");
 	scene.AddComponent<Engine::Transform>(ball, Engine::Transform({ 0, 3.0f, 0 }, glm::vec3(1.0f)));
-	Game::AddSphereBody(scene, ball, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
+	Engine::AddSphereBody(scene, ball, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
 	scene.EmplaceBehavior<Probe>(ball, &log, ProbeKind::Playing)->EnableCollisionCallBacks();
 
 	SWIM_REQUIRE(engine.Tick(90)); // 1.5 s: falls 2.5 m and settles.
@@ -530,15 +530,15 @@ SWIM_TEST("Engine.SceneRuntime", "ScaledCollidersRestOnTheirSurfaceAndInitialVel
 
 	const entt::entity floor = scene.CreateEntity("Floor");
 	scene.AddComponent<Engine::Transform>(floor, Engine::Transform({ 0, -0.5f, 0 }, glm::vec3(40.0f, 1.0f, 40.0f)));
-	Game::AddBoxBody(scene, floor, Engine::RigidbodyType::Static, glm::vec3(0.5f));
+	Engine::AddBoxBody(scene, floor, Engine::RigidbodyType::Static, glm::vec3(0.5f));
 
 	const entt::entity resting = scene.CreateEntity("Resting");
 	scene.AddComponent<Engine::Transform>(resting, Engine::Transform({ -3.0f, 1.0f, 0 }, glm::vec3(0.4f)));
-	Game::AddSphereBody(scene, resting, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
+	Engine::AddSphereBody(scene, resting, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
 
 	const entt::entity fired = scene.CreateEntity("Fired");
 	scene.AddComponent<Engine::Transform>(fired, Engine::Transform({ 3.0f, 1.0f, 0 }, glm::vec3(0.4f)));
-	Game::AddSphereBody(scene, fired, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
+	Engine::AddSphereBody(scene, fired, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
 	scene.GetRegistry().get<Engine::Rigidbody>(fired).SetInitialLinearVelocity({ 0.0f, 0.0f, 12.0f });
 
 	SWIM_REQUIRE(engine.Tick(20));
@@ -547,6 +547,35 @@ SWIM_TEST("Engine.SceneRuntime", "ScaledCollidersRestOnTheirSurfaceAndInitialVel
 	SWIM_REQUIRE(engine.Tick(100));
 	const float y = scene.GetRegistry().get<Engine::Transform>(resting).GetPosition().y;
 	SWIM_CHECK_NEAR(y, 0.2f, 0.03f);
+}
+
+// A body made anew where the entity was put (a player that fell and starts again) is drawn there
+// and goes on from there.
+SWIM_TEST("Engine.SceneRuntime", "ARebuiltBodyStartsWhereItsEntityWasPut")
+{
+	ProbeLog log;
+	Swim::Tests::HeadlessEngine engine(
+		[&log](Engine::SceneSystem& scenes)
+		{
+			RegisterProbeScenes(scenes, log);
+		});
+	SWIM_REQUIRE(engine.Started());
+	auto& scene = engine.Scene();
+	auto& registry = scene.GetRegistry();
+	const entt::entity ball = scene.CreateEntity("Ball");
+	scene.AddComponent<Engine::Transform>(ball, Engine::Transform({ 0, 3.0f, 0 }, glm::vec3(1.0f)));
+	Engine::AddSphereBody(scene, ball, Engine::RigidbodyType::Dynamic, 0.5f, 1.0f);
+	SWIM_REQUIRE(engine.Tick(60));
+	SWIM_CHECK(registry.get<Engine::Transform>(ball).GetPosition().y < 0.0f);
+
+	registry.get<Engine::Transform>(ball).SetPosition({ 5.0f, 40.0f, 0.0f });
+	registry.get<Engine::Rigidbody>(ball).dirty = true;
+	SWIM_REQUIRE(engine.Tick(3));
+	const glm::vec3 soon = registry.get<Engine::Transform>(ball).GetPosition();
+	SWIM_CHECK_NEAR(soon.x, 5.0f, 0.01f);
+	SWIM_CHECK_NEAR(soon.y, 40.0f, 0.2f);
+	SWIM_REQUIRE(engine.Tick(30));
+	SWIM_CHECK(registry.get<Engine::Transform>(ball).GetPosition().y < soon.y - 0.5f);
 }
 
 namespace

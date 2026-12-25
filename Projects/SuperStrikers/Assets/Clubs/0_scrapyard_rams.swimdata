@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Ram Raid"
+  },
+  "AbilityName": "RAM RAID",
+  "AbilityText": "Head down and through everyone in the way, ball and all.",
+  "Accent": {
+    "Color": [
+      1.0,
+      0.6200000047683716,
+      0.1599999964237213,
+      1
+    ]
+  },
+  "Captain": "Gantry",
+  "CaptainAggression": {
+    "Float": 88.0
+  },
+  "CaptainAgility": {
+    "Float": 62.0
+  },
+  "CaptainDefending": {
+    "Float": 80.0
+  },
+  "CaptainPace": {
+    "Float": 70.0
+  },
+  "CaptainPassing": {
+    "Float": 62.0
+  },
+  "CaptainShooting": {
+    "Float": 82.0
+  },
+  "CaptainStamina": {
+    "Float": 80.0
+  },
+  "CaptainStrength": {
+    "Float": 95.0
+  },
+  "CaptainTechnique": {
+    "Float": 62.0
+  },
+  "Directness": {
+    "Float": 0.6200000047683716
+  },
+  "Epithet": "A horned welder who opens doors without the handle",
+  "Flair": {
+    "Float": 0.25
+  },
+  "Home": {
+    "Enum": "Scrapyard"
+  },
+  "KeeperHandling": {
+    "Float": 74.0
+  },
+  "KeeperReach": {
+    "Float": 72.0
+  },
+  "KeeperReflexes": {
+    "Float": 70.0
+  },
+  "LongShots": {
+    "Float": 0.5
+  },
+  "Minion": "Boltlings",
+  "MinionAggression": {
+    "Float": 78.0
+  },
+  "MinionAgility": {
+    "Float": 62.0
+  },
+  "MinionDefending": {
+    "Float": 74.0
+  },
+  "MinionPace": {
+    "Float": 66.0
+  },
+  "MinionPassing": {
+    "Float": 62.0
+  },
+  "MinionShooting": {
+    "Float": 66.0
+  },
+  "MinionStamina": {
+    "Float": 76.0
+  },
+  "MinionStrength": {
+    "Float": 82.0
+  },
+  "MinionTechnique": {
+    "Float": 58.0
+  },
+  "Motto": "WE BEND, YOU BREAK",
+  "Name": "Scrapyard Rams",
+  "Press": {
+    "Float": 0.550000011920929
+  },
+  "Primary": {
+    "Color": [
+      0.7599999904632568,
+      0.33000001311302185,
+      0.11999999731779099,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.44999998807907104
+  },
+  "Secondary": {
+    "Color": [
+      0.20000000298023224,
+      0.20999999344348907,
+      0.23000000417232513,
+      1
+    ]
+  },
+  "Short": "RAM",
+  "Tempo": {
+    "Float": 0.5
+  },
+  "Violence": {
+    "Float": 0.9200000166893005
+  },
+  "Width": {
+    "Float": 0.44999998807907104
+  }
+}

@@ -182,6 +182,46 @@ SWIM_TEST("Input.InputSystem", "CursorShapeRequestStaysUntilChangedAndResets")
 	SWIM_CHECK(input.GetCursorShape() == CursorShape::Arrow);
 }
 
+SWIM_TEST("Input.InputSystem", "RumbleFadesAndGoesToTheGamepadInUse")
+{
+	using namespace Swim::Platform;
+	Swim::Input::InputSystem input;
+	input.Reset();
+	SWIM_CHECK(input.AdvanceRumble(0.1f).Low == 0.0f);
+
+	input.Rumble(1.0f, 0.5f, 0.4f);
+	input.Rumble(0.2f, 0.9f, 0.1f); // Beside it: of each motor the strongest is felt.
+	auto level = input.AdvanceRumble(0.2f);
+	SWIM_CHECK_NEAR(level.Low, 1.0f, 1.0e-5f);
+	SWIM_CHECK_NEAR(level.High, 0.9f, 1.0e-5f);
+	level = input.AdvanceRumble(0.3f);
+	SWIM_CHECK_NEAR(level.Low, 0.5f, 1.0e-5f);
+	SWIM_CHECK_NEAR(level.High, 0.25f, 1.0e-5f);
+	SWIM_CHECK(input.AdvanceRumble(0.1f).Low == 0.0f);
+
+	InputEvent event;
+	event.Type = InputEventType::GamepadButtonDown;
+	event.Device = 7;
+	event.Gamepad = GamepadButton::South;
+	input.ProcessInputEvent(event);
+	SWIM_CHECK(input.GetGamepadInUse() == 7);
+
+	// Whoever follows it (a game in the editor) has the same one in hand, but its own shaking.
+	input.Rumble(1.0f, 1.0f, 1.0f);
+	Swim::Input::InputSystem game;
+	Swim::Input::InputSystem::Pass pass;
+	pass.Gamepads = true;
+	game.Follow(input, pass);
+	SWIM_CHECK(game.GetGamepadInUse() == 7);
+	SWIM_CHECK(game.AdvanceRumble(0.1f).Low == 0.0f);
+
+	event = {};
+	event.Type = InputEventType::KeyDown;
+	event.Key = KeyCode::W;
+	input.ProcessInputEvent(event);
+	SWIM_CHECK(input.GetGamepadInUse() == 0);
+}
+
 SWIM_TEST("Input.InputSystem", "CursorImageRequestYieldsToShapesAndResets")
 {
 	using Swim::Platform::CursorShape;
@@ -289,4 +329,57 @@ SWIM_TEST("Input.InputSystem", "FileDropsArriveForOneFrame")
 
 	input.AdvanceFrame();
 	SWIM_CHECK(input.GetFileDrops().empty());
+}
+
+// A game in a panel of the editor: it has what the editor has, as far as it is let through.
+SWIM_TEST("Input.InputSystem", "FollowLetsThroughOnlyWhatItIsTold")
+{
+	using namespace Swim;
+
+	Input::InputSystem editor;
+	Input::InputSystem game;
+	editor.Reset();
+	game.Reset();
+	const auto key = [&](Platform::KeyCode code, bool down)
+	{
+		Platform::InputEvent event{};
+		event.Type = down ? Platform::InputEventType::KeyDown : Platform::InputEventType::KeyUp;
+		event.Key = code;
+		editor.ProcessInputEvent(event);
+	};
+	Input::InputSystem::Pass pass;
+	const auto frame = [&]
+	{
+		editor.AdvanceFrame();
+		game.Follow(editor, pass);
+	};
+
+	key(Platform::KeyCode::W, true);
+	frame();
+	SWIM_CHECK(!game.IsKeyDown(Platform::KeyCode::W));
+
+	// Held since before the game had the keys: not a press of its own.
+	pass.Keys = true;
+	frame();
+	SWIM_CHECK(!game.IsKeyDown(Platform::KeyCode::W));
+	key(Platform::KeyCode::W, false);
+	frame();
+	key(Platform::KeyCode::W, true);
+	frame();
+	SWIM_CHECK(game.IsKeyDown(Platform::KeyCode::W));
+	SWIM_CHECK(game.IsKeyTriggered(Platform::KeyCode::W));
+	frame();
+	SWIM_CHECK(game.IsKeyDown(Platform::KeyCode::W));
+	SWIM_CHECK(!game.IsKeyTriggered(Platform::KeyCode::W));
+
+	pass.Withheld = { Platform::KeyCode::F11 };
+	key(Platform::KeyCode::F11, true);
+	frame();
+	SWIM_CHECK(!game.IsKeyDown(Platform::KeyCode::F11));
+
+	// Taken away: let go.
+	pass.Keys = false;
+	frame();
+	SWIM_CHECK(!game.IsKeyDown(Platform::KeyCode::W));
+	SWIM_CHECK(editor.IsKeyDown(Platform::KeyCode::W));
 }

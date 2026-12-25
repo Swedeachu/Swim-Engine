@@ -1,6 +1,9 @@
 #include "Engine/Systems/Audio/AudioSystemImpl.h"
 
+#include "Engine/IO/Pack.h"
+#include "Engine/Platform/AtomicFile.h"
 #include "Engine/Systems/Audio/AudioEffects.h"
+#include "Engine/Systems/Project/ProjectFiles.h"
 
 namespace Engine
 {
@@ -270,6 +273,30 @@ namespace Engine
 		return impl->roots.find(name) != impl->roots.end();
 	}
 
+	void AudioSystem::SetProjectFiles(std::shared_ptr<const ProjectFiles> files)
+	{
+		auto& I = *impl;
+
+		if (files == I.projectFiles)
+		{
+			return;
+		}
+
+		I.projectFiles = files;
+		I.soundIds.clear(); // Who has a handle keeps the sound it stands for.
+
+		for (auto& group : I.groups)
+		{
+			group.Expanded = false;
+			group.Sounds.clear();
+		}
+
+#if SWIM_AUDIO_MINIAUDIO
+		const std::lock_guard lock(I.fileAccess.Lock);
+		I.fileAccess.Files = std::move(files);
+#endif
+	}
+
 	std::filesystem::path AudioSystem::ResolvePath(std::string_view path) const
 	{
 		auto& I = *impl;
@@ -295,6 +322,30 @@ namespace Engine
 		}
 
 		std::filesystem::path relative(std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size()));
+
+		if (I.projectFiles && !relative.is_absolute())
+		{
+			const std::string name = "Assets/" + std::string(path);
+
+			if (const auto& pack = I.projectFiles->GetPack())
+			{
+				if (pack->Find(name))
+				{
+					return Swim::Platform::PathFromUtf8(std::string(PackedPrefix) + name);
+				}
+			}
+			else
+			{
+				std::error_code error;
+				auto file = I.projectFiles->GetFolder() / Swim::Platform::PathFromUtf8(name);
+
+				if (std::filesystem::is_regular_file(file, error))
+				{
+					return file;
+				}
+			}
+		}
+
 		return relative.is_absolute() || I.desc.AssetRoot.empty() ? relative : I.desc.AssetRoot / relative;
 	}
 
@@ -454,6 +505,15 @@ namespace Engine
 				impl->StopSlot(i, fadeSeconds);
 			}
 		}
+	}
+
+	void AudioSystem::SetHeld(bool held)
+	{
+#if SWIM_AUDIO_MINIAUDIO
+		impl->held.store(held, std::memory_order_relaxed);
+#else
+		(void)held;
+#endif
 	}
 
 	void AudioSystem::SetPaused(VoiceHandle handle, bool paused)
@@ -709,7 +769,21 @@ namespace Engine
 					}
 				}
 
+				if (I.projectFiles && !folder.empty() && folder.find(":/") == std::string::npos)
+				{
+					const std::string under = "Assets/" + folder;
+
+					for (const std::string& path : I.projectFiles->List(under.substr(0, under.size() - 1), ""))
+					{
+						if (const std::string candidate = path.substr(under.size()); candidate.find('/') == std::string::npos && GlobMatch(file, candidate))
+						{
+							names.push_back(candidate);
+						}
+					}
+				}
+
 				std::sort(names.begin(), names.end());
+				names.erase(std::unique(names.begin(), names.end()), names.end());
 
 				for (const auto& match : names)
 				{

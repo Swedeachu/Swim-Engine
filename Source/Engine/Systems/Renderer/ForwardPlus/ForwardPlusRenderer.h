@@ -100,6 +100,9 @@ namespace Swim::Render
 		std::vector<ForwardPlusPageSlot> PageSlots;			  // Same order as VisibilityFrameDesc::IndexPages.
 		const GpuMaterialGraphResources* Materials = nullptr;
 		Rhi::DescriptorTable* Bindless = nullptr; // BindlessResourceTable::GetTable() (ForwardPlusBindlessSpace).
+		// Textures of the bindless table that passes of the same graph write (live views):
+		// declared as reads by every pass that may sample them through it.
+		std::vector<GraphTexture> BindlessTextures;
 		const GpuLightGraphResources* Lights = nullptr;
 		const ClusterGraphResources* Clusters = nullptr; // Built for this view and viewport.
 		// Optional image-based lighting; BrdfLut is required with it. Without it the

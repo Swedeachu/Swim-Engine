@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Arc Lash"
+  },
+  "AbilityName": "ARC LASH",
+  "AbilityText": "Lightning leaps from opponent to opponent and leaves them twitching.",
+  "Accent": {
+    "Color": [
+      0.6000000238418579,
+      0.75,
+      1.0,
+      1
+    ]
+  },
+  "Captain": "Doctor Ohma",
+  "CaptainAggression": {
+    "Float": 52.0
+  },
+  "CaptainAgility": {
+    "Float": 84.0
+  },
+  "CaptainDefending": {
+    "Float": 58.0
+  },
+  "CaptainPace": {
+    "Float": 82.0
+  },
+  "CaptainPassing": {
+    "Float": 82.0
+  },
+  "CaptainShooting": {
+    "Float": 78.0
+  },
+  "CaptainStamina": {
+    "Float": 76.0
+  },
+  "CaptainStrength": {
+    "Float": 52.0
+  },
+  "CaptainTechnique": {
+    "Float": 80.0
+  },
+  "Directness": {
+    "Float": 0.550000011920929
+  },
+  "Epithet": "Struck twice, on purpose, for science",
+  "Flair": {
+    "Float": 0.550000011920929
+  },
+  "Home": {
+    "Enum": "Rooftop"
+  },
+  "KeeperHandling": {
+    "Float": 62.0
+  },
+  "KeeperReach": {
+    "Float": 66.0
+  },
+  "KeeperReflexes": {
+    "Float": 84.0
+  },
+  "LongShots": {
+    "Float": 0.550000011920929
+  },
+  "Minion": "Sparkies",
+  "MinionAggression": {
+    "Float": 52.0
+  },
+  "MinionAgility": {
+    "Float": 78.0
+  },
+  "MinionDefending": {
+    "Float": 56.0
+  },
+  "MinionPace": {
+    "Float": 76.0
+  },
+  "MinionPassing": {
+    "Float": 72.0
+  },
+  "MinionShooting": {
+    "Float": 62.0
+  },
+  "MinionStamina": {
+    "Float": 74.0
+  },
+  "MinionStrength": {
+    "Float": 50.0
+  },
+  "MinionTechnique": {
+    "Float": 68.0
+  },
+  "Motto": "CURRENT CHAMPIONS",
+  "Name": "Voltage United",
+  "Press": {
+    "Float": 0.75
+  },
+  "Primary": {
+    "Color": [
+      0.9800000190734863,
+      0.8799999952316284,
+      0.11999999731779099,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.550000011920929
+  },
+  "Secondary": {
+    "Color": [
+      0.1599999964237213,
+      0.18000000715255737,
+      0.46000000834465027,
+      1
+    ]
+  },
+  "Short": "VLT",
+  "Tempo": {
+    "Float": 0.8500000238418579
+  },
+  "Violence": {
+    "Float": 0.30000001192092896
+  },
+  "Width": {
+    "Float": 0.6000000238418579
+  }
+}

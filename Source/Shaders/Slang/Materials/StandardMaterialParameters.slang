@@ -26,6 +26,9 @@ static const uint StandardMaterialFlagWater = 1u << 9;
 static const uint StandardMaterialFlagLand = 1u << 10;
 // Car paint (Features/PaintSurface.slang): EmissiveShade is the colour at the edges and the flake.
 static const uint StandardMaterialFlagCarPaint = 1u << 11;
+// A screen showing a live view: with Unlit, the path tracer shows its picture as it is, this
+// frame's, instead of averaging it over time as it does light.
+static const uint StandardMaterialFlagScreen = 1u << 12;
 
 struct StandardMaterialParameters
 {

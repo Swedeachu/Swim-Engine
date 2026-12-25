@@ -97,6 +97,7 @@ namespace Swim::Render
 			GraphBuffer ShadowViews;
 			std::vector<GraphBuffer> VertexPages; // Per slot.
 			std::vector<GraphBuffer> IndexPages;  // Per slot.
+			std::vector<GraphTexture> BindlessTextures; // ForwardPlusFrame::BindlessTextures.
 		};
 
 		// One set of opaque draws: the Single/early phase, and with two-phase occlusion the late one.
@@ -126,6 +127,12 @@ namespace Swim::Render
 			b.Read(inputs.Prefiltered, S::ShaderRead);
 			b.Read(inputs.BrdfLut, S::ShaderRead);
 			b.Read(inputs.ShadowAtlas, S::ShaderRead);
+
+			for (const auto texture : inputs.BindlessTextures)
+			{
+				b.Read(texture, S::ShaderRead);
+			}
+
 			std::vector<GraphBuffer> declared;
 			const auto once = [&](GraphBuffer page, S state)
 			{
@@ -560,6 +567,7 @@ namespace Swim::Render
 		BindEnvironment(r);
 		BindShadows(r);
 
+		r.Inputs.BindlessTextures = frame.BindlessTextures;
 		r.Inputs.Instances = frame.Scene->Instances;
 		r.Inputs.Transforms = frame.Scene->Transforms;
 		r.Inputs.DrawRecords = frame.Visibility->DrawRecords;

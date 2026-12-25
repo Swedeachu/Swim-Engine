@@ -67,6 +67,11 @@ namespace Engine
 		// user-data root unless absolute. Loaded after startup, before --exec commands, and
 		// written on exit when a saved setting changed. Empty: no config file (--config=none).
 		std::string UserConfigFile{ "config.cfg" };
+		// Without a config file of its own the application takes over, once, the variables that
+		// begin with one of these prefixes from an older program's settings folder
+		// ("Company/Program", Commands/OlderSettings.h).
+		std::string OlderSettingsFolder;
+		std::vector<std::string> OlderSettingsVariables;
 		// Default of the saved look_sensitivity setting (0..100; 50 is one unit of look per
 		// unit of raw mouse motion, the curve is cubic so both ends stay usable).
 		double LookSensitivityDefault{ 50.0 };

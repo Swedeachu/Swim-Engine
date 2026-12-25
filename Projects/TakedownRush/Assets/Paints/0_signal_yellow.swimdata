@@ -1,0 +1,18 @@
+{
+  "$Type": "Paint",
+  "Color": {
+    "Color": [
+      1,
+      0.8199999928474426,
+      0.05000000074505806,
+      1
+    ]
+  },
+  "Finish": {
+    "Enum": "Gloss"
+  },
+  "Name": "Signal Yellow",
+  "Rims": {
+    "Enum": "Black"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "BaseColor": {
+    "Color": [
+      0.42,
+      0.2,
+      0.07,
+      1.0
+    ]
+  },
+  "Roughness": {
+    "Float": 0.8
+  },
+  "Pattern": {
+    "Enum": "Grid"
+  },
+  "PatternColor": {
+    "Color": [
+      0.2,
+      0.09,
+      0.03,
+      1.0
+    ]
+  },
+  "PatternCells": {
+    "Int": 2
+  }
+}

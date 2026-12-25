@@ -1,0 +1,26 @@
+{
+  "Format": "swim.animation",
+  "Version": 1,
+  "Loop": 1.257,
+  "Blend": 0.15,
+  "Channels": {
+    "Head X": 16,
+    "Left Arm X": 30,
+    "Left Arm Z": -34,
+    "Left Forearm X": 40,
+    "Left Shin X": -46,
+    "Left Thigh X": [ [0, 34], [0.25, 40], [0.5, 34], [0.75, 28] ],
+    "Left Thigh Z": -4,
+    "Right Arm X": 172,
+    "Right Arm Z": -6,
+    "Right Forearm X": 4,
+    "Right Shin X": -30,
+    "Right Thigh X": [ [0, -6], [0.25, -12], [0.5, -6], [0.75, 0] ],
+    "Right Thigh Z": 4,
+    "Spine X": 8,
+    "Tail 1 X": -10,
+    "Tail 2 X": -30,
+    "Tail 3 X": -30,
+    "Tail 4 X": -25
+  }
+}

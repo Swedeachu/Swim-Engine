@@ -1,6 +1,6 @@
 # Swim Engine
 
-Swim Engine is built on **EnTT**, a custom **Scene System**, a first-party cross-platform **Platform/Input foundation**, and a modern GPU-driven **Vulkan** renderer behind an explicit RHI: RenderGraph, GPU scene and visibility, clustered Forward+, shadows, image-based lighting, post, TAA, screen-space effects, GPU particles, GPU skinning and retained UI. The runtime and its sandbox demo are described in [Engine runtime](docs/EngineRuntime.md).
+Swim Engine is built on **EnTT**, a custom **Scene System**, a first-party cross-platform **Platform/Input foundation**, and a modern GPU-driven **Vulkan** renderer behind an explicit RHI: RenderGraph, GPU scene and visibility, clustered Forward+, shadows, image-based lighting, post, TAA, screen-space effects, GPU particles, GPU skinning and retained UI. The runtime is described in [Engine runtime](docs/EngineRuntime.md), the editor in [Swim Editor](docs/Editor.md).
 The project is my life's work, nearly all knowledge in engineering I have goes into this in one way or another.
 <br>
 <br>
@@ -25,7 +25,7 @@ CMake is the only build-system source of truth. The repository does not commit g
 - Git and Python 3. Python is used by PhysX's upstream project bootstrap and the repository scripts.
 - Ninja is optional on Windows: the build scripts discover Ninja from PATH or the Visual Studio CMake tools install and fall back to the Visual Studio generator when necessary.
 - A Vulkan 1.3 driver with bindless descriptor support. The Vulkan SDK is only needed for its validation layers; without them Debug builds warn and run without validation. First-party shaders are Slang; CMake downloads a pinned `slangc` SDK automatically, and the RHI pins its own Vulkan headers.
-- On Linux, a C++20 compiler plus Ninja builds the full runtime (`Swim Engine`), the tools and the tests. Configure with `-DSWIM_BUILD_ENGINE=OFF` for a foundation-only build without the executable.
+- On Linux, a C++20 compiler plus Ninja builds the full runtime, the tools and the tests. Configure with `-DSWIM_BUILD_ENGINE=OFF` for a foundation-only build without the executable.
 
 SDL3 is fetched and built by CMake as a pinned CPM dependency; no system-installed SDL3 is required. `Source/Engine/Platform` owns SDL3 usage; consuming executables link SDL3 privately, and public engine headers remain SDL-free.
 
@@ -37,7 +37,7 @@ Generate a normal Visual Studio 2022 solution with:
 cmake --preset windows-vs
 ```
 
-Then open `build/windows-vs/SwimEngine.sln`. The solution is generated from the same `CMakeLists.txt` used by every other workflow. Solution Explorer mirrors the physical `Source/...` tree inside each project, and adding/removing/renaming C/C++ or shader files under `Source/Engine`, `Source/Game`, or `Source/Shaders` is picked up by the explicit CMake configure performed at the start of every supported clean/soft build.
+Then open `build/windows-vs/SwimEngine.sln`. The solution is generated from the same `CMakeLists.txt` used by every other workflow. Solution Explorer mirrors the physical `Source/...` tree inside each project, and adding/removing/renaming C/C++ or shader files under `Source/Engine`, `Source/Editor`, or `Source/Shaders` is picked up by the explicit CMake configure performed at the start of every supported clean/soft build.
 
 **The IDE never regenerates the project itself.** `CMAKE_SUPPRESS_REGENERATION` is forced on for the Visual Studio generator as well as Ninja. Without it CMake attaches a stamp-check custom build to *every* project, and because MSBuild builds projects in parallel, a stale stamp starts one concurrent CMake configure per project against the same build tree — which corrupts generated files and races on the shared dependency caches (typically surfacing as `could not lock config file .git/config`, then a cascade of `MSB8066` and a `LNK1181` for a library that was never produced).
 
@@ -46,7 +46,10 @@ So after editing any `CMakeLists.txt` or `cmake/*.cmake`, re-run a build script 
 The generated solution is intentionally organized instead of exposing every CMake target at the root:
 
 ```text
-SwimEngine                 # engine sources, enabled backends, and game code
+SwimEditor                 # the editor: the program to start
+SwimPlayer                 # what an exported game without C++ runs
+Engine/
+  SwimEngineRuntime        # the engine, a static library
 Tests/
   SwimTests                # the entire runnable test corpus, one program
   Header Boundary/         # per-module public-header compile gates
@@ -65,7 +68,7 @@ CMake/
   ALL_BUILD, ZERO_CHECK, INSTALL, ...
 ```
 
-Engine sources compile directly into `SwimEngine`; source filters mirror the directories on disk. Tests and examples compile the source lists they need and link their private SDK dependencies. Each final binary gets each source once, including the asset-compiler ownership case documented in [Visual Studio project structure](docs/VisualStudioProjectStructure.md). All runnable tests live in `SwimTests`. Tools, examples, public-header compile gates, and third-party dependencies remain separate targets grouped by purpose.
+Engine sources compile into the library `SwimEngineRuntime`, which the editor, the player and the tools link. Games are projects with a build and a solution of their own ([Editor](docs/Editor.md)); source filters mirror the directories on disk. Tests and examples compile the source lists they need and link their private SDK dependencies. Each final binary gets each source once, including the asset-compiler ownership case documented in [Visual Studio project structure](docs/VisualStudioProjectStructure.md). All runnable tests live in `SwimTests`. Tools, examples, public-header compile gates, and third-party dependencies remain separate targets grouped by purpose.
 
 Build either configuration from the terminal with:
 
@@ -75,7 +78,7 @@ cmake --build --preset windows-vs
 cmake --build --preset windows-vs-debug
 ```
 
-The generated executable keeps the historical name `Swim Engine.exe`.
+The program to start is `Swim Editor.exe`: its launcher opens the projects in `Projects/`.
 
 ### Clean and soft terminal builds
 
@@ -292,14 +295,15 @@ Artifacts are produced as real CMake `OUTPUT`s with depfiles (not `PRE_BUILD` si
 
 ## Running
 
-`Swim Engine` starts the sandbox demo: a physics and rendering playground with a UI control panel, world-space UI, lighting and shadows, play/pause/step/stop and a fly camera. Behind it stands the Crytek Sponza with 256 coloured lights roaming its atrium (`Assets/Models/Sponza/sponza-ktx-draco.glb`, Draco meshes and KTX2/Basis textures, cooked on first start into the repository's `Assets/Cooked/`, which development builds read directly). Hold the right mouse button and use WASD to fly, 1–7 jump between views (6 and 7 are Sponza), P pauses, N steps, F fires balls from the camera, C toggles all UI, V the control panel and X the diagnostics.
+`Swim Editor` opens the projects under `Projects/`; each also builds into a program of its own. The Sandbox is a physics and rendering playground with a UI control panel, world-space UI, lighting and shadows, play/pause/step/stop and a fly camera. Behind it stands the Crytek Sponza with 256 coloured lights roaming its atrium (`Projects/Sandbox/Assets/Models/Sponza/sponza-ktx-draco.glb`, Draco meshes and KTX2/Basis textures, cooked on first use). Hold the right mouse button and use WASD to fly, 1–7 jump between views (6 and 7 are Sponza), P pauses, N steps, F fires balls from the camera, C toggles all UI, V the control panel and X the diagnostics.
 
 ```bash
-./build/linux-release/"Swim Engine"                         # window
-./build/linux-release/"Swim Engine" --state=paused --physics=jolt
-./build/linux-release/"Swim Engine" --headless --size=1280x720 --frames=40 \
-    --fixed-delta=0.033 --scene=Sandbox --exec="sandbox.view 3" --capture=physics.ppm
-./build/linux-release/"Swim Engine" --help                  # every option
+"build/windows-release/Swim Editor.exe"                     # the launcher
+"build/windows-release/Swim Editor.exe" Projects/Sandbox    # one project
+SWIM_SHADER_DIR=build/windows-release/Shaders/Runtime Projects/Sandbox/.swim/Binaries/Sandbox.exe \
+    --project Projects/Sandbox --assets Assets --headless --size=1280x720 --frames=400 \
+    --fixed-delta=0.033 --exec="sandbox.view 3" --capture=physics.ppm
+Projects/Sandbox/.swim/Binaries/Sandbox.exe --help          # every option
 ```
 
 See [Engine runtime](docs/EngineRuntime.md) and [Performance analysis](docs/PerformanceAnalysis.md) for the frame, the engine state machine and simulation clock, the components scenes use, commands, tests and the current findings.
@@ -488,4 +492,4 @@ that image again. `RHI.Vulkan.Smoke.DepthSamplingAndComparisonReadback` clears D
 and a supported packed depth/stencil image, samples nonzero mip/layer views, checks
 raw reads and opposite comparison operators, and verifies output guards over three
 frames/two slots. It requires a graphics family capable of compute; it does not
-render through the sandbox or change the renderer's depth convention.
+render through the runtime or change the renderer's depth convention.

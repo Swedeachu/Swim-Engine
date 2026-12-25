@@ -1,0 +1,9 @@
+{
+  "Format": "swim.plugin",
+  "FormatVersion": 1,
+  "Name": "RacingTools",
+  "Label": "Racing Tools",
+  "Description": "Maps and checks of the courses, their land, cars and meshes from four sides, palettes, and pictures of the running game: as a panel and as agent tools.",
+  "Version": "1.0",
+  "NeedsGame": "TakedownRush"
+}

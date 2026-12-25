@@ -1,0 +1,30 @@
+{
+  "BaseColor": {
+    "Color": [
+      0.913099,
+      0.913099,
+      0.913099,
+      1.0
+    ]
+  },
+  "Roughness": {
+    "Float": 0.45
+  },
+  "Metallic": {
+    "Float": 0.0
+  },
+  "Pattern": {
+    "Enum": "Checker"
+  },
+  "PatternColor": {
+    "Color": [
+      0.008023,
+      0.008023,
+      0.01033,
+      1.0
+    ]
+  },
+  "PatternCells": {
+    "Int": 2
+  }
+}

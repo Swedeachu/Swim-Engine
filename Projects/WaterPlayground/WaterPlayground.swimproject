@@ -1,0 +1,16 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Water Playground",
+  "StartupScene": "Scenes/Sea.swimscene",
+  "Module": "WaterPlayground",
+  "AlwaysExport": [
+    "Audio"
+  ],
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "demo_volume"
+    ]
+  }
+}

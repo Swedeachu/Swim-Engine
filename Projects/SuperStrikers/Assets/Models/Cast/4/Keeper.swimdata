@@ -1,0 +1,122 @@
+{
+  "$Type": "Body",
+  "Ankle": {
+    "Float": 0.12069999426603317
+  },
+  "ArmSwing": {
+    "Float": 1.100000023841858
+  },
+  "ArmsOut": {
+    "Float": 9
+  },
+  "Belly": {
+    "Float": 0.15619999170303345
+  },
+  "BodyRadius": {
+    "Float": 0.1703999936580658
+  },
+  "Bounce": {
+    "Float": 1.2000000476837158
+  },
+  "Bust": {
+    "Float": 0.1987999975681305
+  },
+  "Eye": {
+    "Vec3": [
+      0.0559999980032444,
+      0.11999999731779099,
+      -0.12800000607967377
+    ]
+  },
+  "Forearm": {
+    "Float": 0.3005855977535248
+  },
+  "HandRadius": {
+    "Float": 0.06645599752664566
+  },
+  "HeadRadius": {
+    "Float": 0.15000000596046448
+  },
+  "HeadSize": {
+    "Float": 1.285599946975708
+  },
+  "HeadUp": {
+    "Float": 0.12999999523162842
+  },
+  "Heel": {
+    "Float": 0.08803999423980713
+  },
+  "HipWide": {
+    "Float": 0.10649999976158142
+  },
+  "Hunch": {
+    "Float": 4
+  },
+  "Idle": {
+    "Int": 4
+  },
+  "Instep": {
+    "Float": 0.16329999268054962
+  },
+  "Knees": {
+    "Float": 1.149999976158142
+  },
+  "Lean": {
+    "Float": 1
+  },
+  "LegsOut": {
+    "Float": 2
+  },
+  "LooseAlive": [],
+  "LooseDamp": [],
+  "LooseLengths": [],
+  "LooseMost": [],
+  "LooseOffBody": [],
+  "LooseOffLegs": [],
+  "LoosePoints": [],
+  "LooseRoots": [],
+  "LooseStiff": [],
+  "LooseWeight": [],
+  "Neck": {
+    "Float": 0.04969999939203262
+  },
+  "Palm": {
+    "Float": 0.09371999651193619
+  },
+  "Party": {
+    "Int": 0
+  },
+  "Shin": {
+    "Float": 0.3737439811229706
+  },
+  "ShoulderUp": {
+    "Float": 0.12780000269412994
+  },
+  "ShoulderWide": {
+    "Float": 0.24494999647140503
+  },
+  "Stoop": {
+    "Float": 6
+  },
+  "Stride": {
+    "Float": 1
+  },
+  "Sway": {
+    "Float": 1.149999976158142
+  },
+  "Thigh": {
+    "Float": 0.3737439811229706
+  },
+  "Toes": {
+    "Float": 0.10649999976158142
+  },
+  "UpperArm": {
+    "Float": 0.3091737926006317
+  },
+  "Waist": {
+    "Float": 0.12780000269412994
+  },
+  "Wide": {
+    "Float": 1
+  }
+}

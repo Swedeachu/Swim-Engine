@@ -86,14 +86,14 @@ SWIM_TEST("Core.EngineConfig", "InitialStateMustBeOneState")
 
 SWIM_TEST("Core.EngineConfig", "WindowAndPresentationOptions")
 {
-	const auto result = Parse({ "SwimEngine", "--size=1600x900", "--no-vsync", "--headless", "--scene", "Sandbox", "--validation=off" });
+	const auto result = Parse({ "SwimEngine", "--size=1600x900", "--no-vsync", "--headless", "--scene", "Harbour", "--validation=off" });
 	SWIM_REQUIRE(result.IsValid());
 	SWIM_CHECK_EQUAL(result.Config.Window.Width, 1600u);
 	SWIM_CHECK_EQUAL(result.Config.Window.Height, 900u);
 	SWIM_CHECK(!result.Config.VSync);
 	SWIM_CHECK(!result.Config.Validation);
 	SWIM_CHECK(result.Config.Present == Engine::PresentMode::Headless);
-	SWIM_CHECK(result.Config.StartupScene == "Sandbox");
+	SWIM_CHECK(result.Config.StartupScene == "Harbour");
 
 	const auto sized = Parse({ "SwimEngine", "--width", "800", "--height=600", "--vsync=on" });
 	SWIM_REQUIRE(sized.IsValid());

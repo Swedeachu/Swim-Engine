@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Ice Wall"
+  },
+  "AbilityName": "ICE WALL",
+  "AbilityText": "A wall of ice bursts out of the pitch wherever it hurts most.",
+  "Accent": {
+    "Color": [
+      0.699999988079071,
+      0.949999988079071,
+      1.0,
+      1
+    ]
+  },
+  "Captain": "Yrsa Glacier",
+  "CaptainAggression": {
+    "Float": 64.0
+  },
+  "CaptainAgility": {
+    "Float": 66.0
+  },
+  "CaptainDefending": {
+    "Float": 90.0
+  },
+  "CaptainPace": {
+    "Float": 72.0
+  },
+  "CaptainPassing": {
+    "Float": 76.0
+  },
+  "CaptainShooting": {
+    "Float": 87.0
+  },
+  "CaptainStamina": {
+    "Float": 82.0
+  },
+  "CaptainStrength": {
+    "Float": 92.0
+  },
+  "CaptainTechnique": {
+    "Float": 70.0
+  },
+  "Directness": {
+    "Float": 0.550000011920929
+  },
+  "Epithet": "Six foot nine of winter with a left foot like a snowplough",
+  "Flair": {
+    "Float": 0.20000000298023224
+  },
+  "Home": {
+    "Enum": "Docks"
+  },
+  "KeeperHandling": {
+    "Float": 80.0
+  },
+  "KeeperReach": {
+    "Float": 86.0
+  },
+  "KeeperReflexes": {
+    "Float": 82.0
+  },
+  "LongShots": {
+    "Float": 0.5
+  },
+  "Minion": "Snowcaps",
+  "MinionAggression": {
+    "Float": 62.0
+  },
+  "MinionAgility": {
+    "Float": 67.0
+  },
+  "MinionDefending": {
+    "Float": 82.0
+  },
+  "MinionPace": {
+    "Float": 71.0
+  },
+  "MinionPassing": {
+    "Float": 69.0
+  },
+  "MinionShooting": {
+    "Float": 66.0
+  },
+  "MinionStamina": {
+    "Float": 80.0
+  },
+  "MinionStrength": {
+    "Float": 78.0
+  },
+  "MinionTechnique": {
+    "Float": 64.0
+  },
+  "Motto": "COLD, HARD, NIL",
+  "Name": "Frostbite FC",
+  "Press": {
+    "Float": 0.25
+  },
+  "Primary": {
+    "Color": [
+      0.550000011920929,
+      0.800000011920929,
+      0.9399999976158142,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.25
+  },
+  "Secondary": {
+    "Color": [
+      0.11999999731779099,
+      0.20000000298023224,
+      0.4000000059604645,
+      1
+    ]
+  },
+  "Short": "FRO",
+  "Tempo": {
+    "Float": 0.3499999940395355
+  },
+  "Violence": {
+    "Float": 0.6000000238418579
+  },
+  "Width": {
+    "Float": 0.4000000059604645
+  }
+}

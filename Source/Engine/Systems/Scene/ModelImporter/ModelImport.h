@@ -4,15 +4,19 @@
 #include "Engine/Assets/MeshAsset.h"
 #include "Engine/Assets/ModelAsset.h"
 #include "Engine/Components/Tags.h"
+#include "Engine/Systems/Renderer/Runtime/ProceduralMeshes.h"
 
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -78,6 +82,7 @@ namespace Engine
 		static constexpr std::uint32_t None = std::numeric_limits<std::uint32_t>::max();
 
 		std::string Name;
+		std::string NodeName; // The node it came from (empty: made of several).
 		Swim::Assets::AssetHandle<Swim::Assets::MeshAsset> Mesh;
 		std::uint32_t MaterialSet = 0;
 		// A node an animation moves: the part's vertices are in that node's space and its
@@ -90,6 +95,11 @@ namespace Engine
 		std::uint32_t JointCount = 0;
 		// The part's model-space transform at rest (identity for static parts).
 		glm::mat4 Rest{ 1.0f };
+		// Its box, in the space of its vertices.
+		glm::vec3 BoundsMin{ 0.0f };
+		glm::vec3 BoundsMax{ 0.0f };
+		// Its finest triangles, when they were asked for (ModelPreparation::KeepGeometry).
+		std::shared_ptr<const ProceduralMeshes::MeshData> Geometry;
 	};
 
 	// Animation playback state of an imported model (its clips, node hierarchy and skins).
@@ -115,6 +125,38 @@ namespace Engine
 
 		bool Valid() const { return !Parts.empty(); }
 	};
+
+	struct ModelPreparation
+	{
+		bool Skins = true;		   // False: skinned nodes stand still in their bind pose.
+		bool KeepNodes = false;	   // Every node stays a part of its own, in its own space.
+		bool KeepGeometry = false; // See ImportedPart::Geometry.
+	};
+
+	// A model with everything done that needs no renderer: its primitives grouped by material,
+	// detail levels, tangents.
+	struct PreparedModel;
+
+	// From the files of a cooked model (.sasset, what they need first, the model last). Any
+	// thread. Null with `error` when they cannot be used.
+	std::shared_ptr<PreparedModel> PrepareModel(
+		std::span<const std::vector<std::byte>> cooked, const ModelPreparation& preparation, std::string& error);
+
+	// The same of a model an asset system has already; its owner thread. Null: nothing to show.
+	std::shared_ptr<PreparedModel> PrepareModel(const Swim::Assets::AssetSystem& assets,
+		Swim::Assets::AssetHandle<Swim::Assets::ModelAsset> model, std::string_view name, const ModelPreparation& preparation);
+
+	// The material set for a material that is a file of the project: glTF materials whose name is
+	// the path of a .swimmat.
+	using ModelMaterialSource = std::function<std::uint32_t(std::string_view file)>;
+
+	// Hands a prepared model to the renderer (main thread). No entities: RespawnModel makes them.
+	// The prepared model is used up.
+	ImportedModel RegisterModel(Engine::RenderServices& render, PreparedModel& model, std::string_view name,
+		const ModelPlacement& placement = {}, const ModelMaterialSource& materials = {});
+
+	// The .swimmat files a cooked model's materials are.
+	std::vector<std::string> GetModelMaterialFiles(std::span<const std::vector<std::byte>> cooked);
 
 	// Instantiates a cooked model for the modern renderer. The GPU scene draws one
 	// material per object, so the model's primitives are regrouped by material: every

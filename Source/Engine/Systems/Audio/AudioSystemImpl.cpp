@@ -1,6 +1,9 @@
 #include "Engine/Systems/Audio/AudioSystemImpl.h"
 
+#include "Engine/IO/Pack.h"
+#include "Engine/Platform/AtomicFile.h"
 #include "Engine/Systems/Audio/AudioEffects.h"
+#include "Engine/Systems/Project/ProjectFiles.h"
 
 #include <cstring>
 
@@ -10,12 +13,200 @@ namespace Engine
 	using namespace AudioDetail;
 
 #if SWIM_AUDIO_MINIAUDIO
+	namespace
+	{
+
+		// An open file of FileAccess: one on disk, or the bytes of one from a pack.
+		struct SoundFile
+		{
+			ma_vfs_file Disk = nullptr;
+			std::vector<std::byte> Bytes;
+			std::size_t At = 0;
+		};
+
+	} // namespace
+
+	void AudioSystem::Impl::StartFileAccess()
+	{
+		ma_default_vfs_init(&fileAccess.Disk, nullptr);
+		auto& callbacks = fileAccess.Callbacks;
+		callbacks.onOpen = [](ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* out) -> ma_result
+		{
+			auto& access = *static_cast<FileAccess*>(vfs);
+			auto file = std::make_unique<SoundFile>();
+
+			if (std::string_view(path).starts_with(PackedPrefix))
+			{
+				std::shared_ptr<const ProjectFiles> files;
+				{
+					const std::lock_guard lock(access.Lock);
+					files = access.Files;
+				}
+
+				auto bytes = files && (mode & MA_OPEN_MODE_WRITE) == 0 ? files->Read(std::string_view(path).substr(PackedPrefix.size())) : std::nullopt;
+
+				if (!bytes)
+				{
+					return MA_DOES_NOT_EXIST;
+				}
+
+				file->Bytes = std::move(*bytes);
+			}
+			else if (const ma_result result = ma_vfs_open(&access.Disk, path, mode, &file->Disk); result != MA_SUCCESS)
+			{
+				return result;
+			}
+
+			*out = file.release();
+			return MA_SUCCESS;
+		};
+		callbacks.onOpenW = [](ma_vfs* vfs, const wchar_t* path, ma_uint32 mode, ma_vfs_file* out) -> ma_result
+		{
+			auto& access = *static_cast<FileAccess*>(vfs);
+			const std::wstring_view text(path);
+
+			if (text.size() > PackedPrefix.size() && std::equal(PackedPrefix.begin(), PackedPrefix.end(), text.begin(),
+														 [](char a, wchar_t b) { return static_cast<wchar_t>(a) == b; }))
+			{
+				return access.Callbacks.onOpen(vfs, Swim::Platform::PathToUtf8(std::filesystem::path(text)).c_str(), mode, out);
+			}
+
+			auto file = std::make_unique<SoundFile>();
+
+			if (const ma_result result = ma_vfs_open_w(&access.Disk, path, mode, &file->Disk); result != MA_SUCCESS)
+			{
+				return result;
+			}
+
+			*out = file.release();
+			return MA_SUCCESS;
+		};
+		callbacks.onClose = [](ma_vfs* vfs, ma_vfs_file handle) -> ma_result
+		{
+			const std::unique_ptr<SoundFile> file(static_cast<SoundFile*>(handle));
+			return file->Disk ? ma_vfs_close(&static_cast<FileAccess*>(vfs)->Disk, file->Disk) : MA_SUCCESS;
+		};
+		callbacks.onRead = [](ma_vfs* vfs, ma_vfs_file handle, void* out, std::size_t size, std::size_t* read) -> ma_result
+		{
+			auto& file = *static_cast<SoundFile*>(handle);
+
+			if (file.Disk)
+			{
+				return ma_vfs_read(&static_cast<FileAccess*>(vfs)->Disk, file.Disk, out, size, read);
+			}
+
+			const std::size_t count = std::min(size, file.Bytes.size() - file.At);
+			std::memcpy(out, file.Bytes.data() + file.At, count);
+			file.At += count;
+
+			if (read)
+			{
+				*read = count;
+			}
+
+			return count == 0 && size > 0 ? MA_AT_END : MA_SUCCESS;
+		};
+		callbacks.onWrite = [](ma_vfs* vfs, ma_vfs_file handle, const void* bytes, std::size_t size, std::size_t* written) -> ma_result
+		{
+			auto& file = *static_cast<SoundFile*>(handle);
+			return file.Disk ? ma_vfs_write(&static_cast<FileAccess*>(vfs)->Disk, file.Disk, bytes, size, written) : MA_ACCESS_DENIED;
+		};
+		callbacks.onSeek = [](ma_vfs* vfs, ma_vfs_file handle, ma_int64 offset, ma_seek_origin origin) -> ma_result
+		{
+			auto& file = *static_cast<SoundFile*>(handle);
+
+			if (file.Disk)
+			{
+				return ma_vfs_seek(&static_cast<FileAccess*>(vfs)->Disk, file.Disk, offset, origin);
+			}
+
+			const auto size = static_cast<ma_int64>(file.Bytes.size());
+			const ma_int64 to = offset + (origin == ma_seek_origin_start ? 0 : origin == ma_seek_origin_current ? static_cast<ma_int64>(file.At) : size);
+
+			if (to < 0 || to > size)
+			{
+				return MA_BAD_SEEK;
+			}
+
+			file.At = static_cast<std::size_t>(to);
+			return MA_SUCCESS;
+		};
+		callbacks.onTell = [](ma_vfs* vfs, ma_vfs_file handle, ma_int64* at) -> ma_result
+		{
+			auto& file = *static_cast<SoundFile*>(handle);
+
+			if (file.Disk)
+			{
+				return ma_vfs_tell(&static_cast<FileAccess*>(vfs)->Disk, file.Disk, at);
+			}
+
+			*at = static_cast<ma_int64>(file.At);
+			return MA_SUCCESS;
+		};
+		callbacks.onInfo = [](ma_vfs* vfs, ma_vfs_file handle, ma_file_info* info) -> ma_result
+		{
+			auto& file = *static_cast<SoundFile*>(handle);
+
+			if (file.Disk)
+			{
+				return ma_vfs_info(&static_cast<FileAccess*>(vfs)->Disk, file.Disk, info);
+			}
+
+			info->sizeInBytes = file.Bytes.size();
+			return MA_SUCCESS;
+		};
+	}
+
+	std::optional<std::uint64_t> AudioSystem::Impl::GetSoundSize(const std::filesystem::path& path)
+	{
+		if (const std::string text = Swim::Platform::PathToUtf8(path); text.starts_with(PackedPrefix))
+		{
+			const std::lock_guard lock(fileAccess.Lock);
+			const auto* pack = fileAccess.Files ? fileAccess.Files->GetPack().get() : nullptr;
+			const auto* entry = pack ? pack->Find(std::string_view(text).substr(PackedPrefix.size())) : nullptr;
+			return entry ? std::optional(entry->RawSize) : std::nullopt;
+		}
+
+		std::error_code error;
+		const auto size = std::filesystem::file_size(path, error);
+		return error ? std::nullopt : std::optional<std::uint64_t>(size);
+	}
+
 	void AudioSystem::Impl::DataCallback(ma_device* device, void* output, const void*, ma_uint32 frameCount)
 	{
 		auto* self = static_cast<Impl*>(device->pUserData);
 		using Nanoseconds = std::chrono::nanoseconds;
 		const auto start = std::chrono::duration_cast<Nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		const bool hold = self->held.load(std::memory_order_relaxed);
+
+		if (hold && self->holding)
+		{
+			std::memset(output, 0, std::size_t(frameCount) * device->playback.channels * sizeof(float));
+			self->lastCallback = start;
+			return;
+		}
+
 		ma_engine_read_pcm_frames(&self->engine, output, frameCount, nullptr);
+
+		// Held or let go: one buffer to fade, or it would click.
+		if (hold != self->holding)
+		{
+			auto* samples = static_cast<float*>(output);
+			const ma_uint32 channels = device->playback.channels;
+
+			for (ma_uint32 frame = 0; frame < frameCount; ++frame)
+			{
+				const float part = float(frame) / float(frameCount);
+
+				for (ma_uint32 channel = 0; channel < channels; ++channel)
+				{
+					*samples++ *= hold ? 1.0f - part : part;
+				}
+			}
+
+			self->holding = hold;
+		}
+
 		const auto end = std::chrono::duration_cast<Nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		const double period = double(frameCount) * 1.0e9 / double(std::max(device->sampleRate, 1u));
 
@@ -150,6 +341,8 @@ namespace Engine
 		resources.decodedChannels = desc.Channels;
 		resources.decodedSampleRate = desc.SampleRate;
 		resources.jobThreadCount = 2;
+		StartFileAccess();
+		resources.pVFS = &fileAccess;
 		resourceManagerReady = ma_resource_manager_init(&resources, &resourceManager) == MA_SUCCESS;
 		ma_engine_config config = ma_engine_config_init();
 		config.pResourceManager = resourceManagerReady ? &resourceManager : nullptr;
@@ -350,16 +543,15 @@ namespace Engine
 
 		slot.Generation = command.Generation;
 		const auto& params = command.Params;
-		std::error_code error;
-		const auto size = std::filesystem::file_size(command.Path, error);
+		const auto size = GetSoundSize(command.Path);
 
-		if (error)
+		if (!size)
 		{
 			Finish(command.Slot);
 			return;
 		}
 
-		const bool stream = params.Load == SoundLoad::Stream || (params.Load == SoundLoad::Auto && size > StreamThreshold);
+		const bool stream = params.Load == SoundLoad::Stream || (params.Load == SoundLoad::Auto && *size > StreamThreshold);
 		ma_uint32 flags = MA_SOUND_FLAG_ASYNC | (stream ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE);
 
 		if (!params.Position)
@@ -633,7 +825,7 @@ namespace Engine
 				const auto frames = static_cast<std::uint64_t>(std::chrono::duration<double>(now - last).count() * sampleRate.load());
 				nullScratch.resize(std::size_t(std::min<std::uint64_t>(frames, 48000)) * desc.Channels);
 
-				if (frames > 0)
+				if (frames > 0 && !held.load(std::memory_order_relaxed))
 				{
 					ma_engine_read_pcm_frames(&engine, nullScratch.data(), std::min<std::uint64_t>(frames, 48000), nullptr);
 				}

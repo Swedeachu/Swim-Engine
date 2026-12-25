@@ -1,0 +1,23 @@
+{
+  "Format": "swim.animation",
+  "Version": 1,
+  "Loop": 0,
+  "Blend": 0.15,
+  "Channels": {
+    "Chest Y": 6,
+    "Chest Z": -6,
+    "Head Y": 22,
+    "Head Z": -10,
+    "Left Arm X": 14,
+    "Left Forearm X": 10,
+    "Left Shin X": -18,
+    "Left Thigh X": -6,
+    "Left Thigh Z": -4,
+    "Pelvis Y": 10,
+    "Pelvis Z": 26,
+    "Right Arm X": -14,
+    "Right Thigh Z": -4,
+    "Spine Y": 8,
+    "Spine Z": -10
+  }
+}

@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Royal Flight"
+  },
+  "AbilityName": "ROYAL FLIGHT",
+  "AbilityText": "Takes wing with the ball: nobody on the ground can touch him.",
+  "Accent": {
+    "Color": [
+      0.949999988079071,
+      0.8199999928474426,
+      0.44999998807907104,
+      1
+    ]
+  },
+  "Captain": "King Barnaby",
+  "CaptainAggression": {
+    "Float": 50.0
+  },
+  "CaptainAgility": {
+    "Float": 74.0
+  },
+  "CaptainDefending": {
+    "Float": 64.0
+  },
+  "CaptainPace": {
+    "Float": 76.0
+  },
+  "CaptainPassing": {
+    "Float": 90.0
+  },
+  "CaptainShooting": {
+    "Float": 76.0
+  },
+  "CaptainStamina": {
+    "Float": 74.0
+  },
+  "CaptainStrength": {
+    "Float": 62.0
+  },
+  "CaptainTechnique": {
+    "Float": 84.0
+  },
+  "Directness": {
+    "Float": 0.30000001192092896
+  },
+  "Epithet": "By the grace of breadcrumbs, sovereign of all ledges",
+  "Flair": {
+    "Float": 0.6000000238418579
+  },
+  "Home": {
+    "Enum": "Rooftop"
+  },
+  "KeeperHandling": {
+    "Float": 74.0
+  },
+  "KeeperReach": {
+    "Float": 74.0
+  },
+  "KeeperReflexes": {
+    "Float": 76.0
+  },
+  "LongShots": {
+    "Float": 0.30000001192092896
+  },
+  "Minion": "Pawns",
+  "MinionAggression": {
+    "Float": 50.0
+  },
+  "MinionAgility": {
+    "Float": 68.0
+  },
+  "MinionDefending": {
+    "Float": 62.0
+  },
+  "MinionPace": {
+    "Float": 68.0
+  },
+  "MinionPassing": {
+    "Float": 76.0
+  },
+  "MinionShooting": {
+    "Float": 60.0
+  },
+  "MinionStamina": {
+    "Float": 72.0
+  },
+  "MinionStrength": {
+    "Float": 56.0
+  },
+  "MinionTechnique": {
+    "Float": 70.0
+  },
+  "Motto": "KNEEL OR BE PECKED",
+  "Name": "Royal Rooftops",
+  "Press": {
+    "Float": 0.44999998807907104
+  },
+  "Primary": {
+    "Color": [
+      0.41999998688697815,
+      0.4399999976158142,
+      0.6200000047683716,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.5
+  },
+  "Secondary": {
+    "Color": [
+      0.9200000166893005,
+      0.7799999713897705,
+      0.30000001192092896,
+      1
+    ]
+  },
+  "Short": "ROY",
+  "Tempo": {
+    "Float": 0.6499999761581421
+  },
+  "Violence": {
+    "Float": 0.3499999940395355
+  },
+  "Width": {
+    "Float": 0.75
+  }
+}

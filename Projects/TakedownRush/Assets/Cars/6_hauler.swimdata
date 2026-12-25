@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 5
+  },
+  "Body": {
+    "Enum": "Pickup"
+  },
+  "Boost": {
+    "Float": 6
+  },
+  "EnginePitch": {
+    "Float": 0.800000011920929
+  },
+  "Handling": {
+    "Float": 5
+  },
+  "Name": "Hauler",
+  "Paint": {
+    "Asset": "Paints/6_teal.swimdata"
+  },
+  "Speed": {
+    "Float": 5
+  },
+  "Strength": {
+    "Float": 9
+  },
+  "Tagline": "Lifted pickup. Built to shove.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

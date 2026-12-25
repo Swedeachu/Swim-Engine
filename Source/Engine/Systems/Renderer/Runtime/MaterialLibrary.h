@@ -4,6 +4,7 @@
 #include "Engine/Assets/TextureAsset.h"
 #include "Engine/Systems/Renderer/Materials/StandardPbr.h"
 #include "Engine/Systems/Renderer/Resources/GpuHandle.h"
+#include "Engine/Systems/Renderer/Runtime/LiveViewHandle.h"
 
 #include <array>
 #include <cstdint>
@@ -99,6 +100,11 @@ namespace Engine
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> NormalTexture;
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> EmissiveTexture;
 		Swim::Assets::AssetHandle<Swim::Assets::TextureAsset> OcclusionTexture;
+		// A live view's picture (LiveViews.h) in place of the emissive or base colour texture,
+		// times Emissive or BaseColor; black until its first picture. A screen: Unlit, with
+		// Emissive as its brightness. Not for Masked materials (a picture has no alpha).
+		LiveViewHandle EmissiveView;
+		LiveViewHandle BaseColorView;
 	};
 
 	// Material sets for GPU Scene objects (MeshRendererPart::MaterialSet): one
@@ -139,6 +145,20 @@ namespace Engine
 		{
 			textureResolver = std::move(resolver);
 			resolverGeneration = std::move(generation);
+		}
+
+		// What a live view shows (bindless indices; Texture 0: no picture yet), and a number that
+		// changes whenever an answer may have.
+		struct ViewTexture
+		{
+			std::uint32_t Texture = 0;
+			std::uint32_t Sampler = 0;
+		};
+
+		void SetViewResolver(std::function<ViewTexture(LiveViewHandle)> resolver, std::function<std::uint64_t()> generation)
+		{
+			viewResolver = std::move(resolver);
+			viewGeneration = std::move(generation);
 		}
 
 		// Returns the material set index (the GPU Scene's MaterialSet). When the material table
@@ -214,6 +234,9 @@ namespace Engine
 		std::uint32_t pixelArtMinifiedSampler = 0;
 		Router router;
 		TextureResolver textureResolver;
+		std::function<ViewTexture(LiveViewHandle)> viewResolver;
+		std::function<std::uint64_t()> viewGeneration;
+		std::uint64_t viewsSeen = 0;
 		std::unordered_map<std::uint32_t, Entry> entries;
 		std::uint32_t updates = 0; // Update calls, for the rotating recheck.
 		std::uint64_t releasesSeen = 0;

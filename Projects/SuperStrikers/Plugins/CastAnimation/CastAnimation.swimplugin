@@ -1,0 +1,9 @@
+{
+  "Format": "swim.plugin",
+  "FormatVersion": 1,
+  "Name": "CastAnimation",
+  "Label": "Cast Animation",
+  "Description": "Shows the animations of the cast on any of its characters while they are edited, with joints to turn.",
+  "Version": "1.0",
+  "NeedsGame": "SuperStrikers"
+}

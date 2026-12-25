@@ -151,8 +151,10 @@ namespace Engine
 			it = canvases.erase(it);
 		}
 
-		const float viewportWidth = std::max(view.Camera.ViewportWidth, 1.0f);
-		const float viewportHeight = std::max(view.Camera.ViewportHeight, 1.0f);
+		const bool area = HasSceneArea();
+		const UI::UiPoint areaOffset = area ? sceneAreaOffset : UI::UiPoint{};
+		const float viewportWidth = std::max(area ? sceneAreaSize.X : view.Camera.ViewportWidth, 1.0f);
+		const float viewportHeight = std::max(area ? sceneAreaSize.Y : view.Camera.ViewportHeight, 1.0f);
 		auto canvasView = registry.view<UiCanvas>();
 
 		for (const entt::entity entity : canvasView)
@@ -200,8 +202,8 @@ namespace Engine
 					component.Size.Y > 0.0f ? component.Size.Y : viewportHeight - component.Offset.Y };
 				state.LayoutSize = { std::max(size.X, 1.0f), std::max(size.Y, 1.0f) };
 				state.DpiScale = CanvasScale(state.LayoutSize, component.ReferenceHeight, component.ReferenceWidth, view.DpiScale);
-				state.Offset = component.Offset;
-				router.SetScreenPlacement(state.Handle, component.Offset, component.Size.X > 0.0f ? state.LayoutSize : UI::UiPoint{});
+				state.Offset = { component.Offset.X + areaOffset.X, component.Offset.Y + areaOffset.Y };
+				router.SetScreenPlacement(state.Handle, state.Offset, area || component.Size.X > 0.0f ? state.LayoutSize : UI::UiPoint{});
 			}
 			else
 			{
@@ -294,8 +296,9 @@ namespace Engine
 	void UiRuntime::SyncOverlays()
 	{
 		namespace UI = Swim::UI;
-		const float viewportWidth = std::max(view.Camera.ViewportWidth, 1.0f);
-		const float viewportHeight = std::max(view.Camera.ViewportHeight, 1.0f);
+		const bool area = HasSceneArea();
+		const float viewportWidth = std::max(area ? sceneAreaSize.X : view.Camera.ViewportWidth, 1.0f);
+		const float viewportHeight = std::max(area ? sceneAreaSize.Y : view.Camera.ViewportHeight, 1.0f);
 
 		for (auto& [id, overlay] : overlays)
 		{
@@ -328,8 +331,8 @@ namespace Engine
 
 			state.LayoutSize = { viewportWidth, viewportHeight };
 			state.DpiScale = CanvasScale(state.LayoutSize, state.ReferenceHeight, state.ReferenceWidth, view.DpiScale);
-			state.Offset = {};
-			router.SetScreenPlacement(state.Handle, {}, {});
+			state.Offset = area ? sceneAreaOffset : UI::UiPoint{};
+			router.SetScreenPlacement(state.Handle, state.Offset, area ? state.LayoutSize : UI::UiPoint{});
 			router.SetInteractive(state.Handle, true);
 			state.Document->Layout(state.LayoutSize, state.DpiScale);
 		}
@@ -405,7 +408,7 @@ namespace Engine
 		// A screen that focused its field during the update owns the keyboard (and starts
 		// platform text input) this frame, not after the next input pass.
 		router.AdoptDocumentFocus();
-		inputFrame.WantsTextInput = router.WantsTextInput();
+		inputFrame.WantsTextInput = router.WantsTextInput() || paintLayerWantsText;
 		UpdateCaretBlink(deltaSeconds);
 
 		for (auto& [entity, state] : canvases)
@@ -492,6 +495,16 @@ namespace Engine
 			UiDrawItem item;
 			item.Document = state->Document.get();
 			item.DpiScale = state->DpiScale;
+			item.OffsetX = state->Offset.X; // Of the scene's part of the window.
+			item.OffsetY = state->Offset.Y;
+			drawList.push_back(item);
+		}
+
+		if (!paintLayer.empty())
+		{
+			UiDrawItem item;
+			item.Painted = paintLayer;
+			item.DpiScale = paintLayerScale;
 			drawList.push_back(item);
 		}
 

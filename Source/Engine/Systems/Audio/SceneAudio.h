@@ -66,7 +66,7 @@ namespace Engine
 		};
 
 		AudioSystem* audio = nullptr;
-		std::string folder; // "PortalLab"
+		std::string folder; // Under Audio, such as "Menu".
 		std::vector<Loop> loops;
 		bool paused = false;
 

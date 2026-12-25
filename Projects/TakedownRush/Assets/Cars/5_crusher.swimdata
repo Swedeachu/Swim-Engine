@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 5
+  },
+  "Body": {
+    "Enum": "Monster"
+  },
+  "Boost": {
+    "Float": 7
+  },
+  "EnginePitch": {
+    "Float": 0.7200000286102295
+  },
+  "Handling": {
+    "Float": 4
+  },
+  "Name": "Crusher",
+  "Paint": {
+    "Asset": "Paints/5_toxic_green.swimdata"
+  },
+  "Speed": {
+    "Float": 4
+  },
+  "Strength": {
+    "Float": 10
+  },
+  "Tagline": "Monster truck. Drives over the argument.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

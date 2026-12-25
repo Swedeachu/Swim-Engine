@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -65,7 +66,18 @@ namespace Swim::Tests
 
 		bool Command(std::string_view command) { return engine->GetCommandRegistry()->ParseAndDispatch(command); }
 
-		Engine::Scene& Scene() { return *engine->GetSceneSystem()->GetActiveScene(); }
+		// Fails the case when there is none (the engine did not start), rather than the process.
+		Engine::Scene& Scene()
+		{
+			const auto scene = engine->GetSceneSystem()->GetActiveScene();
+
+			if (!scene)
+			{
+				throw std::runtime_error("The engine has no active scene; did it start?");
+			}
+
+			return *scene;
+		}
 
 		template <typename T> T* SceneAs() { return dynamic_cast<T*>(engine->GetSceneSystem()->GetActiveScene().get()); }
 

@@ -617,6 +617,25 @@ namespace Swim::Text
 		const msdfgen::SDFTransformation transformation(
 			msdfgen::Projection(msdfgen::Vector2(1.0), msdfgen::Vector2(-left, -bottom)), msdfgen::DistanceMapping(msdfgen::Range(range)));
 		msdfgen::generateMSDF(bitmap, shape, transformation);
+
+		// A round shape without a corner (some fonts' full stop) can leave channels without a
+		// distance. Three equal ones are the plain distance field.
+		const float* values = bitmap(0, 0);
+
+		if (!std::all_of(values, values + static_cast<std::size_t>(result.Width) * result.Height * 3, [](float value) { return std::isfinite(value); }))
+		{
+			msdfgen::Bitmap<float, 1> plain(static_cast<int>(result.Width), static_cast<int>(result.Height));
+			msdfgen::generateSDF(plain, shape, transformation);
+
+			for (int y = 0; y < bitmap.height(); ++y)
+			{
+				for (int x = 0; x < bitmap.width(); ++x)
+				{
+					std::fill_n(bitmap(x, y), 3, *plain(x, y));
+				}
+			}
+		}
+
 		result.Pixels = EncodeTopDown(bitmap, result.Width, result.Height);
 		return result;
 	}

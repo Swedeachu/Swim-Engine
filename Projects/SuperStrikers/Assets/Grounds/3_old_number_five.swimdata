@@ -1,0 +1,57 @@
+{
+  "$Type": "Ground",
+  "CityGlow": {
+    "Color": [
+      0.05999999865889549,
+      0.03500000014901161,
+      0.019999999552965164,
+      1
+    ]
+  },
+  "CloudSeed": {
+    "Int": 53
+  },
+  "DayHaze": {
+    "Color": [
+      0.6000000238418579,
+      0.5,
+      0.41999998688697815,
+      1
+    ]
+  },
+  "Dust": {
+    "Float": 3.200000047683716
+  },
+  "HighlightTint": {
+    "Vec3": [
+      0.02800000086426735,
+      0.009999999776482582,
+      -0.012000000104308128
+    ]
+  },
+  "Inside": {
+    "Color": [
+      0.06199999898672104,
+      0.04500000178813934,
+      0.03400000184774399,
+      1
+    ]
+  },
+  "Name": "OLD NUMBER FIVE",
+  "Place": "Foundry",
+  "Saturation": {
+    "Float": 1.0399999618530273
+  },
+  "Screens": false,
+  "ShadowTint": {
+    "Vec3": [
+      0.006000000052154064,
+      0.0,
+      -0.004000000189989805
+    ]
+  },
+  "Temperature": {
+    "Float": 0.14000000059604645
+  },
+  "Text": "Molten steel runs either side of the boards. Nobody asks for the ball back."
+}

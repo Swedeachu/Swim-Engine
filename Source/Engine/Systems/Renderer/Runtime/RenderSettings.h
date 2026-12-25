@@ -91,7 +91,7 @@ namespace Engine
 	};
 
 	// Every runtime rendering switch (Phase 23). The FrameRenderer reads it each frame;
-	// the sandbox control panel edits it live. Invalid values are clamped by Sanitize.
+	// panels and the console edit it live. Invalid values are clamped by Sanitize.
 	struct RenderSettings
 	{
 		// Everything that describes a place back to its default: sky, clouds, ambient light, fog, rain,
@@ -508,6 +508,7 @@ namespace Engine
 		bool Rendered3D = false; // False until the first mesh is GPU-resident.
 		std::uint32_t ReflectionProbes = 0;		// Probes shading used this frame.
 		std::uint32_t ReflectionProbeFaces = 0; // Probe cube faces captured this frame.
+		std::uint32_t LiveViews = 0;			// Live view pictures drawn this frame (0 or 1).
 		std::uint32_t PlanarReflections = 0;	// Planar reflections shading used this frame.
 		std::uint32_t PlanarCaptures = 0;		// Planar captures rendered this frame.
 		std::uint32_t PortalViews = 0;			// Views through portals rendered this frame.

@@ -93,6 +93,9 @@ namespace Engine
 	class FrameProfiler;
 	class BehaviorRegistry;
 	class EngineStateMachine;
+	class ProjectFiles;
+	class SceneContent;
+	class TypeRegistry;
 	struct RenderServices;
 	class UiRuntime;
 
@@ -128,6 +131,12 @@ namespace Engine
 		std::function<void(bool)> SetMouseCapture;
 		// Frame profiler (optional): while it measures, scene work and each behaviour are timed.
 		FrameProfiler* Profiler = nullptr;
+		// The project that is played and what its files can hold (optional): for scenes that are
+		// C++ and read files of the game (SceneSystem::SetProject).
+		std::shared_ptr<const ProjectFiles> Project;
+		const TypeRegistry* Types = nullptr;
+		// Its asset files as scenes show them, shared by all of them (optional).
+		SceneContent* Content = nullptr;
 
 		bool HasCore() const { return Files && Jobs && IO && Assets && FrameMemory && State && Time; }
 	};
@@ -216,6 +225,9 @@ namespace Engine
 		entt::entity CreateEntity(std::string_view name);
 
 		entt::entity CreateEntityWithSerializedId(SerializedEntityId id);
+
+		// An ID no entity of this scene has or will be given, for CreateEntityWithSerializedId.
+		SerializedEntityId ReserveSerializedEntityId() { return entityIdentities.Reserve(); }
 
 		SerializedEntityId GetSerializedEntityId(entt::entity entity) const;
 
@@ -309,6 +321,14 @@ namespace Engine
 		void SetServices(SceneServices value);
 
 		const SceneServices& GetServices() const { return services; }
+
+		// Null without a project (tests).
+		const std::shared_ptr<const ProjectFiles>& GetProjectFiles() const { return services.Project; }
+
+		const TypeRegistry* GetTypes() const { return services.Types; }
+
+		// The project's models, materials and pictures. Null without a project (tests).
+		SceneContent* GetContent() const { return services.Content; }
 
 		Swim::Input::InputSystem* GetInputSystem() const { return services.Input; }
 

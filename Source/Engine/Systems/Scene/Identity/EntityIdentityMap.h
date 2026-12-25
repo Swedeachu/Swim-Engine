@@ -29,15 +29,21 @@ namespace Engine
 				return existing->second;
 			}
 
+			const SerializedEntityId id = Reserve();
+			entityToId.emplace(entity, id);
+			idToEntity.emplace(id, entity);
+			return id;
+		}
+
+		// An ID nobody has and nobody else will be given, for a later Bind.
+		SerializedEntityId Reserve()
+		{
 			while (nextValue == 0 || idToEntity.contains(SerializedEntityId{ nextValue }))
 			{
 				++nextValue;
 			}
 
-			const SerializedEntityId id{ nextValue++ };
-			entityToId.emplace(entity, id);
-			idToEntity.emplace(id, entity);
-			return id;
+			return SerializedEntityId{ nextValue++ };
 		}
 
 		bool Bind(entt::entity entity, SerializedEntityId id)

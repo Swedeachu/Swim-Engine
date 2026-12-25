@@ -39,6 +39,22 @@ namespace Swim::Input
 		// Publish once after event pumping, before fixed/update consumers read this frame.
 		void AdvanceFrame();
 
+		// What Follow lets through.
+		struct Pass
+		{
+			bool Keys = false; // And text.
+			bool Pointer = false; // Its place, movement and wheel.
+			bool Buttons = false; // Of the mouse: those that go down from now on.
+			bool Gamepads = false;
+			std::vector<Platform::KeyCode> Withheld; // Keys kept back all the same,
+			std::vector<Platform::ScanCode> WithheldPhysical; // by place as well.
+		};
+
+		// Instead of events and AdvanceFrame: this frame is what `source` has in its own, as far
+		// as it is let through. A key or button that was down before it was let through counts
+		// only once it is pressed again, and one that no longer is counts as let go.
+		void Follow(const InputSystem& source, const Pass& pass);
+
 		void ProcessInputEvent(const Platform::InputEvent& event);
 
 		void ProcessWindowEvent(const Platform::WindowEvent& event);
@@ -127,6 +143,26 @@ namespace Swim::Input
 
 		Platform::Float2 GetDropHoverPosition() const { return dropHoverPosition; }
 
+		// Shakes the gamepad in use, fading out over `seconds`: `low` the heavy motor, `high` the
+		// light one, 0..1. Several at once: the strongest is felt. The engine passes it on to the
+		// device; nothing is felt while the keyboard is played with, the game is paused, the window
+		// is not in front or the person has turned it off (`input_rumble`).
+		void Rumble(float low, float high, float seconds);
+
+		void StopRumble() { rumbles.clear(); }
+
+		struct RumbleLevel
+		{
+			float Low = 0.0f;
+			float High = 0.0f;
+		};
+
+		// What is left of them, `seconds` later. For whoever drives the device, once a frame.
+		RumbleLevel AdvanceRumble(float seconds);
+
+		// The gamepad used last; 0 while the last thing used was the keyboard or the mouse.
+		Platform::InputDeviceId GetGamepadInUse() const { return gamepadInUse; }
+
 		bool IsGamepadConnected(Platform::InputDeviceId device) const;
 
 		bool IsGamepadButtonDown(Platform::InputDeviceId device, Platform::GamepadButton button) const;
@@ -170,6 +206,17 @@ namespace Swim::Input
 		};
 
 		template<typename T, size_t N>
+		static void FollowButtonStates(std::array<T, N>& states, const std::array<T, N>& source, bool on)
+		{
+			for (size_t i = 0; i < N; ++i)
+			{
+				states[i].Previous = states[i].Current;
+				states[i].Current = on && source[i].Current && (states[i].Current || !source[i].Previous);
+				states[i].Deferred = states[i].Current;
+			}
+		}
+
+		template<typename T, size_t N>
 		static void AdvanceButtonStates(std::array<T, N>& states)
 		{
 			for (auto& state : states)
@@ -185,6 +232,16 @@ namespace Swim::Input
 		std::array<ButtonState, static_cast<size_t>(Platform::ScanCode::Count)> scanCodeState{};
 		std::array<ButtonState, static_cast<size_t>(Platform::MouseButton::Count)> mouseButtonState{};
 		std::unordered_map<Platform::InputDeviceId, GamepadState> gamepads;
+
+		struct RumblePulse
+		{
+			RumbleLevel Level;
+			float Left = 0.0f;
+			float Length = 0.0f;
+		};
+
+		std::vector<RumblePulse> rumbles;
+		Platform::InputDeviceId gamepadInUse = 0;
 
 		bool hasFocus = true;
 		Platform::Extent2D windowSize{};

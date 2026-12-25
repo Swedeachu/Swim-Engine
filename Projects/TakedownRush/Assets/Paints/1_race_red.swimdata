@@ -1,0 +1,18 @@
+{
+  "$Type": "Paint",
+  "Color": {
+    "Color": [
+      0.8600000143051147,
+      0.05999999865889549,
+      0.07999999821186066,
+      1
+    ]
+  },
+  "Finish": {
+    "Enum": "Candy"
+  },
+  "Name": "Race Red",
+  "Rims": {
+    "Enum": "Gunmetal"
+  }
+}

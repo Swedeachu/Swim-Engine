@@ -281,6 +281,7 @@ namespace Engine
 			}
 
 			repeat.EnableAnisotropy = false;
+			repeat.MaxLod = 2.0f; // Smaller mips would mix cells that lie side by side.
 			repeat.DebugName = "Atlas material sampler";
 			atlasRepeat = Require(device.CreateSampler(repeat), "atlas material sampler");
 
@@ -381,9 +382,9 @@ namespace Engine
 		R::SkinningSystemDesc skinDesc;
 		skinDesc.Pipeline = skinningProgram.Pipeline.get();
 		skinDesc.Layout = skinningProgram.Layout.get();
-		skinDesc.MaxSourceVertices = 1u << 18;
+		skinDesc.MaxSourceVertices = 1u << 19;
 		skinDesc.MaxMorphDeltas = 1u << 16;
-		skinDesc.MaxMeshes = 64;
+		skinDesc.MaxMeshes = 128;
 		skinDesc.MaxInstances = 256;
 		skinning = std::make_unique<R::SkinningSystem>(device, *geometry, skinDesc);
 	}
@@ -547,6 +548,17 @@ namespace Engine
 		postDesc.CompositeRaster = postCompositeRasterPipeline.get();
 		postDesc.CompositeRasterLayout = postCompositeRaster.Layout.get();
 		post = std::make_unique<R::PostProcessor>(device, postDesc);
+		liveViews = std::make_unique<LiveViews>(device, *bindless, postDesc);
+		materials->SetViewResolver(
+			[views = liveViews.get()](LiveViewHandle view)
+			{
+				const auto picture = views->Resolve(view);
+				return MaterialLibrary::ViewTexture{ picture.Texture, picture.Sampler };
+			},
+			[views = liveViews.get()]
+			{
+				return views->GetGeneration();
+			});
 
 		ui = std::make_unique<R::UiRenderer>();
 		atlasTextures = std::make_unique<R::UiAtlasTextures>(device, *bindless);
@@ -688,6 +700,12 @@ namespace Engine
 		{
 			R::ForwardPlusRenderer::RouteMaterial(*transparentVisibility, set, parameters);
 		}
+
+		if (liveVisibility)
+		{
+			R::ForwardPlusRenderer::RouteMaterial(*liveVisibility, set, parameters);
+			R::ShadowRenderer::RouteMaterial(*liveShadowVisibility, set, parameters);
+		}
 	}
 
 	void FrameRenderer::Impl::EnsureVisibility(std::uint32_t slots)
@@ -719,6 +737,8 @@ namespace Engine
 		visibilityDesc.DebugName = "Shadow visibility";
 		shadowVisibility = std::make_unique<R::GpuVisibility>(device, visibilityDesc);
 		visibilitySlots = slots;
+		liveVisibility.reset(); // Made again when a live view is next drawn.
+		liveShadowVisibility.reset();
 
 		for (const auto& [set, parameters] : routes)
 		{
@@ -855,6 +875,11 @@ namespace Engine
 	R::GeometryHeap& FrameRenderer::GetGeometry() const
 	{
 		return *impl->geometry;
+	}
+
+	LiveViews& FrameRenderer::GetLiveViews() const
+	{
+		return *impl->liveViews;
 	}
 
 	SceneViewports& FrameRenderer::GetViewports() const

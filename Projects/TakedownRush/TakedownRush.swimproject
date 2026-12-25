@@ -1,0 +1,25 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Takedown Rush",
+  "StartupScene": "Scenes/Menu.swimscene",
+  "Module": "TakedownRush",
+  "StartupFilm": "Intro/SwimEngine.mp4",
+  "AlwaysExport": [
+    "Cars",
+    "Courses",
+    "Materials",
+    "Models",
+    "Paints",
+    "Sounds",
+    "Textures"
+  ],
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "racing_",
+      "demo_volume"
+    ]
+  },
+  "ExportUpscaling": true
+}

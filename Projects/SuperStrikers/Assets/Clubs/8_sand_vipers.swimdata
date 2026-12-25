@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Dust Devil"
+  },
+  "AbilityName": "DUST DEVIL",
+  "AbilityText": "Lets loose a whirlwind that hunts about the pitch and scatters whoever it meets.",
+  "Accent": {
+    "Color": [
+      0.9800000190734863,
+      0.800000011920929,
+      0.36000001430511475,
+      1
+    ]
+  },
+  "Captain": "Zephra",
+  "CaptainAggression": {
+    "Float": 58.0
+  },
+  "CaptainAgility": {
+    "Float": 88.0
+  },
+  "CaptainDefending": {
+    "Float": 62.0
+  },
+  "CaptainPace": {
+    "Float": 86.0
+  },
+  "CaptainPassing": {
+    "Float": 76.0
+  },
+  "CaptainShooting": {
+    "Float": 80.0
+  },
+  "CaptainStamina": {
+    "Float": 70.0
+  },
+  "CaptainStrength": {
+    "Float": 54.0
+  },
+  "CaptainTechnique": {
+    "Float": 86.0
+  },
+  "Directness": {
+    "Float": 0.75
+  },
+  "Epithet": "Duellist of the dry canal, strikes from the blind side",
+  "Flair": {
+    "Float": 0.75
+  },
+  "Home": {
+    "Enum": "Foundry"
+  },
+  "KeeperHandling": {
+    "Float": 68.0
+  },
+  "KeeperReach": {
+    "Float": 70.0
+  },
+  "KeeperReflexes": {
+    "Float": 80.0
+  },
+  "LongShots": {
+    "Float": 0.5
+  },
+  "Minion": "Scarabs",
+  "MinionAggression": {
+    "Float": 56.0
+  },
+  "MinionAgility": {
+    "Float": 76.0
+  },
+  "MinionDefending": {
+    "Float": 60.0
+  },
+  "MinionPace": {
+    "Float": 78.0
+  },
+  "MinionPassing": {
+    "Float": 66.0
+  },
+  "MinionShooting": {
+    "Float": 64.0
+  },
+  "MinionStamina": {
+    "Float": 72.0
+  },
+  "MinionStrength": {
+    "Float": 50.0
+  },
+  "MinionTechnique": {
+    "Float": 68.0
+  },
+  "Motto": "WHERE THE WIND HIDES",
+  "Name": "Sand Vipers",
+  "Press": {
+    "Float": 0.4000000059604645
+  },
+  "Primary": {
+    "Color": [
+      0.8600000143051147,
+      0.699999988079071,
+      0.36000001430511475,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.5
+  },
+  "Secondary": {
+    "Color": [
+      0.36000001430511475,
+      0.11999999731779099,
+      0.14000000059604645,
+      1
+    ]
+  },
+  "Short": "VIP",
+  "Tempo": {
+    "Float": 0.550000011920929
+  },
+  "Violence": {
+    "Float": 0.3499999940395355
+  },
+  "Width": {
+    "Float": 0.6000000238418579
+  }
+}

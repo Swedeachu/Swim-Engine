@@ -61,6 +61,12 @@ namespace Engine
 
 		static void AddCoveredScene(std::string scene, Cover cover);
 
+		// Before the code of the cover goes away. Not while it is up.
+		static void RemoveCoveredScene(const std::string& scene);
+
+		// Gone at once, and no scene is switched to any more.
+		void Cancel();
+
 		// The next load does not fade in over the scene: a game has hidden it already.
 		static void CoverAtOnce() { atOnce = true; }
 

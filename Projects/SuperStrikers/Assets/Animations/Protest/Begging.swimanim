@@ -1,0 +1,36 @@
+{
+  "Format": "swim.animation",
+  "Version": 1,
+  "Loop": 1.1,
+  "Blend": 0.25,
+  "Settings": {
+    "Gaze": 0,
+    "Lies": true
+  },
+  "Channels": {
+    "Brow": -1,
+    "Head Nod": [ [0, -26], [0.24, -24], [0.5, -28], [0.74, -24] ],
+    "Head Side": [ [0, 6], [0.24, -2], [0.5, -7], [0.74, 2] ],
+    "Left Arm Curl": 10,
+    "Left Arm Elbow": 96,
+    "Left Arm Swing": [ [0, 62], [0.24, 48], [0.5, 66], [0.74, 48] ],
+    "Left Arm Twist": 42,
+    "Left Leg Knee": 104,
+    "Left Leg Point": 50,
+    "Left Leg Spread": 10,
+    "Left Leg Swing": 10,
+    "Lids": 0.05,
+    "Mouth": [ [0, 0.7], [0.24, 0.2], [0.5, 0.8], [0.74, 0.2] ],
+    "Right Arm Curl": 10,
+    "Right Arm Elbow": 96,
+    "Right Arm Swing": [ [0, 62], [0.24, 48], [0.5, 66], [0.74, 48] ],
+    "Right Arm Twist": 42,
+    "Right Leg Knee": 104,
+    "Right Leg Point": 50,
+    "Right Leg Spread": 10,
+    "Right Leg Swing": 10,
+    "Shift Up": -0.52,
+    "Spine Bend": 4,
+    "Turn Pitch": 8
+  }
+}

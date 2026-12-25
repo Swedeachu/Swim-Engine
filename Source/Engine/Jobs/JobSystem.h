@@ -36,7 +36,8 @@ namespace Swim::Jobs
 
 		// Blocking lanes are additional enkiTS threads which run pinned-task loops.
 		// They are reserved for filesystem/network work so blocking syscalls cannot
-		// consume compute-worker capacity.
+		// consume compute-worker capacity. With more than one, the last takes High priority jobs only
+		// (a frame's render never waits behind a file).
 		std::uint32_t BlockingThreads = 1;
 		std::uint32_t ExternalThreads = 0;
 	};

@@ -190,7 +190,7 @@ namespace Engine
 		faceFrame.View.DebugMode = R::ForwardPlusDebugMode::None;
 		faceFrame.Transparent = false;			// Glass is not worth a sort per captured face.
 		// Depth first: a face sees the whole room at 90 degrees, and without it the overdraw paid
-		// full shading (Sandbox: 20 faces 2.4 ms, with it 1.6 ms).
+		// full shading (measured: 20 faces 2.4 ms, with it 1.6 ms).
 		faceFrame.DepthPrepass = true;
 		faceFrame.DebugName = "Probe Forward+"; // Its own rows in the GPU timings.
 		I.forward->Record(graph, faceFrame, faceTargets);

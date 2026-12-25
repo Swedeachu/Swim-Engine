@@ -72,6 +72,16 @@ namespace Engine
 			descriptors.push_back({ std::move(name), std::move(factory), std::move(matcher), traits });
 		}
 
+		// For a game's code that is replaced by newer code. No scene may still have one of them.
+		bool Unregister(std::string_view name)
+		{
+			return std::erase_if(descriptors,
+				[name](const Descriptor& descriptor)
+			{
+				return descriptor.Name == name;
+			}) != 0;
+		}
+
 		bool Contains(std::string_view name) const
 		{
 			return Find(name) != nullptr;

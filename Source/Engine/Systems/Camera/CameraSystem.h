@@ -58,9 +58,12 @@ namespace Engine
 		// (aiming feels a frame more direct). Empty: none. One at a time; the owner clears it.
 		void SetLateUpdate(std::function<void(Camera&)> update) { lateUpdate = std::move(update); }
 
+		// Off while something else than the game looks through the camera (a tool's free view).
+		void SetLateUpdateEnabled(bool enabled) { lateUpdates = enabled; }
+
 		void RunLateUpdate()
 		{
-			if (lateUpdate)
+			if (lateUpdate && lateUpdates)
 			{
 				lateUpdate(camera);
 			}
@@ -74,6 +77,7 @@ namespace Engine
 		ViewportRect mainViewport;
 		bool cut = true; // The first frame is a cut.
 		std::function<void(Camera&)> lateUpdate;
+		bool lateUpdates = true;
 
 	};
 

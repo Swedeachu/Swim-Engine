@@ -51,6 +51,10 @@ namespace Engine
 		// Delivers finished compiles. Owner thread, once per frame.
 		void Update();
 
+		// Also watches the programs of another manifest, instead of the one added before; an empty
+		// path: none. Compiled into the same cache.
+		void SetGameSources(const std::filesystem::path& manifest);
+
 		// Queues a recompile of a program, or of every program for "all"; false for an unknown name.
 		bool Reload(std::string_view name);
 

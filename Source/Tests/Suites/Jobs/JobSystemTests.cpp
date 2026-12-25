@@ -302,6 +302,57 @@ SWIM_TEST("Jobs.JobSystem", "BlockingLaneRunsScheduledWork")
 	SWIM_CHECK(blockingRan);
 }
 
+SWIM_TEST("Jobs.JobSystem", "HighPriorityBlockingWorkNeverWaitsBehindFiles")
+{
+	ScopedJobSystem scoped(2, 3);
+	SWIM_REQUIRE(scoped.IsInitialized());
+	Swim::Jobs::JobSystem& jobs = scoped.Get();
+
+	// Four long reads hold both file lanes; what is urgent runs meanwhile.
+	std::atomic<bool> release = false;
+	std::atomic<int> reading = 0;
+	std::atomic<int> most = 0;
+	std::vector<Swim::Jobs::JobHandle> reads;
+
+	for (int i = 0; i < 4; ++i)
+	{
+		reads.push_back(jobs.ScheduleBlocking([&]()
+		{
+			const int now = ++reading;
+			int seen = most.load();
+
+			while (seen < now && !most.compare_exchange_weak(seen, now))
+			{
+			}
+
+			while (!release.load())
+			{
+				std::this_thread::yield();
+			}
+
+			--reading;
+		}));
+	}
+
+	const auto urgent = jobs.ScheduleBlocking([]() {}, Swim::Jobs::JobPriority::High);
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
+	while ((!urgent.IsComplete() || most.load() < 2) && std::chrono::steady_clock::now() < end)
+	{
+		std::this_thread::yield();
+	}
+
+	SWIM_CHECK(urgent.IsComplete());
+	SWIM_CHECK(most.load() == 2);
+	SWIM_CHECK(!reads.front().IsComplete());
+	release = true;
+
+	for (const auto& read : reads)
+	{
+		jobs.Wait(read);
+	}
+}
+
 SWIM_TEST("Jobs.JobSystem", "ExternalThreadsRegisterIntoReservedSlots")
 {
 	// Registration claims one of the slots reserved through JobSystemDesc, and

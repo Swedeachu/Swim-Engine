@@ -176,6 +176,8 @@ namespace Engine
 		{
 			viewports->AbortFrame();
 		}
+
+		// A live view's job keeps Committed unset: it is due again.
 	}
 
 	void FrameRenderer::Impl::CommitFrame(const FramePending& pending, const S::TimelinePoint& completion)
@@ -203,6 +205,11 @@ namespace Engine
 		if (pending.Viewports)
 		{
 			viewports->CommitFrame();
+		}
+
+		if (pending.LiveView)
+		{
+			liveViews->GetJob()->Committed = true;
 		}
 
 		viewports->RetireAfter(completion);

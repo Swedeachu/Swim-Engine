@@ -9,6 +9,7 @@
 #include "Engine/Systems/Entity/BehaviorRegistry.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -45,6 +46,10 @@ namespace Engine
 		// system's own.
 		void SetServices(SceneServices value);
 
+		// What scenes find in SceneServices::Project, Types and Content from now on. The content is
+		// kept up to date every frame.
+		void SetProject(std::shared_ptr<const ProjectFiles> files, const TypeRegistry* types, SceneContent* content = nullptr);
+
 		const SceneServices& GetServices() const { return services; }
 
 		template <typename T> void RegisterSceneType(const std::string& name)
@@ -56,7 +61,11 @@ namespace Engine
 				});
 		}
 
+		// While the system runs (game code that was loaded late) its instance is made at once.
 		void RegisterSceneType(std::string name, SceneFactory factory);
+
+		// Takes a scene type and its instance out again. False while it is the active scene.
+		bool RemoveSceneType(std::string_view name);
 
 		template <typename T> void RegisterBehaviorType(const std::string& name) { behaviorRegistry.Register<T>(name); }
 
@@ -94,6 +103,12 @@ namespace Engine
 		void FixedUpdate(unsigned int tickThisSecond) override;
 
 		int Exit() override;
+
+		// Asked when a scene, or a behaviour in it, throws while it is entered, loaded or updated:
+		// true when that was dealt with and the program goes on. None (as in a game): it ends it.
+		using FailureHandler = std::function<bool(const std::string& what)>;
+
+		void SetFailureHandler(FailureHandler handler) { onFailure = std::move(handler); }
 
 		// Engine state transition (from the EngineStateMachine).
 		void OnEngineStateChanged(EngineState previous, EngineState current);
@@ -163,6 +178,8 @@ namespace Engine
 
 		void ExitActive();
 
+		template <typename Work> void Guard(const Work& work);
+
 		std::map<std::string, LoadedScene> scenes;
 		SceneCatalog sceneCatalog;
 		BehaviorRegistry behaviorRegistry;
@@ -180,6 +197,7 @@ namespace Engine
 		bool awake = false;
 
 		SceneServices services{};
+		FailureHandler onFailure;
 
 	};
 

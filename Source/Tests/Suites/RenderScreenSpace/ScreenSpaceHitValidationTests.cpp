@@ -14,7 +14,7 @@ namespace Scene = Swim::Testing::ScreenSpaceScene;
 // Screen-space reflection hit validation against ground truth. Every mirror pixel's
 // reflected ray is also cast analytically through the scene: a screen-space hit is right
 // when the surface it reports is where the real ray lands; wrong otherwise (the sliced,
-// black and "inner sphere" artifacts of the sandbox screenshots were wrong hits: rays that
+// black and "inner sphere" artifacts of early screenshots were wrong hits: rays that
 // passed behind a sphere near its silhouette, accepted because the depth buffer has no
 // thickness). With the back-face depth the march knows each surface's thickness.
 namespace
@@ -51,7 +51,7 @@ namespace
 		ScreenSpaceSettings settings;
 		settings.AmbientOcclusion.Enabled = false;
 		settings.Reflections.Enabled = true;
-		settings.Reflections.MaxDistance = 70.0f; // The sandbox's settings.
+		settings.Reflections.MaxDistance = 70.0f; // As in a large hall.
 		settings.Reflections.MaxSteps = 128;
 		settings.Reflections.Thickness = 0.1f;
 		// Hit finding only: the footprint fade (curved surfaces hand minified reflections to

@@ -275,6 +275,31 @@ namespace Engine
 		}
 	}
 
+	MeshLibrary::MeshHandle MeshLibrary::Get(BuiltinMesh mesh, float repeat)
+	{
+		if (repeat == 1.0f)
+		{
+			return Get(mesh);
+		}
+
+		const std::string name = std::string(BuiltinNames[static_cast<std::size_t>(mesh)]) + " x" + std::to_string(repeat);
+
+		if (const MeshHandle made = Find(name); made.IsValid())
+		{
+			return made;
+		}
+
+		auto data = MakeBuiltin(mesh);
+
+		for (auto& vertex : data.Vertices)
+		{
+			vertex.TexCoord0[0] *= repeat;
+			vertex.TexCoord0[1] *= repeat;
+		}
+
+		return Register(name, data);
+	}
+
 	MeshLibrary::MeshHandle MeshLibrary::Register(std::string_view name, const ProceduralMeshes::MeshData& mesh)
 	{
 		return Register(name, ProceduralMeshes::ToMeshAsset(mesh));

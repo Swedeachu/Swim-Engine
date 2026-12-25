@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 7
+  },
+  "Body": {
+    "Enum": "Super"
+  },
+  "Boost": {
+    "Float": 5
+  },
+  "EnginePitch": {
+    "Float": 1.25
+  },
+  "Handling": {
+    "Float": 6
+  },
+  "Name": "Phantom X",
+  "Paint": {
+    "Asset": "Paints/3_hyper_blue.swimdata"
+  },
+  "Speed": {
+    "Float": 9
+  },
+  "Strength": {
+    "Float": 3
+  },
+  "Tagline": "Wedge supercar. Untouchable flat out.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

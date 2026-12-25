@@ -692,9 +692,16 @@ namespace Swim::Tooling
 			}
 
 			auto reply = server->Enqueue(request.Body);
-			const auto wait = std::chrono::duration<double>(desc.RequestTimeout);
+			const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(desc.RequestTimeout);
+			auto outcome = reply.wait_for(std::chrono::seconds(0));
 
-			if (reply.wait_for(wait) != std::future_status::ready)
+			// In short steps, so that Stop does not wait for a tool that takes minutes.
+			while (outcome != std::future_status::ready && running && std::chrono::steady_clock::now() < until)
+			{
+				outcome = reply.wait_for(std::chrono::milliseconds(50));
+			}
+
+			if (outcome != std::future_status::ready)
 			{
 				Respond(client, 504, JsonError("the application did not process the request in time"));
 				continue;

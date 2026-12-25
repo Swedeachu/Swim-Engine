@@ -447,9 +447,9 @@ SWIM_TEST("Render.ReflectionProbes", "AProbesChangedFacesAreCapturedTogether")
 	SWIM_CHECK(captured[1] > captured[0] && captured[1] > captured[2]);
 }
 
-// The sandbox's reflection lab, as the scheduler sees it: six chrome balls, the mirror cube and
+// A reflection lab, as the scheduler sees it: six chrome balls, the mirror cube and
 // the area probe, the playground's six toy balls and the gallery probe far away, the orange
-// block and a chrome ball orbiting the lab, at the sandbox's budget (32 faces, 10 m mover
+// block and a chrome ball orbiting the lab, at a high budget (32 faces, 10 m mover
 // range, 1 mm move threshold). Every lab ball's faces that see a mover are refreshed every
 // frame: the reflected block must not step, or show where it was a frame or two ago.
 SWIM_TEST("Render.ReflectionProbes", "TheLabsBallsRefreshWhatMovesEveryFrame")

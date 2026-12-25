@@ -1,0 +1,9 @@
+{
+  "Format": "swim.plugin",
+  "FormatVersion": 1,
+  "Name": "Measure",
+  "Label": "Measure",
+  "Description": "Measures distances in the scene: click points with its tool, or ask for the size of the selection.",
+  "Version": "1.0",
+  "NeedsGame": ""
+}

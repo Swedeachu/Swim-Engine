@@ -1,7 +1,6 @@
 // SwimCinema: shoots the engine's films from their source code. docs/Cinema.md.
 
 #include "Tools/Cinema/CinemaStudio.h"
-#include "Tools/Cinema/Scenes/BoostFire.h"
 #include "Tools/Cinema/Scenes/SwimIntro.h"
 
 #include "Engine/Systems/Tooling/ImageEncoding.h"
@@ -29,7 +28,6 @@ namespace
   render   Shoot every frame into the cache; frames already there are kept. --from= --to= (seconds)
   encode   The rendered frames and the soundtrack into a video:  --out=film.mp4
   sound    The soundtrack alone:  --out=sound.wav
-  boost-fire  Takedown Rush's boost meter: --out=Assets/Textures/Racing
 
   --width= --height= --fps=   1920 x 1080 at 60
   --samples=   a pixel (64)            --shutters=  water surfaces a frame (4)
@@ -159,12 +157,6 @@ namespace
 			}
 
 			options[argument.substr(2, equals == std::string::npos ? equals : equals - 2)] = equals == std::string::npos ? "1" : argument.substr(equals + 1);
-		}
-
-		if (command == "boost-fire")
-		{
-			Cinema::BakeBoostFire(Text(options, "out", "."));
-			return 0;
 		}
 
 		const auto here = std::filesystem::absolute(argv[0]).parent_path();

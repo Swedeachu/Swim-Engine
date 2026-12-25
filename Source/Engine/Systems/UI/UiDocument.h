@@ -847,6 +847,8 @@ namespace Swim::UI
 
 		void Reparent(UiNodeId node, UiNodeId parent); // Appends in paint/tab order; rejects cycles.
 
+		void MoveToEnd(UiNodeId node); // Last of those beside it.
+
 		// Paint-only changes (colors, corner radius, border) keep the cached layout.
 		void SetStyle(UiNodeId node, const UiStyle& style);
 

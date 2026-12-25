@@ -329,7 +329,7 @@ SWIM_TEST("UI.Paint", "RoundedBordersImagesAndNineSlices")
 
 SWIM_TEST("UI.Text", "WrappedPercentWidthLabelsPushTheirSiblingsDown")
 {
-	// A full-width wrapping label in a column (the sandbox HUD's clock line): when its text
+	// A full-width wrapping label in a column (a panel's clock line): when its text
 	// grows to two lines, the row after it must move down instead of overlapping it.
 	const auto chain = Swim::Testing::LoadTextFontChain();
 	UiDocument ui;

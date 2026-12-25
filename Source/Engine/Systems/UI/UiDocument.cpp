@@ -555,6 +555,25 @@ namespace Swim::UI
 		impl->ClearUnavailable();
 	}
 
+	void UiDocument::MoveToEnd(UiNodeId id)
+	{
+		const auto& node = impl->Get(id);
+
+		if (id == impl->Root)
+		{
+			return;
+		}
+
+		auto& beside = impl->Get(node.Parent).Children;
+
+		if (beside.back() != id)
+		{
+			std::erase(beside, id);
+			beside.push_back(id);
+			impl->MarkLayoutDirty(node.Parent);
+		}
+	}
+
 	void UiDocument::SetStyle(UiNodeId id, const UiStyle& requested)
 	{
 		auto& node = impl->Get(id);

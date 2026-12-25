@@ -161,7 +161,10 @@ namespace Swim::Jobs
 		std::uint32_t WorkerThreads = 0;
 		std::vector<std::shared_ptr<Detail::JobState>> Outstanding;
 		std::mutex OutstandingMutex;
-		std::atomic<std::uint32_t> NextBlockingLane{ 0 };
+		// Jobs made for each blocking lane and not done or dropped yet. Shared with the jobs, which can
+		// outlive the system. With more than one lane, the last takes High priority jobs only: a frame's
+		// render never waits behind a file.
+		std::shared_ptr<std::vector<std::atomic<std::uint32_t>>> LaneJobs;
 #if !SWIM_JOBS_USE_ENKITS
 		std::atomic<std::uint32_t> FallbackExternalThreadsRegistered{ 0 };
 #endif
@@ -262,16 +265,28 @@ namespace Swim::Jobs
 		}
 
 #if SWIM_JOBS_USE_ENKITS
-		std::uint32_t NextBlockingThread()
+		std::uint32_t NextBlockingLane(JobPriority priority) const
 		{
 			if (BlockingThreadNumbers.empty())
 			{
 				throw std::logic_error("JobSystem was initialized without a blocking lane");
 			}
 
-			const std::uint32_t index = NextBlockingLane.fetch_add(1, std::memory_order_relaxed)
-				% static_cast<std::uint32_t>(BlockingThreadNumbers.size());
-			return BlockingThreadNumbers[index];
+			const std::uint32_t last = static_cast<std::uint32_t>(BlockingThreadNumbers.size()) - 1;
+
+			if (last == 0 || priority == JobPriority::High)
+			{
+				return last;
+			}
+
+			std::uint32_t best = 0; // The one with the fewest jobs.
+
+			for (std::uint32_t lane = 1; lane < last; ++lane)
+			{
+				best = (*LaneJobs)[lane].load(std::memory_order_relaxed) < (*LaneJobs)[best].load(std::memory_order_relaxed) ? lane : best;
+			}
+
+			return best;
 		}
 
 #else
@@ -399,9 +414,11 @@ namespace Swim::Jobs
 		enki::TaskSchedulerConfig config = impl->Scheduler.GetConfig();
 		config.numTaskThreadsToCreate = impl->WorkerThreads + desc.BlockingThreads;
 		config.numExternalTaskThreads = desc.ExternalThreads;
-		// Compute workers are enkiTS threads [1 + external, 1 + external + workers).
+		// Compute workers are enkiTS threads [1 + external, 1 + external + workers), then come the
+		// blocking lanes. The last of several lanes renders and keeps its priority.
+		const std::uint32_t lowThreads = impl->WorkerThreads + (desc.BlockingThreads > 1 ? desc.BlockingThreads - 1 : 0);
 		LowWorkersFirst.store(desc.LowerWorkerPriority ? 1 + desc.ExternalThreads : 0);
-		LowWorkersEnd.store(desc.LowerWorkerPriority ? 1 + desc.ExternalThreads + impl->WorkerThreads : 0);
+		LowWorkersEnd.store(desc.LowerWorkerPriority ? 1 + desc.ExternalThreads + lowThreads : 0);
 
 		if (desc.LowerWorkerPriority)
 		{
@@ -413,6 +430,7 @@ namespace Swim::Jobs
 
 		impl->BlockingLoops.clear();
 		impl->BlockingThreadNumbers.clear();
+		impl->LaneJobs = std::make_shared<std::vector<std::atomic<std::uint32_t>>>(desc.BlockingThreads);
 
 		for (std::uint32_t i = 0; i < desc.BlockingThreads; ++i)
 		{
@@ -663,10 +681,16 @@ namespace Swim::Jobs
 		auto state = std::make_shared<Detail::JobState>();
 		state->Kind = Detail::JobKind::PinnedBlocking;
 #if SWIM_JOBS_USE_ENKITS
-		const std::uint32_t threadNumber = impl->NextBlockingThread();
+		const std::uint32_t lane = impl->NextBlockingLane(priority);
+		(*impl->LaneJobs)[lane].fetch_add(1, std::memory_order_relaxed);
+		// Counts the lane down once: when the job has run, or when it goes without having run.
+		std::shared_ptr<void> counted(nullptr, [jobs = impl->LaneJobs, lane](void*) { (*jobs)[lane].fetch_sub(1, std::memory_order_relaxed); });
 		std::weak_ptr<Detail::JobState> weakState = state;
-		state->Pinned = std::make_unique<enki::LambdaPinnedTask>(threadNumber, [weakState, function = std::move(function)]()
+		state->Pinned = std::make_unique<enki::LambdaPinnedTask>(impl->BlockingThreadNumbers[lane],
+			[weakState, function = std::move(function), counted = std::move(counted)]() mutable
 		{
+			const auto done = std::move(counted);
+
 			if (auto locked = weakState.lock())
 			{
 				if (!locked->CancelRequested.load(std::memory_order_acquire))

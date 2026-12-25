@@ -277,12 +277,20 @@ function(swim_configure_tests)
 
 	# The engine runtime (Phase 22/23: state machine, simulation clock, scenes, tags,
 	# behaviours, camera, the frame renderer and its scene bridge, the UI runtime) and
-	# the sandbox game compile into SwimTests whenever SwimEngine is configured, so
-	# their suites (Engine, Game) run headless without the executable.
+	# the windowless part of the editor compile into SwimTests, so their suites (Engine,
+	# Editor) run headless. A game's tests are its project's.
 	if(SWIM_BUILD_ENGINE AND DEFINED SWIM_ENGINE_SOURCES AND NOT SWIM_OFFLINE_DEPENDENCY_STUBS)
-		swim_collect_test_suite_sources(SWIM_ENGINE_RUNTIME_SUITES Engine Game)
+		swim_collect_test_suite_sources(SWIM_ENGINE_RUNTIME_SUITES Engine Editor)
 		list(APPEND SWIM_TEST_SUITE_SOURCES ${SWIM_ENGINE_RUNTIME_SUITES})
-		list(APPEND SWIM_TEST_MODULE_SOURCES ${SWIM_ENGINE_SOURCES} ${SWIM_GAME_SOURCES}
+		# The library of the programs with which projects bake their assets (swim_add_game_baker).
+		if(TARGET SwimAssetCompiler)
+			swim_collect_test_suite_sources(SWIM_ASSET_BAKER_SUITES AssetBaker)
+			list(APPEND SWIM_TEST_SUITE_SOURCES ${SWIM_ASSET_BAKER_SUITES})
+			list(APPEND SWIM_TEST_MODULE_SOURCES ${PROJECT_SOURCE_DIR}/Source/Tools/AssetBaker/AssetBaker.cpp ${PROJECT_SOURCE_DIR}/Source/Tools/AssetBaker/AssetRecipe.cpp)
+		endif()
+		# The part of the editor that needs no window: transactions, saving, recovery.
+		file(GLOB SWIM_EDITOR_CORE_SOURCES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/Source/Editor/Core/*.cpp ${PROJECT_SOURCE_DIR}/Source/Editor/App/ClipEdit.cpp ${PROJECT_SOURCE_DIR}/Source/Host/ModuleCheck.cpp)
+		list(APPEND SWIM_TEST_MODULE_SOURCES ${SWIM_ENGINE_SOURCES} ${SWIM_EDITOR_CORE_SOURCES}
 			"${SWIM_ENGINE_BINARY_DIR}/Generated/Engine/EngineShaderPackStub.cpp")
 		list(APPEND SWIM_TEST_LINK_LIBRARIES EnTT::EnTT spdlog::spdlog glm::glm)
 		if(WIN32)

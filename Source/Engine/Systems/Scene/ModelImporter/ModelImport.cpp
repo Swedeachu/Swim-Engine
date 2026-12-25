@@ -3,6 +3,7 @@
 #include "Engine/Assets/AssetSystem.h"
 #include "Engine/Assets/MaterialAsset.h"
 #include "Engine/Assets/MeshAsset.h"
+#include "Engine/Assets/SassetFormat.h"
 #include "Engine/Components/MeshRenderer.h"
 #include "Engine/Components/SkinnedMeshRenderer.h"
 #include "Engine/Components/Transform.h"
@@ -11,6 +12,7 @@
 #include "Engine/Systems/Renderer/Residency/AssetResidencyService.h"
 #include "Engine/Systems/Renderer/Runtime/FrameRenderer.h"
 #include "Engine/Systems/Renderer/Runtime/MaterialLibrary.h"
+#include "Engine/Systems/Renderer/Runtime/MeshDetail.h"
 #include "Engine/Systems/Renderer/Runtime/MeshLibrary.h"
 #include "Engine/Systems/Renderer/Runtime/ProceduralMeshes.h"
 #include "Engine/Systems/Renderer/Runtime/RenderServices.h"
@@ -24,6 +26,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -34,6 +37,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace Engine
 {
@@ -247,6 +251,15 @@ namespace Engine
 			Engine::ProceduralMeshes::MeshData Mesh;
 			std::vector<Swim::Render::SkinInfluence> Influences; // Skinned groups: one per vertex.
 			bool HasTangents = true;
+
+			// Coarser detail levels: triangles over the same vertices.
+			struct Level
+			{
+				std::vector<std::uint32_t> Indices;
+				float Error = 0.0f; // MeshLod::ScreenCoverage.
+			};
+
+			std::vector<Level> Levels;
 		};
 
 		// One cooked vertex in world space (hasTangent is cleared when its tangent is degenerate).
@@ -282,16 +295,16 @@ namespace Engine
 
 		// One primitive of a node's mesh, in model space, appended to its material group: its
 		// vertices deduplicated, triangles with an out-of-range index dropped.
-		void AppendPrimitive(Group& group, const Assets::MeshAsset& mesh, const VertexLayout& layout,
-			const Assets::MeshPrimitive& primitive, std::size_t vertexCount, const glm::mat4& nodeWorld, glm::vec3& boundsMin,
-			glm::vec3& boundsMax, const SkinLayout* skin = nullptr, std::uint32_t jointCount = 0)
+		// `remap`: which of the group's vertices the mesh's became, for the levels of one mesh.
+		void AppendPrimitive(Group& group, std::vector<std::uint32_t>& indices, std::unordered_map<std::uint32_t, std::uint32_t>& remap,
+			const Assets::MeshAsset& mesh, const VertexLayout& layout, const Assets::MeshPrimitive& primitive, std::size_t vertexCount,
+			const glm::mat4& nodeWorld, glm::vec3& boundsMin, glm::vec3& boundsMax, const SkinLayout* skin = nullptr,
+			std::uint32_t jointCount = 0)
 		{
 			const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(nodeWorld)));
 			const bool mirrored = glm::determinant(glm::mat3(nodeWorld)) < 0.0f;
 			const auto& stream = mesh.VertexStreams.front();
 			auto& out = group.Mesh;
-			std::unordered_map<std::uint32_t, std::uint32_t> remap;
-			remap.reserve(primitive.IndexCount);
 			std::vector<std::uint32_t> triangle;
 			triangle.reserve(3);
 
@@ -360,7 +373,7 @@ namespace Engine
 						std::swap(triangle[1], triangle[2]);
 					}
 
-					out.Indices.insert(out.Indices.end(), triangle.begin(), triangle.end());
+					indices.insert(indices.end(), triangle.begin(), triangle.end());
 					triangle.clear();
 				}
 			}
@@ -582,22 +595,111 @@ namespace Engine
 		return best;
 	}
 
-	ImportedModel SpawnCookedModel(Engine::Scene& scene, Engine::RenderServices& render, Assets::AssetSystem& assets,
-		Assets::AssetHandle<Assets::ModelAsset> modelHandle, std::string_view name, const ModelPlacement& placement)
+	struct PreparedModel
 	{
-		ImportedModel result;
-
-		if (!render.HasRenderer())
+		struct Part
 		{
-			return result;
+			std::string Name; // Behind the model's name.
+			std::string NodeName;
+			Assets::MeshAsset Mesh;
+			Engine::ProceduralMeshes::SkinnedMeshData Skinned;
+			std::shared_ptr<const Engine::ProceduralMeshes::MeshData> Geometry;
+			std::uint32_t Triangles = 0;
+			std::uint32_t Node = ImportedPart::None;
+			std::uint32_t Skin = ImportedPart::None;
+			glm::mat4 Rest{ 1.0f };
+			glm::vec3 BoundsMin{ 0.0f };
+			glm::vec3 BoundsMax{ 0.0f };
+			std::size_t Material = 0;
+		};
+
+		struct Material
+		{
+			MaterialDesc Desc;
+			std::string File; // A .swimmat of the project; nothing else counts then.
+			bool FromModel = false;
+			std::array<std::size_t, 5> Pictures{}; // One past the index into Pictures: 0 for none.
+		};
+
+		std::vector<Part> Parts;
+		std::vector<Material> Materials;
+		std::vector<Assets::TextureAsset> Pictures; // Of a model with an asset system of its own.
+		std::vector<std::string> Animations;
+		std::shared_ptr<ModelRig> Rig;
+		glm::vec3 BoundsMin{ 0.0f };
+		glm::vec3 BoundsMax{ 0.0f };
+	};
+
+	namespace
+	{
+
+		// "<model>#material/3/Materials/City/Brick.swimmat": the part that names a project's file.
+		std::string GetMaterialFile(std::string_view logicalPath)
+		{
+			constexpr std::string_view kind = "#material/";
+			const std::size_t at = logicalPath.rfind(kind);
+
+			if (at == std::string_view::npos || !logicalPath.ends_with(".swimmat"))
+			{
+				return {};
+			}
+
+			const std::size_t slash = logicalPath.find('/', at + kind.size());
+			return slash == std::string_view::npos ? std::string() : std::string(logicalPath.substr(slash + 1));
 		}
 
+		std::array<Assets::AssetHandle<Assets::TextureAsset>*, 5> TexturesOf(MaterialDesc& desc)
+		{
+			return { &desc.BaseColorTexture, &desc.MetallicRoughnessTexture, &desc.NormalTexture, &desc.OcclusionTexture,
+				&desc.EmissiveTexture };
+		}
+
+		// The group's mesh with its detail levels. Levels that leave nothing out are dropped.
+		Assets::MeshAsset MakeMesh(const Group& group)
+		{
+			Assets::MeshAsset mesh = Engine::ProceduralMeshes::ToMeshAsset(group.Mesh);
+			std::size_t last = group.Mesh.Indices.size();
+			const Assets::MeshPrimitive whole = mesh.Primitives.front();
+
+			for (const auto& level : group.Levels)
+			{
+				// Next to nothing gained, or gone altogether: the material may not vanish.
+				if (level.Indices.size() < 3 || level.Indices.size() * 20 > last * 19)
+				{
+					continue;
+				}
+
+				Assets::MeshPrimitive primitive = whole;
+				primitive.FirstIndex = static_cast<std::uint32_t>(mesh.IndexBytes.size() / sizeof(std::uint32_t));
+				primitive.IndexCount = static_cast<std::uint32_t>(level.Indices.size());
+				const auto* bytes = reinterpret_cast<const std::byte*>(level.Indices.data());
+				mesh.IndexBytes.insert(mesh.IndexBytes.end(), bytes, bytes + level.Indices.size() * sizeof(std::uint32_t));
+				mesh.Lods.push_back({ static_cast<std::uint32_t>(mesh.Primitives.size()), 1, level.Error });
+				mesh.Primitives.push_back(primitive);
+				last = level.Indices.size();
+			}
+
+			if (mesh.Lods.size() == 1)
+			{
+				AddDetailLevels(mesh);
+			}
+
+			return mesh;
+		}
+
+	} // namespace
+
+	std::shared_ptr<PreparedModel> PrepareModel(const Assets::AssetSystem& assets, Assets::AssetHandle<Assets::ModelAsset> modelHandle,
+		std::string_view name, const ModelPreparation& preparation)
+	{
 		const Assets::ModelAsset* model = modelHandle.IsValid() ? assets.Resolve(modelHandle) : nullptr;
 
 		if (!model)
 		{
-			return result;
+			return nullptr;
 		}
+
+		auto result = std::make_shared<PreparedModel>();
 
 		// Node world matrices (parents may follow their children in the node array).
 		std::vector<std::optional<glm::mat4>> world(model->Nodes.size());
@@ -692,7 +794,7 @@ namespace Engine
 					skin.Skeleton ? Swim::Animation::BindClip(*clip.Data, *skin.Skeleton) : Swim::Animation::ClipBinding{});
 			}
 
-			result.Animations.push_back(clip.Data->GetName());
+			result->Animations.push_back(clip.Data->GetName());
 			rig->Clips.push_back(std::move(clip));
 		}
 
@@ -704,9 +806,12 @@ namespace Engine
 				(parent != Assets::ModelNode::InvalidNode && parent < model->Nodes.size() && parent != node && self(parent, self));
 		};
 
-		for (std::uint32_t n = 0; n < model->Nodes.size(); ++n)
+		// What moves by itself stays apart, or everything when that was asked for.
+		std::vector<bool> still(model->Nodes.size(), false);
+
+		for (std::uint32_t n = 0; n < model->Nodes.size() && !preparation.KeepNodes; ++n)
 		{
-			moving[n] = movesOf(n, movesOf);
+			still[n] = !movesOf(n, movesOf);
 		}
 
 		const auto skinOf = [&](const Assets::ModelNode& node) -> std::uint32_t
@@ -723,6 +828,18 @@ namespace Engine
 		};
 
 		// Regroup every primitive by material (static), or by node and material (moving, skinned).
+		// Every group gets as many detail levels as the mesh with the most: one with fewer stays
+		// at its coarsest.
+		std::size_t levelCount = 1;
+
+		for (const auto& node : model->Nodes)
+		{
+			if (const auto* mesh = node.Mesh.IsValid() ? assets.Resolve(node.Mesh) : nullptr)
+			{
+				levelCount = std::max(levelCount, mesh->Lods.size());
+			}
+		}
+
 		std::map<std::uint64_t, Group> groups; // By material asset id (0: no material).
 		std::map<std::pair<std::uint32_t, std::uint64_t>, Group> nodeGroups;
 		std::map<std::pair<std::uint32_t, std::uint64_t>, Group> skinGroups;
@@ -747,80 +864,311 @@ namespace Engine
 			}
 
 			const glm::mat4 nodeWorld = worldOf(nodeIndex, worldOf);
-			const std::uint32_t skin = render.Bridge ? skinOf(node) : ImportedPart::None;
+			const std::uint32_t skin = preparation.Skins ? skinOf(node) : ImportedPart::None;
 			const auto skinLayout = skin != ImportedPart::None ? ReadSkinLayout(*mesh) : std::nullopt;
 			const std::uint32_t jointCount = skinLayout ? static_cast<std::uint32_t>(rig->Skins[skin].Skeleton->GetJointCount()) : 0u;
 			const std::size_t vertexCount = static_cast<std::size_t>(mesh->VertexStreams.front().DataSizeBytes / layout->Stride);
 			const std::size_t indexSize = mesh->IndexFormat == Assets::IndexElementFormat::UInt16 ? 2 : 4;
 			const std::size_t indexCount = mesh->IndexBytes.size() / indexSize;
 
-			// The finest LOD's primitives (all of them when the mesh has no LOD table).
-			std::uint32_t first = 0;
-			std::uint32_t count = static_cast<std::uint32_t>(mesh->Primitives.size());
+			std::map<std::uint64_t, std::unordered_map<std::uint32_t, std::uint32_t>> remaps; // By material.
+			const float worldScale = std::cbrt(std::abs(glm::determinant(glm::mat3(nodeWorld))));
+			glm::vec3 localMin(std::numeric_limits<float>::max());
+			glm::vec3 localMax(std::numeric_limits<float>::lowest());
 
-			if (!mesh->Lods.empty())
+			for (std::size_t level = 0; level < (skinLayout ? 1 : levelCount); ++level)
 			{
-				first = std::min<std::uint32_t>(mesh->Lods.front().FirstPrimitive, count);
-				count = std::min<std::uint32_t>(mesh->Lods.front().PrimitiveCount, count - first);
-			}
+				// All primitives when the mesh has no LOD table.
+				std::uint32_t first = 0;
+				std::uint32_t count = static_cast<std::uint32_t>(mesh->Primitives.size());
+				float error = 0.0f;
 
-			for (std::uint32_t p = first; p < first + count; ++p)
-			{
-				const auto& primitive = mesh->Primitives[p];
-
-				if (primitive.IndexCount < 3 || static_cast<std::size_t>(primitive.FirstIndex) + primitive.IndexCount > indexCount)
+				if (!mesh->Lods.empty())
 				{
-					continue;
+					const auto& lod = mesh->Lods[std::min(level, mesh->Lods.size() - 1)];
+					first = std::min<std::uint32_t>(lod.FirstPrimitive, count);
+					count = std::min<std::uint32_t>(lod.PrimitiveCount, count - first);
+					error = lod.ScreenCoverage;
 				}
 
-				Assets::AssetHandle<Assets::MaterialInstanceAsset> material;
-
-				if (primitive.MaterialSlot < node.Materials.size())
+				for (std::uint32_t p = first; p < first + count; ++p)
 				{
-					material = node.Materials[primitive.MaterialSlot];
-				}
+					const auto& primitive = mesh->Primitives[p];
 
-				const std::uint64_t key = material.IsValid() ? material.GetId().Value : 0;
-
-				if (skinLayout)
-				{
-					// Skinned vertices stay in bind (model) space; the joints place them.
-					auto& group = skinGroups[{ nodeIndex, key }];
-					group.Material = material;
-					AppendPrimitive(
-						group, *mesh, *layout, primitive, vertexCount, glm::mat4(1.0f), boundsMin, boundsMax, &*skinLayout, jointCount);
-				}
-				else if (moving[nodeIndex])
-				{
-					// Node space; the rest pose's corners count toward the bounds.
-					auto& group = nodeGroups[{ nodeIndex, key }];
-					group.Material = material;
-					glm::vec3 localMin(std::numeric_limits<float>::max());
-					glm::vec3 localMax(std::numeric_limits<float>::lowest());
-					AppendPrimitive(group, *mesh, *layout, primitive, vertexCount, glm::mat4(1.0f), localMin, localMax);
-
-					for (int corner = 0; localMin.x <= localMax.x && corner < 8; ++corner)
+					if (primitive.IndexCount < 3 || static_cast<std::size_t>(primitive.FirstIndex) + primitive.IndexCount > indexCount)
 					{
-						const glm::vec3 local((corner & 1) ? localMax.x : localMin.x, (corner & 2) ? localMax.y : localMin.y,
-							(corner & 4) ? localMax.z : localMin.z);
-						const glm::vec3 placed = glm::vec3(nodeWorld * glm::vec4(local, 1.0f));
-						boundsMin = glm::min(boundsMin, placed);
-						boundsMax = glm::max(boundsMax, placed);
+						continue;
+					}
+
+					Assets::AssetHandle<Assets::MaterialInstanceAsset> material;
+
+					if (primitive.MaterialSlot < node.Materials.size())
+					{
+						material = node.Materials[primitive.MaterialSlot];
+					}
+
+					const std::uint64_t key = material.IsValid() ? material.GetId().Value : 0;
+					Group& group = skinLayout ? skinGroups[{ nodeIndex, key }] : still[nodeIndex] ? groups[key] : nodeGroups[{ nodeIndex, key }];
+					group.Material = material;
+
+					if (level > 0 && group.Levels.size() < level)
+					{
+						group.Levels.resize(level);
+					}
+
+					std::vector<std::uint32_t>& indices = level == 0 ? group.Mesh.Indices : group.Levels[level - 1].Indices;
+
+					if (level > 0)
+					{
+						group.Levels[level - 1].Error = std::max(group.Levels[level - 1].Error, error * (still[nodeIndex] ? worldScale : 1.0f));
+					}
+
+					auto& remap = remaps[key];
+
+					if (skinLayout)
+					{
+						// Skinned vertices stay in bind (model) space; the joints place them.
+						AppendPrimitive(group, indices, remap, *mesh, *layout, primitive, vertexCount, glm::mat4(1.0f), boundsMin, boundsMax,
+							&*skinLayout, jointCount);
+					}
+					else if (still[nodeIndex])
+					{
+						AppendPrimitive(group, indices, remap, *mesh, *layout, primitive, vertexCount, nodeWorld, boundsMin, boundsMax);
+					}
+					else
+					{
+						AppendPrimitive(group, indices, remap, *mesh, *layout, primitive, vertexCount, glm::mat4(1.0f), localMin, localMax);
 					}
 				}
-				else
-				{
-					auto& group = groups[key];
-					group.Material = material;
-					AppendPrimitive(group, *mesh, *layout, primitive, vertexCount, nodeWorld, boundsMin, boundsMax);
-				}
+			}
+
+			// Node space: the rest pose's corners count toward the bounds.
+			for (int corner = 0; localMin.x <= localMax.x && corner < 8; ++corner)
+			{
+				const glm::vec3 local((corner & 1) ? localMax.x : localMin.x, (corner & 2) ? localMax.y : localMin.y,
+					(corner & 4) ? localMax.z : localMin.z);
+				const glm::vec3 placed = glm::vec3(nodeWorld * glm::vec4(local, 1.0f));
+				boundsMin = glm::min(boundsMin, placed);
+				boundsMax = glm::max(boundsMax, placed);
 			}
 		}
 
 		if ((groups.empty() && nodeGroups.empty() && skinGroups.empty()) || boundsMin.x > boundsMax.x)
 		{
+			return nullptr;
+		}
+
+		result->BoundsMin = boundsMin;
+		result->BoundsMax = boundsMax;
+		std::map<std::uint64_t, std::size_t> materialIndices;
+		std::uint32_t groupIndex = 0;
+
+		const auto materialOf = [&](const Group& group)
+		{
+			const std::uint64_t key = group.Material.IsValid() ? group.Material.GetId().Value : 0;
+			const auto [known, added] = materialIndices.try_emplace(key, result->Materials.size());
+
+			if (!added)
+			{
+				return known->second;
+			}
+
+			PreparedModel::Material& made = result->Materials.emplace_back();
+			made.Desc.Roughness = 1.0f;
+			made.Desc.Metallic = 1.0f;
+
+			if (const auto* material = group.Material.IsValid() ? assets.Resolve(group.Material) : nullptr)
+			{
+				made.File = GetMaterialFile(assets.GetDatabase().FindPath(group.Material.GetId()).value_or(std::string()));
+				made.FromModel = true;
+				ReadCookedMaterial(assets, *material, made.Desc);
+			}
+
+			if (made.Desc.Blend == Engine::MaterialBlend::Masked)
+			{
+				made.Desc.DoubleSided = true; // Foliage and fabric cards are seen from both sides.
+			}
+
+			return known->second;
+		};
+
+		const auto partOf = [&](Group& group, std::string partName)
+		{
+			PreparedModel::Part part;
+			part.Name = std::move(partName);
+			part.Triangles = static_cast<std::uint32_t>(group.Mesh.Indices.size() / 3);
+			part.Material = materialOf(group);
+
+			if (!group.HasTangents)
+			{
+				Engine::ProceduralMeshes::GenerateTangents(group.Mesh);
+			}
+
+			const auto low = group.Mesh.BoundsMin();
+			const auto high = group.Mesh.BoundsMax();
+			part.BoundsMin = { low[0], low[1], low[2] };
+			part.BoundsMax = { high[0], high[1], high[2] };
+			return part;
+		};
+
+		const auto keep = [&](PreparedModel::Part& part, Group& group)
+		{
+			part.Mesh = MakeMesh(group);
+
+			if (preparation.KeepGeometry)
+			{
+				part.Geometry = std::make_shared<const Engine::ProceduralMeshes::MeshData>(std::move(group.Mesh));
+			}
+		};
+
+		for (auto& [key, group] : groups)
+		{
+			auto partName = "/" + std::to_string(groupIndex++);
+
+			if (group.Mesh.Indices.size() < 3)
+			{
+				continue;
+			}
+
+			auto part = partOf(group, std::move(partName));
+			keep(part, group);
+			result->Parts.push_back(std::move(part));
+		}
+
+		for (auto& [key, group] : nodeGroups)
+		{
+			auto partName = "/node" + std::to_string(key.first) + "/" + std::to_string(groupIndex++);
+
+			if (group.Mesh.Indices.size() < 3)
+			{
+				continue;
+			}
+
+			auto part = partOf(group, std::move(partName));
+			keep(part, group);
+			part.Node = key.first;
+			part.NodeName = model->Nodes[key.first].Name;
+			part.Rest = worldOf(key.first, worldOf);
+			result->Parts.push_back(std::move(part));
+		}
+
+		for (auto& [key, group] : skinGroups)
+		{
+			auto partName = "/skin" + std::to_string(key.first) + "/" + std::to_string(groupIndex++);
+
+			if (group.Mesh.Indices.size() < 3 || group.Influences.size() != group.Mesh.Vertices.size())
+			{
+				continue;
+			}
+
+			auto part = partOf(group, std::move(partName));
+			part.Skin = skinOf(model->Nodes[key.first]);
+			part.NodeName = model->Nodes[key.first].Name;
+			part.Skinned.Mesh = std::move(group.Mesh);
+			part.Skinned.Influences = std::move(group.Influences);
+			part.Skinned.JointCount = static_cast<std::uint32_t>(rig->Skins[part.Skin].Skeleton->GetJointCount());
+			result->Parts.push_back(std::move(part));
+		}
+
+		if (!rig->Clips.empty() || !skinGroups.empty())
+		{
+			result->Rig = std::move(rig);
+		}
+
+		return result;
+	}
+
+	std::shared_ptr<PreparedModel> PrepareModel(
+		std::span<const std::vector<std::byte>> cooked, const ModelPreparation& preparation, std::string& error)
+	{
+		// An asset system of its own, on this thread. What outlives it is moved out below.
+		Assets::AssetSystem assets;
+		assets.Initialize();
+		Assets::AssetId id;
+
+		for (const auto& file : cooked)
+		{
+			const auto loaded = Assets::LoadSasset(assets, file, false);
+
+			if (!loaded)
+			{
+				error = loaded.Error.Message;
+				return nullptr;
+			}
+
+			id = loaded.Id;
+		}
+
+		auto model = id.IsValid() ? PrepareModel(assets, assets.Declare<Assets::ModelAsset>(id), "a model", preparation) : nullptr;
+
+		if (!model)
+		{
+			error = "it has nothing to show";
+			return nullptr;
+		}
+
+		std::map<std::uint64_t, std::size_t> pictures;
+
+		for (auto& material : model->Materials)
+		{
+			const auto textures = TexturesOf(material.Desc);
+
+			for (std::size_t i = 0; i < textures.size(); ++i)
+			{
+				const auto handle = std::exchange(*textures[i], {});
+				Assets::TextureAsset* asset = handle.IsValid() && material.File.empty() ? assets.Resolve(handle) : nullptr;
+
+				if (!asset)
+				{
+					continue;
+				}
+
+				const auto [known, added] = pictures.try_emplace(handle.GetId().Value, model->Pictures.size() + 1);
+
+				if (added)
+				{
+					model->Pictures.push_back(std::move(*asset));
+				}
+
+				material.Pictures[i] = known->second;
+			}
+		}
+
+		return model;
+	}
+
+	std::vector<std::string> GetModelMaterialFiles(std::span<const std::vector<std::byte>> cooked)
+	{
+		std::vector<std::string> files;
+
+		for (const auto& file : cooked)
+		{
+			const auto parsed = Assets::ParseSasset(file, false);
+
+			if (parsed && parsed.Metadata.Type == Assets::SassetAssetType::MaterialInstance)
+			{
+				if (auto name = GetMaterialFile(parsed.Metadata.LogicalPath); !name.empty())
+				{
+					files.push_back(std::move(name));
+				}
+			}
+		}
+
+		return files;
+	}
+
+	ImportedModel RegisterModel(Engine::RenderServices& render, PreparedModel& model, std::string_view name, const ModelPlacement& placement,
+		const ModelMaterialSource& materialSource)
+	{
+		ImportedModel result;
+
+		if (!render.HasRenderer())
+		{
 			return result;
 		}
+
+		const glm::vec3 boundsMin = model.BoundsMin;
+		const glm::vec3 boundsMax = model.BoundsMax;
 
 		// Placement: bottom center on Position, optional uniform scale to a target length.
 		const glm::vec3 extent = boundsMax - boundsMin;
@@ -846,123 +1194,77 @@ namespace Engine
 		auto& materials = *render.Materials;
 		auto& residency = render.Renderer->GetResidency();
 		std::unordered_set<std::uint64_t> requestedTextures;
-		std::uint32_t groupIndex = 0;
+		std::vector<MeshLibrary::TextureHandle> pictures;
 
-		const auto materialOf = [&](const Group& group, const std::string& groupName)
+		for (std::size_t i = 0; i < model.Pictures.size(); ++i)
 		{
-			result.Triangles += static_cast<std::uint32_t>(group.Mesh.Indices.size() / 3);
-			Engine::MaterialDesc desc;
-			desc.Name = groupName;
-			desc.Roughness = 1.0f;
-			desc.Metallic = 1.0f;
+			const std::string pictureName = std::string(name) + "/picture" + std::to_string(i);
+			auto handle = meshes.FindTexture(pictureName);
+			pictures.push_back(handle.IsValid() ? handle : meshes.RegisterTexture(pictureName, std::move(model.Pictures[i])));
+			requestedTextures.insert(pictures.back().GetId().Value);
+		}
 
-			if (const auto* material = group.Material.IsValid() ? assets.Resolve(group.Material) : nullptr)
+		std::vector<std::uint32_t> sets;
+
+		for (auto& material : model.Materials)
+		{
+			if (!material.File.empty() && materialSource)
 			{
-				ReadCookedMaterial(assets, *material, desc);
-
-				for (const auto& texture : { desc.BaseColorTexture, desc.MetallicRoughnessTexture, desc.NormalTexture,
-						 desc.OcclusionTexture, desc.EmissiveTexture })
-				{
-					if (texture.IsValid() && requestedTextures.insert(texture.GetId().Value).second)
-					{
-						residency.RequestTexture(texture);
-					}
-				}
-
+				sets.push_back(materialSource(material.File));
 				++result.Materials;
-			}
-
-			if (desc.Blend == Engine::MaterialBlend::Masked)
-			{
-				desc.DoubleSided = true; // Foliage and fabric cards are seen from both sides.
-			}
-
-			return materials.GetOrCreate(desc);
-		};
-
-		for (auto& [key, group] : groups)
-		{
-			const std::string groupName = std::string(name) + "/" + std::to_string(groupIndex++);
-
-			if (group.Mesh.Indices.size() < 3)
-			{
 				continue;
 			}
 
-			const std::uint32_t materialSet = materialOf(group, groupName);
+			const auto textures = TexturesOf(material.Desc);
 
-			// Mesh (registered once; a scene reload reuses it).
-			auto meshHandle = meshes.Find(groupName);
-
-			if (!meshHandle.IsValid())
+			for (std::size_t i = 0; i < textures.size(); ++i)
 			{
-				if (!group.HasTangents)
+				if (material.Pictures[i] != 0)
 				{
-					Engine::ProceduralMeshes::GenerateTangents(group.Mesh);
+					*textures[i] = pictures[material.Pictures[i] - 1];
 				}
-
-				meshHandle = meshes.Register(groupName, group.Mesh);
+				else if (textures[i]->IsValid() && requestedTextures.insert(textures[i]->GetId().Value).second)
+				{
+					residency.RequestTexture(*textures[i]);
+				}
 			}
 
-			result.Parts.push_back({ groupName, meshHandle, materialSet });
+			material.Desc.Name = std::string(name) + "/material" + std::to_string(sets.size());
+			result.Materials += material.FromModel ? 1 : 0;
+			sets.push_back(materials.GetOrCreate(material.Desc));
 		}
 
-		for (auto& [key, group] : nodeGroups)
+		for (auto& source : model.Parts)
 		{
-			const std::string groupName = std::string(name) + "/node" + std::to_string(key.first) + "/" + std::to_string(groupIndex++);
+			ImportedPart part;
+			part.Name = std::string(name) + source.Name;
+			part.NodeName = std::move(source.NodeName);
+			part.MaterialSet = sets[source.Material];
+			part.Rest = source.Rest;
+			part.BoundsMin = source.BoundsMin;
+			part.BoundsMax = source.BoundsMax;
+			part.Geometry = std::move(source.Geometry);
+			result.Triangles += source.Triangles;
 
-			if (group.Mesh.Indices.size() < 3)
+			if (source.Skin != ImportedPart::None)
 			{
-				continue;
-			}
-
-			ImportedPart part{ groupName, meshes.Find(groupName), materialOf(group, groupName) };
-
-			if (!part.Mesh.IsValid())
-			{
-				if (!group.HasTangents)
+				if (!render.Bridge || !render.Bridge->RegisterSkinnedMesh(part.Name, source.Skinned))
 				{
-					Engine::ProceduralMeshes::GenerateTangents(group.Mesh);
+					continue;
 				}
 
-				part.Mesh = meshes.Register(groupName, group.Mesh);
+				part.Skin = source.Skin;
+				part.SkinnedMesh = part.Name;
+				part.JointCount = static_cast<std::uint32_t>(source.Skinned.JointCount);
 			}
-
-			part.Node = key.first;
-			part.Rest = worldOf(key.first, worldOf);
-			result.Parts.push_back(std::move(part));
-		}
-
-		for (auto& [key, group] : skinGroups)
-		{
-			const std::string groupName = std::string(name) + "/skin" + std::to_string(key.first) + "/" + std::to_string(groupIndex++);
-
-			if (group.Mesh.Indices.size() < 3 || group.Influences.size() != group.Mesh.Vertices.size())
+			else
 			{
-				continue;
+				// Registered once; a scene reload reuses it.
+				part.Mesh = meshes.Find(part.Name);
+				part.Mesh = part.Mesh.IsValid() ? part.Mesh : meshes.Register(part.Name, std::move(source.Mesh));
+				part.Node = source.Node;
 			}
 
-			const std::uint32_t skin = skinOf(model->Nodes[key.first]);
-			Engine::ProceduralMeshes::SkinnedMeshData data;
-
-			if (!group.HasTangents)
-			{
-				Engine::ProceduralMeshes::GenerateTangents(group.Mesh);
-			}
-
-			data.Mesh = std::move(group.Mesh);
-			data.Influences = std::move(group.Influences);
-			data.JointCount = rig->Skins[skin].Skeleton->GetJointCount();
-			ImportedPart part{ groupName, {}, materialOf(group, groupName) };
-
-			if (!render.Bridge->RegisterSkinnedMesh(groupName, data))
-			{
-				continue;
-			}
-
-			part.Skin = skin;
-			part.SkinnedMesh = groupName;
-			part.JointCount = data.JointCount;
 			result.Parts.push_back(std::move(part));
 		}
 
@@ -970,12 +1272,23 @@ namespace Engine
 		result.Position = glm::vec3(placeMatrix[3]);
 		result.Rotation = rotation;
 		result.Scale = scale;
+		result.Animations = std::move(model.Animations);
+		result.Rig = std::move(model.Rig);
+		return result;
+	}
 
-		if (!rig->Clips.empty() || !skinGroups.empty())
+	ImportedModel SpawnCookedModel(Engine::Scene& scene, Engine::RenderServices& render, Assets::AssetSystem& assets,
+		Assets::AssetHandle<Assets::ModelAsset> model, std::string_view name, const ModelPlacement& placement)
+	{
+		const auto prepared =
+			render.HasRenderer() ? PrepareModel(assets, model, name, { .Skins = render.Bridge != nullptr }) : nullptr;
+
+		if (!prepared)
 		{
-			result.Rig = std::move(rig);
+			return {};
 		}
 
+		ImportedModel result = RegisterModel(render, *prepared, name, placement);
 		result.Entities = RespawnModel(scene, result, placement.Tags);
 		return result;
 	}

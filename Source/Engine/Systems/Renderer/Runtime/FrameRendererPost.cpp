@@ -456,6 +456,8 @@ namespace Engine
 			viewportsPending = true;
 		}
 
+		// Pictures in picture (LiveViews::GetImage).
+		viewportTextures.insert(viewportTextures.end(), I.frameLiveTextures.begin(), I.frameLiveTextures.end());
 		stats.UiQuads = 0;
 		// The screen blur between UI layers (RecordPost ran it already when AfterUiLayer is unset).
 		bool blurPending = stats.BlurLevels > 0 && settings.Blur.AfterUiLayer.has_value() && pass != UiPass::World;

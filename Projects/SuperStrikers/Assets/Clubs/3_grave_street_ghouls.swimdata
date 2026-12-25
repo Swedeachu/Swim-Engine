@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Grave Chill"
+  },
+  "AbilityName": "GRAVE CHILL",
+  "AbilityText": "A cold breath rolls out: all it touches are slow and miss their kicks.",
+  "Accent": {
+    "Color": [
+      0.550000011920929,
+      1.0,
+      0.41999998688697815,
+      1
+    ]
+  },
+  "Captain": "Mort Hollow",
+  "CaptainAggression": {
+    "Float": 63.0
+  },
+  "CaptainAgility": {
+    "Float": 76.0
+  },
+  "CaptainDefending": {
+    "Float": 70.0
+  },
+  "CaptainPace": {
+    "Float": 76.0
+  },
+  "CaptainPassing": {
+    "Float": 78.0
+  },
+  "CaptainShooting": {
+    "Float": 85.0
+  },
+  "CaptainStamina": {
+    "Float": 90.0
+  },
+  "CaptainStrength": {
+    "Float": 63.0
+  },
+  "CaptainTechnique": {
+    "Float": 81.0
+  },
+  "Directness": {
+    "Float": 0.5
+  },
+  "Epithet": "The undertaker plays centre forward on Sundays",
+  "Flair": {
+    "Float": 0.550000011920929
+  },
+  "Home": {
+    "Enum": "Colosseum"
+  },
+  "KeeperHandling": {
+    "Float": 66.0
+  },
+  "KeeperReach": {
+    "Float": 80.0
+  },
+  "KeeperReflexes": {
+    "Float": 76.0
+  },
+  "LongShots": {
+    "Float": 0.6000000238418579
+  },
+  "Minion": "Bonelets",
+  "MinionAggression": {
+    "Float": 61.0
+  },
+  "MinionAgility": {
+    "Float": 71.0
+  },
+  "MinionDefending": {
+    "Float": 68.0
+  },
+  "MinionPace": {
+    "Float": 71.0
+  },
+  "MinionPassing": {
+    "Float": 68.0
+  },
+  "MinionShooting": {
+    "Float": 66.0
+  },
+  "MinionStamina": {
+    "Float": 86.0
+  },
+  "MinionStrength": {
+    "Float": 59.0
+  },
+  "MinionTechnique": {
+    "Float": 66.0
+  },
+  "Motto": "EXTRA TIME, FOREVER",
+  "Name": "Grave Street Ghouls",
+  "Press": {
+    "Float": 0.5
+  },
+  "Primary": {
+    "Color": [
+      0.36000001430511475,
+      0.2199999988079071,
+      0.5199999809265137,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.5
+  },
+  "Secondary": {
+    "Color": [
+      0.800000011920929,
+      0.8399999737739563,
+      0.7400000095367432,
+      1
+    ]
+  },
+  "Short": "GHL",
+  "Tempo": {
+    "Float": 0.44999998807907104
+  },
+  "Violence": {
+    "Float": 0.5
+  },
+  "Width": {
+    "Float": 0.5
+  }
+}

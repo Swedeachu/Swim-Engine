@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Zero G"
+  },
+  "AbilityName": "ZERO G",
+  "AbilityText": "The nearest opponents float off the pitch, kicking at nothing.",
+  "Accent": {
+    "Color": [
+      0.7799999713897705,
+      0.44999998807907104,
+      1.0,
+      1
+    ]
+  },
+  "Captain": "Nova Quill",
+  "CaptainAggression": {
+    "Float": 44.0
+  },
+  "CaptainAgility": {
+    "Float": 76.0
+  },
+  "CaptainDefending": {
+    "Float": 63.0
+  },
+  "CaptainPace": {
+    "Float": 76.0
+  },
+  "CaptainPassing": {
+    "Float": 85.0
+  },
+  "CaptainShooting": {
+    "Float": 78.0
+  },
+  "CaptainStamina": {
+    "Float": 76.0
+  },
+  "CaptainStrength": {
+    "Float": 56.0
+  },
+  "CaptainTechnique": {
+    "Float": 86.0
+  },
+  "Directness": {
+    "Float": 0.44999998807907104
+  },
+  "Epithet": "Read about the game light years away and came to correct the rules",
+  "Flair": {
+    "Float": 0.6499999761581421
+  },
+  "Home": {
+    "Enum": "Colosseum"
+  },
+  "KeeperHandling": {
+    "Float": 72.0
+  },
+  "KeeperReach": {
+    "Float": 78.0
+  },
+  "KeeperReflexes": {
+    "Float": 80.0
+  },
+  "LongShots": {
+    "Float": 0.5
+  },
+  "Minion": "Blips",
+  "MinionAggression": {
+    "Float": 44.0
+  },
+  "MinionAgility": {
+    "Float": 70.0
+  },
+  "MinionDefending": {
+    "Float": 60.0
+  },
+  "MinionPace": {
+    "Float": 69.0
+  },
+  "MinionPassing": {
+    "Float": 71.0
+  },
+  "MinionShooting": {
+    "Float": 61.0
+  },
+  "MinionStamina": {
+    "Float": 74.0
+  },
+  "MinionStrength": {
+    "Float": 50.0
+  },
+  "MinionTechnique": {
+    "Float": 70.0
+  },
+  "Motto": "GRAVITY IS A SUGGESTION",
+  "Name": "Cosmic Comets",
+  "Press": {
+    "Float": 0.5
+  },
+  "Primary": {
+    "Color": [
+      0.1599999964237213,
+      0.14000000059604645,
+      0.3799999952316284,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.550000011920929
+  },
+  "Secondary": {
+    "Color": [
+      0.8600000143051147,
+      0.8999999761581421,
+      0.9800000190734863,
+      1
+    ]
+  },
+  "Short": "COM",
+  "Tempo": {
+    "Float": 0.6000000238418579
+  },
+  "Violence": {
+    "Float": 0.20000000298023224
+  },
+  "Width": {
+    "Float": 0.6000000238418579
+  }
+}

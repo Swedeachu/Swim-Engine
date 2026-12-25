@@ -42,6 +42,7 @@ namespace Engine
 	class Scene;
 	class SceneRenderBridge;
 	class SceneSystem;
+	class UiLibrary;
 	class UiRuntime;
 	class WindowSettings;
 	class FramePacing;
@@ -88,6 +89,42 @@ namespace Engine
 		bool Tick();
 
 		void Quit() { running = false; }
+
+		// Asked when the window's close button is pressed; false keeps running (an application
+		// with unsaved work asks first, and calls Quit itself). Empty: closing quits.
+		void SetCloseRequest(std::function<bool()> request) { closeRequest = std::move(request); }
+
+		// Off: the main camera is the application's, whatever CameraComponents the scene has (an
+		// editor looking around in a scene that is not running).
+		void SetCameraComponentsEnabled(bool enabled) { cameraComponents = enabled; }
+
+		// Shows this in the window's title bar instead of the engine's own line.
+		void SetWindowTitle(std::string title);
+
+		// Runs once a frame, in every engine state, after the input was read and before any
+		// gameplay (fixed steps, behaviours): where a tool built around the engine does its work.
+		void SetBeforeGameplay(std::function<void(double realDelta)> work) { beforeGameplay = std::move(work); }
+
+		// Runs once a frame after the scene's update and its cameras, before sound and picture.
+		void SetAfterGameplay(std::function<void()> work) { afterGameplay = std::move(work); }
+
+		// What the game's interface and actions hear instead of the window's input (null: that
+		// one). `feed` runs once a frame, right after the window's input was read, and moves it on.
+		void SetGameInput(Swim::Input::InputSystem* input, std::function<void()> feed = {})
+		{
+			gameInput = input;
+			feedGameInput = std::move(feed);
+		}
+
+		// Holds the game completely: no scene runs, no matter whether it counts real or simulated
+		// time, and its interface, effects and sound stand still. The picture is still drawn.
+		// Not the same as EngineState::Paused, which a game takes part in (its pause menu moves).
+		void SetFrozen(bool value);
+
+		bool IsFrozen() const { return frozen; }
+
+		// Lets a frozen game run for one frame of the fixed step's length.
+		void StepFrozen();
 
 		// A change to the renderer (meshes, materials, features, settings) from gameplay: runs
 		// at once, or with EngineConfig::PipelinedRendering while a frame renders on its job,
@@ -150,7 +187,18 @@ namespace Engine
 		// game variables load and startup commands can use them.
 		void SetGameCommands(std::function<void(Swim::Commands::CommandRegistry&)> setup) { gameCommands = std::move(setup); }
 
+		// The compiled shaders of a game (cmake/SwimGame.cmake, swim_add_game_shader): a folder with
+		// Shaders/ and Shaders.txt, the list of them. Asked again after a build it takes the new ones; an
+		// empty path: none. An exported game has them in its pack and needs no call.
+		void SetGameShaders(const std::filesystem::path& folder);
+
+		// While the engine ends: the last scene was left, and sound, commands and the renderer are
+		// still there. For what a game keeps beside its scenes.
+		void SetGameEnd(std::function<void()> end) { gameEnd = std::move(end); }
+
 		RuntimeConsole* GetConsole() { return console.get(); }
+
+		UiLibrary& GetUiLibrary() { return *uiLibrary; }
 
 		// window_mode / window_display / window_resolution and fullscreen_toggle.
 		WindowSettings* GetWindowSettings() { return windowSettings.get(); }
@@ -162,6 +210,12 @@ namespace Engine
 		AudioSystem* GetAudio() { return audioSystem.get(); }
 
 		RuntimeConsoleOverlay* GetConsoleOverlay() { return consoleOverlay.get(); }
+
+		// Null without a UI runtime.
+		LoadingScreen* GetLoadingScreen() { return loadingScreen.get(); }
+
+		// Off for programs with a console of their own (the editor): its key then opens nothing.
+		void SetConsoleOverlayEnabled(bool enabled) { consoleOverlayEnabled = enabled; }
 
 		PhysicsSystem* GetPhysicsSystem() { return physicsSystem.get(); }
 
@@ -357,6 +411,20 @@ namespace Engine
 		bool minimized{ false };
 		bool ownsWindow{ true };
 		bool textInputActive{ false };
+		std::function<bool()> closeRequest;
+		std::function<void(double)> beforeGameplay;
+		std::function<void()> afterGameplay;
+		Swim::Input::InputSystem* gameInput = nullptr;
+		const Swim::Commands::ConsoleVariable* rumbleStrength = nullptr;
+		Swim::Platform::InputDeviceId rumbling = 0; // The gamepad that was told to shake last; 0: none does.
+		void DriveRumble(float seconds);
+		std::function<void()> feedGameInput;
+		bool frozen{ false };
+		bool frozenStep{ false }; // Asked for.
+		bool gameHeld{ false };	  // This frame: frozen, and no step.
+		std::string windowTitle; // Given by SetWindowTitle; empty: name, backends and frame rate.
+		bool cameraComponents{ true };
+		bool injectedInput{ false }; // The input.* commands were used: without a window the UI listens too.
 		bool cameraLocked{ false }; // Placed by a "camera" command (scenes keep their hands off).
 		bool havePreviousTime{ false };
 		std::chrono::steady_clock::time_point previousTime{};
@@ -387,6 +455,8 @@ namespace Engine
 		std::unique_ptr<Swim::Input::ActionMap> actionMap;
 		std::unique_ptr<Swim::Commands::CommandRegistry> commandRegistry;
 		std::function<void(Swim::Commands::CommandRegistry&)> gameCommands;
+		std::function<void()> gameEnd;
+		std::filesystem::path gameShaders;
 		std::unique_ptr<WindowSettings> windowSettings;
 		std::unique_ptr<FramePacing> framePacing;
 		std::unique_ptr<AudioSystem> audioSystem;
@@ -400,10 +470,12 @@ namespace Engine
 		std::unique_ptr<ShaderHotReload> shaderHotReload; // Development builds with DevPaths.cfg.
 		std::unique_ptr<RenderToggles> renderToggles;
 		std::unique_ptr<SceneRenderBridge> renderBridge;
+		std::unique_ptr<UiLibrary> uiLibrary; // Outlives the UI runtimes: a lost device makes a new one.
 		std::unique_ptr<UiRuntime> uiRuntime;
 		// The runtime console (with a UI runtime): ` toggles it; lines run through commandRegistry.
 		std::unique_ptr<RuntimeConsole> console;
 		std::unique_ptr<RuntimeConsoleOverlay> consoleOverlay;
+		bool consoleOverlayEnabled = true;
 		std::unique_ptr<LoadingScreen> loadingScreen;
 		RenderServices renderServices{};
 

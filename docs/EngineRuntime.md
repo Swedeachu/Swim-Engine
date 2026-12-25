@@ -1,8 +1,8 @@
 # Engine runtime (Phases 22 and 23)
 
-This page describes the assembled Swim Engine runtime: what `Swim Engine` constructs, how one frame runs, how scenes, behaviours, engine state and time work, the rendering and UI path, the sandbox demo and what is still missing. Phase 22 removed OpenGL and the editor. Phase 23 replaced the transitional `VulkanRenderer` and its resource pools with the modern renderer. The removed code is archived under [`Deprecated/`](../Deprecated/README.md).
+This page describes the assembled Swim Engine runtime: what `Swim Engine` constructs, how one frame runs, how scenes, behaviours, engine state and time work, the rendering and UI path and what is still missing. Phase 22 removed OpenGL and the editor. Phase 23 replaced the transitional `VulkanRenderer` and its resource pools with the modern renderer. The removed code is archived under [`Deprecated/`](../Deprecated/README.md).
 
-![The sandbox overview (SwiftShader, headless)](validation/images/Phase22-23-overview.jpg)
+![The Sandbox project (SwiftShader, headless)](validation/images/Phase22-23-overview.jpg)
 
 ## What the engine owns
 
@@ -118,11 +118,13 @@ The indirect draw path uses `DrawIndexedIndirectCount` when the device supports 
 - **Ray starts.** A ray leaves the surface by a distance that grows with the largest coordinate, not with each axis' own: roads lie at height 0 far out in the world.
 - **Denoiser.** Ray reconstruction also gets the picture before smoke, fire and glass were drawn.
 
-`MaterialDesc::Atlas` is for textures that hold many small cells: no anisotropic filtering, which reaches into the next cells at low angles. Limit the mips as well (`MakeTextureAsset`, `mostLevels`), to 8 texels a cell.
+`MaterialDesc::Atlas` is for textures that hold many small cells: no anisotropic filtering, which reaches into the next cells at low angles. Only the first three mips are used, so give cells at least 32 texels: 8 are then left in the smallest.
 
 ## Pipelined rendering
 
 `EngineConfig::PipelinedRendering` is off by default. When on, each tick renders the frame simulated in the previous tick on a blocking job, while the main thread simulates the next frame. The displayed frame is one simulation step behind.
+
+Work that waits for files runs on a third of the machine's threads (one to six), at a lower priority than the game, plus one thread that takes only `JobPriority::High`: a frame's render never waits behind a file. `SceneContent::Read` spreads a scene's models and textures over them; what is read goes to the GPU on the main thread, within 3 ms per frame.
 
 Order of a tick:
 1. Housekeeping runs while no frame renders: profiler, console commands, device recovery, pacing, platform events, input.
@@ -184,8 +186,10 @@ Test: `Engine.RenderTuner.*`.
 ## Editor views and input
 
 - **Pointer:** `InputSystem::SetCursorShape` (system shapes) or `SetCursorImage` (a shared `Platform::CursorImage`: RGBA8, at most 256 pixels a side, hot spot inside) holds until changed; setting a shape drops the image. The engine applies it once a frame after the update. `Window` caches one OS cursor per shape and per distinct image (64 images at most) and compares against the platform's current cursor, so a cursor changed elsewhere is put back.
+- **Rumble:** `InputSystem::Rumble(low, high, seconds)` shakes the controller in use, fading out; the stronger of what runs at once is felt, and nothing while keyboard and mouse are used, the game is paused or the window is in the background. `StopRumble` ends it. The saved variable `input_rumble` (0 to 1, 1 as delivered) scales it: put it in the game's settings.
 - **Shortcuts:** `ActionMap` bindings take modifiers (`InputBinding::Modifiers`, text `Ctrl+Shift+Z`). A binding with modifiers needs exactly those held; one without yields that frame to a live chord on the same input (Ctrl+Z over Z). `FindAllConflicts`, `SaveBindingsJson` (changes from the defaults) and `LoadBindingsJson` (defaults, then the file) sit beside the existing reset and `bind` console support.
 - **Preview cameras:** `OrbitCamera` (`Renderer/Runtime/ViewportCamera.h`) orbits, pans and zooms around a target, or looks straight down orthographically (`SetTopDown`). `Build(width, height)` gives the row-major view and reverse-Z projection for a `SceneViewportScene`.
+- **Studio:** `SceneViewports::DrawStudio(handle, scene, materials)` draws a scene with one `MaterialDesc` for each item (textures, normal map, roughness, metal, glow, cut-outs, car paint) in a fixed studio light, before a grey backdrop. It waits for the textures and uses no light, probe or history of the main view.
 - **Clay:** `SceneViewportScene::Clay` draws every item untextured in `ClayColor`, flat shaded and lit.
 - **Overlays:** `SceneOverlay` (`Renderer/Runtime/SceneOverlay.h`) holds world-space lines, polylines, points (circle, square, diamond), filled triangles and grids, sized in pixels and antialiased.
   - A viewport draws `SceneViewportScene::Overlay` after the region's meshes, optionally depth tested.
@@ -197,7 +201,7 @@ Test: `Engine.RenderTuner.*`.
 
 Development builds read loose assets from the repository's `Assets/` folder directly: CMake bakes its path into the engine (`SWIM_DEVELOPMENT_ASSET_ROOT`), the engine cooks new or changed `.gltf`/`.glb` sources on startup into `Assets/Cooked/` next to them, and `SwimAssetCooker` (and `scripts/recook-sassets.*`) cooks the same folder. There is one cooked cache and nothing is copied next to the executable. `--assets=<dir>` overrides the root; `-DSWIM_DEPLOY_ASSETS=ON` copies `Assets/` next to the executable after each build for packaged runs (the engine then reads `<exe dir>/Assets`).
 
-A cooked model is current when its compiler-profile hash and its source-file hashes match; otherwise it is re-cooked. Cook and load errors are printed as `[Assets] [stage] <file>: <message>`, and the sandbox lists the cooked models it found when no Sponza is among them.
+A cooked model is current when its compiler-profile hash and its source-file hashes match; otherwise it is re-cooked. Cook and load errors are printed as `[Assets] [stage] <file>: <message>`.
 
 ## Running
 
@@ -239,52 +243,29 @@ Engine commands (for `--exec` and the command registry):
 | `bench <csv> <frames> <warmup> <ablate\|base> <label=cmd;cmd\|...> [quit]` | Run scenarios (and ablations) back to back into one CSV |
 | `quit` | Exit |
 
-The sandbox adds these commands:
+Projects add their own (the Sandbox's `sandbox.*`, `lab.*` of Portals: their `Docs` folders).
 
-| Command | Effect |
-| --- | --- |
-| `sandbox.drop <n>` | Drop balls on the physics playground |
-| `sandbox.rain 0\|1` | Start or stop ball rain |
-| `sandbox.fire` | Fire a ball from the camera |
-| `sandbox.view <0-6>` | Jump to a camera bookmark |
-| `sandbox.sun <elevation> <azimuth>` | Move the sun |
-| `sandbox.tab <0-2>` | Select a panel tab |
-| `sandbox.clouds <coverage>` | Volumetric cloud coverage 0..1 (0 turns the feature off) |
-| `sandbox.sunfx 0\|1` | Sun shafts and lens flare off or on |
-| `sandbox.hud 0\|1` | Hide or show all sandbox UI: the HUD and every world panel and label (what C toggles) |
-
-The portal scenes add `lab.view <x> <y> <z> [yaw] [pitch]` (stand there and look that way; without arguments it prints where the player and the props are), `lab.fire <0|1>` (shoot the mint or magenta rift where the view points) and `lab.use` (the E key). `PortalEndless` also has `lab.chamber [seed] [difficulty 0-6] [anything]` (start over with those chambers; a third argument starts with a pocket room) and `lab.solve` (the M key), and `lab.look <door|button|ray|stream|bridge|vent|outlet|sentry|gel|water|next> [distance] [walk]` (fly to one and look at it; a third argument turns flying off; `next` lists the loaded chambers and goes to the next one once it is ready), `lab.gel <1-3>` (spray green, red or white gel), `lab.drop [sentry|ray]` (put a new cube 2.5 m ahead, or move the first sentry there, or into the first ray) and `lab.check` (hold the chamber against its plan: whether a rift fits at each planned spot, and whether anything is in the way of the planned flights. It does not prove that a chamber can be finished).
-
-Example: a deterministic 1280x720 offscreen capture of the physics playground:
+Example: a deterministic 1280x720 offscreen capture of a project's program (the physics playground of the Sandbox):
 
 ```sh
-"Swim Engine" --headless --size=1280x720 --frames=40 --fixed-delta=0.033 \
-  --scene=Sandbox --exec="sandbox.view 3" --exec="sandbox.drop 25" --capture=physics.ppm
+SWIM_SHADER_DIR=build/windows-release/Shaders/Runtime Projects/Sandbox/.swim/Binaries/Sandbox.exe \
+  --project Projects/Sandbox --assets Assets --headless --size=1280x720 --frames=400 --fixed-delta=0.033 \
+  --exec="sandbox.view 3" --exec="sandbox.drop 25" --capture=physics.ppm
 ```
 
-## The sandbox demo
+## Portals
 
-The engine starts on `Game::MainMenu`, which opens the demos: `Sandbox`, `WaterPlayground` (ocean, floating objects, explosions), `PortalLab` (one hand-made chamber) and `PortalEndless` (physics chambers without end, loaded around the player). The last two share `Game::PortalScene` (linked portals: `Engine::PortalSystem` for the simulation, `RenderPortals.h` for the drawing). Escape opens each demo's pause screen (`Engine::PauseMenu`, set up by `Game::BuildPauseMenu`: resume, start over, volume, main menu). The demos' sounds are made by `scripts/audio/DemoSounds.scd`. A first-person body uses view groups (`RenderObjectFlags::ViewGroup0`-`3`): `RenderSettings::HiddenViewGroups` leaves a group out of the main view only, so mirrors, shadows and portals still show it, and `RenderPortal::HiddenViewGroups` does the same for the view straight through one portal. Sandbox commands need the sandbox: start it with `--scene=Sandbox`.
+The project Portals shows these at work (`Projects/Portals/Docs/Portals.md`). A first-person body uses view groups (`RenderObjectFlags::ViewGroup0`-`3`): `RenderSettings::HiddenViewGroups` leaves a group out of the main view only, so mirrors, shadows and portals still show it, and `RenderPortal::HiddenViewGroups` does the same for the view straight through one portal.
 
-In the portal scenes, WASD moves, Space jumps, Shift crouches, the mouse buttons open the two rifts, E picks things up and presses buttons, P closes the rifts, and H toggles flight without collision. In `PortalEndless`, the first M powers everything in the chamber and the next goes to its exit.
-
-- **Chambers:** `Source/Game/Portals/Arena.*` generates each chamber as a grid of cells with floor and ceiling heights, areas, devices and jobs, in one of 12 shapes. `ArenaSolver.cpp` finds the moves between areas (walks, hops, leaps, flings, rays, streams, vents, bridges, red gel and so on, with its own copies of the player's numbers, so change both) and searches for a way to finish every job. A candidate is rejected if it cannot be finished, or is too easy. It must use what it was made around, or need a fling, and flings score highest. Of those left, the one that scores best and is least like the last 5 wins. Each chamber has one of three sizes (`Arena::Size`, `Carver::Span`): most are small or medium, mostly 44-76 m on a side. Large ones are rarely asked for, and not right after another, but a room that does not work out gets larger after enough tries. `AddPlay` adds cube dispensers, gel and often a vent, and most rooms have sentries to take out. Generation runs on another thread; it takes a few seconds. The solver only knows the moves it models: a player can find others, and green gel nozzles are left out of it. `PortalEndlessRooms.cpp` builds the rooms, the biome's look and the window rooms, `PortalEndlessDevices.cpp` makes the devices, `PortalEndlessTrails.cpp` runs the trails, `PortalEndlessMovers.cpp` has the platforms, vents and sentries, and `PortalEndless.cpp` runs the rest. The one behind, the current one and the next are loaded, as are older ones with a rift in them: those keep simulating, however far away the player is. A plan that would have to take the place of one of those is made again, up to 3 times; then the old chamber goes. A player who goes back to an older chamber with no way on, and no rift ahead, goes on from there. The next one is added only once it has been generated and the current one's entry door is shut. Each chamber releases its own meshes when it unloads, because the geometry heap holds a limited number. Water sends the player back to the start of the chamber.
-- **Pocket rooms:** every third chamber is a small one, about 20-28 m by 24-56 m (`MakePocket` in `ArenaPockets.cpp`), around one of 11 ideas (`Arena::Puzzle`). Each also has sentries to take out, and a cube dispenser and gel where they fit without getting around the idea. In the ray room, sentries stand in the turned ray. Its layout is written by hand with some freedom, and none of the last 4 ideas comes again. The solver must find a way to finish it that needs the move it is about. Then more walls turn white wherever that stays true. Pocket rooms are left out of the history that large chambers are compared with.
-- **Doors, trails and walls:** a trail runs up the exit door's frame, in its own lane, to its lamp on the panel above. No wall corner may fill a slab that is already there (`Arena::IsSlab`): `BuildWalls` and `CornersOf` in `ArenaSolver.cpp` both follow that rule, so change both. Frost (blended) and ivy (masked) are flat planes 3 mm off the wall, just under the trails (`MakeCoverMaterial`). Their shape is all in their textures.
-- **Vents:** a vent pulls from up to 22.5 m. A rift draws for it only within 12 m of its mouth, close to its axis and facing it, and the other rift then pulls from 9 m when the first is at the mouth, down to 4 m at 12 m, in front of it only. The outlet blows away what is in front of it or in its flare, until that is going 11 m/s out of it. What reaches its mouth travels through the tube (`Vent::Route`) to the outlet and is blown out there. The player moves along the route without collision (`PortalCharacter::Ride`). Props fly along it as bodies, and one that strays more than 1 m is put back on it. A vent leaves what it threw alone for 3 seconds (`Vent::Thrown`), or it would catch it in the air. Vents are never switched off by a job.
-- **Sentries:** they sweep a laser around, lock on while it stays near the player (longer the farther away they are), then fire where they look, also through rifts. When they lose the player they search for a while, and they have to lock on again. A ray sets one on fire, and about 3 seconds later it explodes (`UpdateFires`, `Explode`): that throws what is near, sets fire to sentries beside it, and counts as down. They are tall enough for rays that leave a rift at the foot of a wall.
 - **Leaving rifts:** before a rift moves or closes, `PortalSystem` keeps its old pose. In the next step, before the walls are rebuilt, `LeaveOpenings` moves out whatever was partly in it, and `OnLeave` does that for the player. `PortalCharacter::Unstick` only moves to places with no portal surface between them and where the player was last clear, so it cannot end up behind a wall. Floor rifts and slanted ones have a least speed out for players. Props get enough to clear rifts that face up, and one that stays halfway in is pushed out, unless it is held.
 - **Getting through rifts:** what bodies, rays and the player go through is a rectangle 3 cm larger than the rift (`PortalSystem::InsideHole`), and the colliders around it are cut to that. Only the drawing uses the oval. An object's copy past the other rift (its echo) is 12 mm smaller all around, so it does not catch on the edge of a level floor, and it does not collide with its body's layer while that body is close by. An object that is not held and reaches past the edge of the hole is steered into it. `TraceRay` is one leg of a ray and the rift it goes into, and `Raycast` follows a ray through them. In both, the corners of the hole outside the oval count as the wall. An open door's halves are not solid (`SetBoxSolid`): they slide into the wall, where a rift may be.
-- **Fling music:** `PortalScene::UpdateFling` looks ahead along the flight, also through rifts (`PortalCharacter::LookAhead`), and starts a phrase up to 0.45-1.1 s before its speed is reached. It skips one if the player would land too soon, and only landing starts the set over.
 - **Where rifts cannot go:** `PortalSystem::AddKeepOut` adds an oriented box that no rift may overlap (plates, launch pads, buttons). `RemoveKeepOut` takes it away. On walls and slants, `FindSpot` only places upright rifts. On floors and ceilings it also tries other turns.
 - **Light effects:** `Engine::EnergySurfaces` (a render feature, `Shaders/Slang/Features/EnergySurface.slang`) draws light bridges (`Deck`), dissolve fields (`Field`), tractor streams (`Stream`; these three share one woven, pulsing pattern), rays (`Ray`), signal trails (`Trail`, all in one draw) and the pieces of a dissolving object. Stream motes are placed along the whole path, so they carry on through rifts.
-- **Gel:** `Engine::GelField` (`Systems/Portals/GelField.*`) moves the blobs, also through rifts and along streams, and keeps a grid of 0.25 m cells for each painted face. It knows three kinds, and the game says what they are (`Game/Portals/PortalRules.h`): green is fast, red bounces and white takes rifts. The player only asks what a surface feels like (`SurfaceFeel`). `Engine::GelSurfaces` (`Shaders/Slang/Features/Gel.slang`) draws it: each blob is a quad that traces one surface merged with its neighbours, and the coats are drawn from the cells. `PortalSystem::AcceptsAt` lets white gel make a surface take a rift. Each blob carries a stretch, a damped spring that its movement and impacts stir, and nearby blobs of one kind pull on each other. The first blob that hits a prop coats all of it in place of any other coat (`PortalScene::CoatProp`): red makes it bounce, green makes it slide, and white or water cleans it. `GelField::OnBody` says where a blob hit a body, how fast and how big it was, and each hit also knocks the prop and spins it (`PortalScene::HitProp`). Red gel makes it hop up and away from the hit at once, at most every 0.35 s, so it can knock a sentry over. Portal 2 has such a push for blobs too, but it is off there.
 - **Water and warps:** `Engine::MurkSurfaces` (`Murk.slang`) draws opaque, muddy water with waves, also in portal views. `Engine::AirWarps` (`AirWarp.slang`) bends the opaque scene behind a patch, for the vents. It needs the scene copy, so it draws in the main view only, and transparent things do not bend.
 - **Features through portals:** a render feature whose `DrawsInPortals()` is true is also drawn in portal views. `ExternalGeometryDraws::InPortals` tells it which kind of view it is drawing.
+- **Gel:** `Engine::GelField` (`Systems/Portals/GelField.*`) moves the blobs, also through rifts and along streams, and keeps a grid of 0.25 m cells for each painted face. It knows three kinds, and the game says what they do. `Engine::GelSurfaces` (`Shaders/Slang/Features/Gel.slang`) draws it: each blob is a quad that traces one surface merged with its neighbours, and the coats are drawn from the cells. `PortalSystem::AcceptsAt` lets gel make a surface take a rift. `GelField::OnBody` says where a blob hit a body, how fast and how big it was.
 
-To report a chamber that cannot be finished, run `lab.spot` in the console: it prints the seed, the difficulty and the chamber's number. It only moves the player if it is given a number. `lab.check` compares the plan with the room that was built, and looks for anything solid behind or in front of every planned rift (vents' tubes too), and on every planned flight. The plan keeps white faces away from baskets and tubes (`DarkenBeside`) and the exit's passage away from open cells, or something would stick out right in front of a rift. It closes the rifts.
-
-### What the portal demo uses from the engine
+### What a portal game uses from the engine
 
 | Part | Where |
 | --- | --- |
@@ -298,7 +279,7 @@ To report a chamber that cannot be finished, run `lab.spot` in the console: it p
 
 `RandFloat` and its siblings are seeded differently in every run, so they are only for effects. Anything that has to come out the same from a seed uses `HashCoords`, `HashUnit`, `PcgHash` or its own generator.
 
-These systems are still missing, and the demo has its own version of each:
+These systems are still missing, and the project has its own version of each:
 
 - **Signals:** inputs, what they power and the trails between them. The chambers use bits (`Needs`, `Source`).
 - **Triggers:** volumes and pressure plates with enter, stay and leave events. The scenes measure distances by hand.
@@ -311,39 +292,9 @@ These systems are still missing, and the demo has its own version of each:
 - **Effect presets:** pooled one-shot bursts with a light and a sound.
 - **Collision filters for pairs of bodies.** Echoes change their layer masks instead, which means making the body again.
 
-`Game::Sandbox` (`Source/Game/Scenes/Sandbox.cpp`) contains:
-
-- **Camera:** a rig with the fly controller (all states) and a separate ball shooter (Playing only). There are ten bookmarks: Overview, PBR gallery, Instance hall, Physics, Fountain, Sponza atrium, Sponza from above, Reflection lab, Chrome spheres and Black hole (keys 1–7 for the first seven, a panel dropdown, or `sandbox.view 0..9`).
-- **Lighting:** a 130 m checker-textured ground with a collider covering all of it; a shadowed sun, spot and lantern; twelve orbiting coloured point lights in the instance hall.
-- **Rendering playground:**
-  - a 7×4 PBR gallery (metallic by roughness);
-  - a 24×24 instance hall (576 objects);
-  - glass panes (transparent);
-  - emissive tori (bloom);
-  - three GPU particle emitters (fountain, smoke, sparks);
-  - six GPU-skinned tentacles.
-- **Physics playground:** a box pyramid, a ramp with capsules, and spheres and cubes. You can drop balls, make them rain, fire them from the camera, or spawn shapes. Impacts are counted from collision callbacks.
-- **World UI:** an interactive info panel in the world, and billboard labels (constant screen size) for each zone.
-- **Control panel** (a screen canvas with tabs):
-  - *Simulation:* play/pause/step/stop, time scale, camera bookmarks, physics actions, reset with a confirmation modal.
-  - *Rendering:* every renderer switch; reflections (planar, SSR, SSR history, back-face thickness, probes and faces per frame, the reflection debug view, the lab floor); atmosphere (clouds, clouds in reflections and in the ambient, shafts, flare); sun, environment, debug view.
-  - *Camera/Post:* the camera preset, field of view, depth of field, lens, sensor/film, exposure and bloom, white balance, contrast, saturation and tone mapper ([Camera.md](Camera.md)).
-  - *Scene:* a filtered, virtualised entity list with details, focus and delete, and a spawn menu.
-
-  The controls are bound both ways (`SandboxHud::SyncControls`): a console command or a preset that changes a value moves its control. The panel uses every widget kind: buttons, toggles, checkboxes, sliders with editable values, a radio group, dropdowns, a text field, a list view, a virtual list, a scroll area, a menu, tooltips and a modal.
-- **Diagnostics overlay** (X): frame and GPU times, the costliest passes, scene counts (objects, lights, shadow views, emitters, skinned instances, entities) and residency.
-- **Sponza and the light swarm:** behind the playgrounds (centered at z = −52, scaled to 30 m long) stands the Crytek Sponza, imported from the cooked model by `Engine::SpawnCookedModel` (`Source/Engine/Systems/Scene/ModelImporter/ModelImport.*`). The GPU scene draws one material per object, so the importer regroups the model's 103 primitives by material (25 meshes, node transforms baked in, vertices compacted, tangents generated when missing) and builds the materials from the cooked material instances (factors, alpha mask, double-sidedness, all five texture slots). The sandbox uses `Engine::FindCookedModel` to pick `Assets/Models/Sponza/sponza-ktx-draco.glb` (Draco-compressed meshes, KTX2/Basis ETC1S textures, about 9 MB), then `sponza-ktx.glb`, then a glTF Sponza. The cooker decodes the Draco meshes and transcodes the Basis textures into BC7 mip chains on first start (`CompileKtx2Texture`), so the runtime needs neither codec and the textures stay block-compressed on the GPU. Inside the atrium, 256 coloured point lights with glowing orbs roam randomly: one `LightSwarm` behaviour steers each toward a random target inside the atrium box at its own speed (simulation time, so they freeze while paused). Without a cooked Sponza (or without a renderer) the swarm still runs in the same box.
-  ![The Sponza atrium with the light swarm (SwiftShader, 640×360)](validation/images/Sponza-atrium.jpg) ![From above](validation/images/Sponza-above.jpg)
-- **Shortcuts** (when the UI does not own the keyboard): C all UI on/off (panel, diagnostics, help bar, world panels and labels), V the control panel only, X the diagnostics only, P pause/resume, N step, 1–7 views, F fire (hold to repeat) along the camera's view direction. The mouse wheel zooms the view in and out (eased, 0.6× to 8×) and the middle button eases back to the default zoom; with the right button held the wheel sets the fly speed instead. The mouse never fires: the left button belongs to the UI and, outside it, drags the black hole (`Game::MouseDrag` over `Engine::ScenePicking`); the right one belongs to the fly camera. The grave/tilde key opens the runtime console ([Camera.md](Camera.md#runtime-console)).
-- **Look:** clear midday (`Sandbox::ApplyTropicalLook`): a deep blue zenith, a lighter blue horizon and a blue void below it (`RenderSettings::SkyBackgroundGround`), a high (62°) soft white sun, the hue-preserving PBR Neutral tone mapper (automatic exposure +2.9 EV, saturation 1.39, bloom 0.056, no tint; sun azimuth 35°, environment intensity 1.1) and a light horizon-blue haze. The sky is kept moderately bright because the tone curve desaturates whatever sits far above the exposure the floor sets. Reflections are a hierarchy (planar captures for the mirror cube and chrome spheres, SSR, then local probes, then the environment with clouds, [Reflections.md](Reflections.md)); the old floor-coloured environment ground is gone. Screen-space reflections are on by default as a checkerboard (every pixel traced every second frame; 70 m rays, 10 cm thickness, reflections of reflections through TAA history at reflective hits only), and the sun's cascades are 4096 texels in an 8192 atlas (4 cm texels out to 70 m instead of 8 cm). `sandbox.ssr 0|1`, `sandbox.ssrhalf 0|1`, `sandbox.ssrhistory 0|1`, `sandbox.ssrbackfaces 0|1`, `sandbox.probes 0|1`, `sandbox.planar 0|1`, `sandbox.reflectdebug 0|1|2`, `sandbox.labfloor 0..3`, `sandbox.cloudenv 0|1`, `sandbox.cloudambient 0|1`, `sandbox.fog 0|1`, `sandbox.exposure 0|1` (manual / automatic), `sandbox.camera 0..5` and `sandbox.dof <f-number> [focus m]` set them from the command line or the console.
-- **Atmosphere** (`Sandbox::AddAtmosphereFeatures`, render features): volumetric trade-wind cumulus (coverage 0.5, 420–1250 m, drifting with a 10.4 × 4.0 m/s wind), sun shafts and a lens flare. The Rendering tab toggles each and sets cloud coverage and shaft/flare intensity; `sandbox.clouds` and `sandbox.sunfx` do the same from the command line.
-- **Reflection lab** (bookmark 8, `Sandbox::BuildReflectionLab`): the reflection regression cases side by side on a floor pad whose look `sandbox.labfloor` switches (checker, green, animated rainbow, removed): two chrome spheres 1 cm apart, a chrome sphere 5 mm above the floor, a mirror cube with coloured balls beside it (a planar reflector), two more polished chrome spheres (every chrome sphere also has a planar sphere cap), a chrome sphere and a block orbiting in opposite directions, a striped column behind the lab camera and an area probe.
-- **Black hole** (bookmark 9, `Sandbox::BuildBlackHole`): a black sphere (R_s = 0.6 m) whose `BlackHole` behaviour feeds the `GravitationalLensing` render feature, a spinning, tilted accretion disk (a procedural annulus from 3 R_s with a procedural black-body emissive texture) and a `MouseDrag`: press the left mouse button on its shadow and drag it on a camera-facing plane.
-- **Colliders** are sized in the entity's local space and follow its Transform scale, like the mesh (`AddSphereBody` radius 0.5 and `AddBoxBody` half extents 0.5 for the unit builtin meshes).
-
 ## Tests
 
-The Phase 22 and 23 tests are in `Source/Tests/Suites/Engine` and `Source/Tests/Suites/Game`:
+The Phase 22 and 23 tests are in `Source/Tests/Suites/Engine`; projects have their own (`Tests` in their folders):
 
 | Suite | Covers |
 | --- | --- |
@@ -353,8 +304,6 @@ The Phase 22 and 23 tests are in `Source/Tests/Suites/Engine` and `Source/Tests/
 | `Engine.UiRuntime` | Bundled fonts, draw-list order (world canvases, then screen canvases by order), hidden canvases, canvases following the scene |
 | `Engine.Camera`, `Engine.FlyCamera` | Reverse-Z projection equal to the renderer's, view conventions, look, move, boost, wheel limits, eased wheel zoom with clamps, middle-click reset and outside field-of-view changes |
 | `Engine.ProceduralMeshes` | Winding versus normals, tangent space, bounds and counts, mesh asset layout, skinned column weights |
-| `Game.TentacleAnimator` | The skinning palette is a rigid chain of equal segments with a planted root |
-| `Game.Sandbox` | The full sandbox runs headless: every playground built, balls fall and rest, impact counting, lifetimes, pause holding the world still, Stop restoring it, commands (sun, tabs, HUD, fire, views), single steps |
 
 The GPU path is checked by headless captures. See [the Phase 22/23 validation record](validation/Phase22-23-2026-09-25.md).
 

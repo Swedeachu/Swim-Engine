@@ -1,0 +1,26 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Super Strikers",
+  "StartupScene": "Scenes/Menu.swimscene",
+  "Module": "SuperStrikers",
+  "StartupFilm": "Intro/SwimEngine.mp4",
+  "AlwaysExport": [
+    "Animations",
+    "Audio",
+    "Clubs",
+    "Grounds",
+    "Materials",
+    "Models",
+    "Prefabs",
+    "Textures"
+  ],
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "strikers_",
+      "demo_volume"
+    ]
+  },
+  "ExportUpscaling": true
+}

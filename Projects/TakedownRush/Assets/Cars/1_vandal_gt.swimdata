@@ -1,0 +1,32 @@
+{
+  "$Type": "Car",
+  "Acceleration": {
+    "Float": 7
+  },
+  "Body": {
+    "Enum": "Coupe"
+  },
+  "Boost": {
+    "Float": 6
+  },
+  "EnginePitch": {
+    "Float": 1.0800000429153442
+  },
+  "Handling": {
+    "Float": 7
+  },
+  "Name": "Vandal GT",
+  "Paint": {
+    "Asset": "Paints/1_race_red.swimdata"
+  },
+  "Speed": {
+    "Float": 6
+  },
+  "Strength": {
+    "Float": 4
+  },
+  "Tagline": "Street coupe with a short temper.",
+  "Tuning": {
+    "Asset": "Cars/Handling.swimdata"
+  }
+}

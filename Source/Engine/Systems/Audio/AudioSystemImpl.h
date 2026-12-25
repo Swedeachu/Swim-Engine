@@ -15,6 +15,8 @@
 #include <chrono>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <unordered_map>
@@ -32,6 +34,7 @@ namespace Engine
 		constexpr std::uint32_t MaxBuses = 64;
 		constexpr std::uint64_t StreamThreshold = 1u << 20;
 		constexpr float StealFadeSeconds = 0.01f;
+		constexpr std::string_view PackedPrefix = "swim-pack:/"; // And the name in the pack.
 
 		// Single producer, single consumer; the producer spins (yields) when it is full.
 		template <typename T, std::size_t Capacity> class SpscQueue
@@ -170,6 +173,7 @@ namespace Engine
 		AudioOutput output = AudioOutput::Off;
 		std::map<std::string, std::filesystem::path, std::less<>> roots;
 		std::vector<std::string> warnedRoots;
+		std::shared_ptr<const ProjectFiles> projectFiles;
 		std::vector<Sound> sounds{ Sound{} }; // Id 0 is invalid.
 		std::unordered_map<std::string, std::uint32_t> soundIds;
 		std::vector<Group> groups;
@@ -218,6 +222,17 @@ namespace Engine
 			EffectNode* Effects = nullptr;
 		};
 
+		// Where the backend reads from: files, and the sounds in a pack (PackedPrefix). Its
+		// functions are called on the audio thread and the decoding ones.
+		struct FileAccess
+		{
+			ma_vfs_callbacks Callbacks{}; // First: what the backend sees of this.
+			ma_default_vfs Disk{};
+			std::mutex Lock;
+			std::shared_ptr<const ProjectFiles> Files;
+		};
+
+		FileAccess fileAccess;
 		ma_engine engine{};
 		ma_resource_manager resourceManager{};
 		bool resourceManagerReady = false;
@@ -247,6 +262,8 @@ namespace Engine
 		std::atomic<std::uint64_t> callbackLate{ 0 };
 		std::atomic<std::uint64_t> streamStarved{ 0 };
 		std::int64_t lastCallback = 0;
+		std::atomic<bool> held{ false }; // SetHeld.
+		bool holding = false;			 // As the mix has it (audio thread).
 
 		static void DataCallback(ma_device* device, void* output, const void*, ma_uint32 frameCount);
 
@@ -261,6 +278,11 @@ namespace Engine
 		bool OpenDevice(const std::string& name);
 
 		bool StartBackend();
+
+		void StartFileAccess();
+
+		// Bytes, or none when it cannot be opened.
+		std::optional<std::uint64_t> GetSoundSize(const std::filesystem::path& path);
 
 		void StopBackend();
 

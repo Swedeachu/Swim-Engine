@@ -1,0 +1,18 @@
+{
+  "$Type": "Paint",
+  "Color": {
+    "Color": [
+      0.8500000238418579,
+      0.5,
+      0,
+      1
+    ]
+  },
+  "Finish": {
+    "Enum": "Matte"
+  },
+  "Name": "Hazard Rust",
+  "Rims": {
+    "Enum": "Black"
+  }
+}

@@ -39,17 +39,19 @@ The screenshot may show the cooker as `SwimEngineCooker`. In the current reposit
 
 # 2. Root project: `SwimEngine`
 
-**Target type:** executable
-**Output:** `Swim Engine.exe` on Windows
+> Since the games became projects there is no `SwimEngine` executable. The engine is the static library `SwimEngineRuntime`, and the
+> startup project is `SwimEditor` (`Swim Editor.exe`), which links it. Where this page says `SwimEngine`, read these two. See [Editor](Editor.md).
+
+**Target type:** static library and the editor
+**Output:** `Swim Editor.exe` on Windows
 **Role:** the current complete engine/game application and migration host — and, since the collapse described in §1, the sole home of every first-party engine module's source code.
 
 `SwimEngine` is the startup project and the final process that assembles the reusable engine modules with the still-transitional renderer, scene, physics, game, shader, and compatibility code.
 
 It currently compiles:
 
-- `Source/main.cpp`;
 - effectively all of `Source/Engine/...` directly — `Platform`, `Input`, `Commands`, `Memory`, `Assets` (except when development auto-cook links `SwimAssetCompiler`, see below), `Jobs`, `IO`, `EngineConfig`/`EngineState`, generic `Systems/Physics`, the enabled physics backend(s), the RHI contract headers, and the Vulkan RHI backend when `SWIM_ENABLE_VULKAN_RHI` is on — alongside the renderer/scene/game code that was never split out;
-- `Source/Game/...`;
+- `Source/Editor/...` in `SwimEditor`, the program;
 - shader source files as IDE-visible/header-only source entries.
 
 None of that is compiled a second time by a separate module project any more. `Source_group(TREE ...)` mirrors the physical `Source/...` tree in Solution Explorer, so `Source/Engine/Physics/...` still *looks* like a coherent unit when you browse the project — it just isn't a separate `.vcxproj`.
@@ -440,7 +442,7 @@ SwimEngine
   +-- required runtime third-party targets
   |
   +-- the runtime (Source/Engine/Runtime, Renderer/Runtime, Camera, Scene) and the
-  |   sandbox game (Source/Game)
+  |   editor (Source/Editor); the games are projects (Editor.md)
   |
   `-- SwimAssetCompiler only when development auto-cook is enabled (*then Assets
       compiles there instead, not into SwimEngine -- see §2)
@@ -529,7 +531,7 @@ Vulkan RHI     -> RHI contract, Platform, volk, vk-bootstrap, VulkanMemoryAlloca
 SwimEngine
   -> all of the above, compiled directly (Assets only when dev auto-cook is off)
   -> SwimAssetCompiler only when dev auto-cook is on
-  -> Runtime (FrameRenderer, RenderDevice, libraries), SceneRenderBridge, UiRuntime and Source/Game
+  -> Runtime (FrameRenderer, RenderDevice, libraries), SceneRenderBridge and UiRuntime
 
 SwimAssetCompiler (Tools)
   -> Assets (embedded), fastgltf / simdjson / meshoptimizer / Draco / stb / libwebp

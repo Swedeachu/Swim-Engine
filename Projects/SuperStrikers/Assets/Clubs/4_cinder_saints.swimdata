@@ -1,0 +1,128 @@
+{
+  "$Type": "Club",
+  "Ability": {
+    "Enum": "Hot Foot"
+  },
+  "AbilityName": "HOT FOOT",
+  "AbilityText": "The next shot burns: even a clean save scorches the gloves.",
+  "Accent": {
+    "Color": [
+      1.0,
+      0.41999998688697815,
+      0.07999999821186066,
+      1
+    ]
+  },
+  "Captain": "Ember Rook",
+  "CaptainAggression": {
+    "Float": 72.0
+  },
+  "CaptainAgility": {
+    "Float": 75.0
+  },
+  "CaptainDefending": {
+    "Float": 65.0
+  },
+  "CaptainPace": {
+    "Float": 80.0
+  },
+  "CaptainPassing": {
+    "Float": 70.0
+  },
+  "CaptainShooting": {
+    "Float": 96.0
+  },
+  "CaptainStamina": {
+    "Float": 78.0
+  },
+  "CaptainStrength": {
+    "Float": 80.0
+  },
+  "CaptainTechnique": {
+    "Float": 74.0
+  },
+  "Directness": {
+    "Float": 0.6499999761581421
+  },
+  "Epithet": "Raised at the furnace mouth, never quite went out",
+  "Flair": {
+    "Float": 0.3499999940395355
+  },
+  "Home": {
+    "Enum": "Foundry"
+  },
+  "KeeperHandling": {
+    "Float": 68.0
+  },
+  "KeeperReach": {
+    "Float": 70.0
+  },
+  "KeeperReflexes": {
+    "Float": 74.0
+  },
+  "LongShots": {
+    "Float": 0.8999999761581421
+  },
+  "Minion": "Coalies",
+  "MinionAggression": {
+    "Float": 68.0
+  },
+  "MinionAgility": {
+    "Float": 71.0
+  },
+  "MinionDefending": {
+    "Float": 66.0
+  },
+  "MinionPace": {
+    "Float": 74.0
+  },
+  "MinionPassing": {
+    "Float": 66.0
+  },
+  "MinionShooting": {
+    "Float": 77.0
+  },
+  "MinionStamina": {
+    "Float": 74.0
+  },
+  "MinionStrength": {
+    "Float": 70.0
+  },
+  "MinionTechnique": {
+    "Float": 67.0
+  },
+  "Motto": "STRIKE WHILE WE'RE HOT",
+  "Name": "Cinder Saints",
+  "Press": {
+    "Float": 0.550000011920929
+  },
+  "Primary": {
+    "Color": [
+      0.7799999713897705,
+      0.10000000149011612,
+      0.07999999821186066,
+      1
+    ]
+  },
+  "Risk": {
+    "Float": 0.6000000238418579
+  },
+  "Secondary": {
+    "Color": [
+      0.12999999523162842,
+      0.10999999940395355,
+      0.10999999940395355,
+      1
+    ]
+  },
+  "Short": "CIN",
+  "Tempo": {
+    "Float": 0.6000000238418579
+  },
+  "Violence": {
+    "Float": 0.6200000047683716
+  },
+  "Width": {
+    "Float": 0.4000000059604645
+  }
+}

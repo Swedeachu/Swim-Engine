@@ -1,0 +1,57 @@
+{
+  "$Type": "Ground",
+  "CityGlow": {
+    "Color": [
+      0.07500000298023224,
+      0.04600000008940697,
+      0.026000000536441803,
+      1
+    ]
+  },
+  "CloudSeed": {
+    "Int": 11
+  },
+  "DayHaze": {
+    "Color": [
+      0.6200000047683716,
+      0.5199999809265137,
+      0.41999998688697815,
+      1
+    ]
+  },
+  "Dust": {
+    "Float": 1.399999976158142
+  },
+  "HighlightTint": {
+    "Vec3": [
+      0.02199999988079071,
+      0.012000000104308128,
+      -0.009999999776482582
+    ]
+  },
+  "Inside": {
+    "Color": [
+      0.0,
+      0.0,
+      0.0,
+      1
+    ]
+  },
+  "Name": "THE CRUSHER",
+  "Place": "Scrapyard, East Side",
+  "Saturation": {
+    "Float": 1.0199999809265137
+  },
+  "Screens": true,
+  "ShadowTint": {
+    "Vec3": [
+      0.004000000189989805,
+      0.0020000000949949026,
+      -0.004000000189989805
+    ]
+  },
+  "Temperature": {
+    "Float": 0.10000000149011612
+  },
+  "Text": "Crushed cars for terraces, a crane overhead and a wall of rescued televisions all showing the match."
+}

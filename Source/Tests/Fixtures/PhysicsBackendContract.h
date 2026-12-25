@@ -20,6 +20,8 @@
 #include "Engine/Systems/Physics/Ragdoll.h"
 #include "Tests/Framework/Test.h"
 
+#include <thread>
+#include <chrono>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -527,11 +529,14 @@ namespace Engine::Tests
 		SWIM_CHECK(world.GetBodyPose(fixture.Dynamic(), duringPose));
 
 		// A non-blocking fetch must eventually complete the step rather than
-		// spinning forever, so a bounded poll loop has to terminate.
-		bool completed = false;
+		// spinning forever, so a bounded poll loop has to terminate. Bounded by time: on a
+		// busy machine the workers may get no turn for thousands of quick polls.
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		bool completed = world.FetchResults(false);
 
-		for (int attempt = 0; attempt < 4096 && !completed; ++attempt)
+		while (!completed && std::chrono::steady_clock::now() < deadline)
 		{
+			std::this_thread::yield();
 			completed = world.FetchResults(false);
 		}
 

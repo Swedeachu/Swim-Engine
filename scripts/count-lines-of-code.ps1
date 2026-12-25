@@ -67,7 +67,7 @@ $languages = @{
 }
 
 # Directory names never scanned (build trees, caches, tooling state).
-$skippedDirectories = @('.git', '.vs', '.vscode', '.idea', '.cache', 'build', 'out', '_deps', '__pycache__', 'node_modules', 'Generated')
+$skippedDirectories = @('.git', '.vs', '.vscode', '.idea', '.cache', 'build', 'out', '_deps', '__pycache__', 'node_modules', 'Generated', '.swim')
 if (-not $IncludeDeprecated) {
     $skippedDirectories += 'Deprecated'
 }
@@ -103,7 +103,9 @@ function Get-Area([string]$relative, [string]$style) {
     if ($relative.StartsWith('Source/Tests/')) { return 'Tests' }
     if ($relative.StartsWith('Source/Tools/')) { return 'Tools' }
     if ($relative.StartsWith('Source/Shaders/')) { return 'Shaders' }
-    if ($relative.StartsWith('Source/Game/') -or $relative.StartsWith('Source/Examples/')) { return 'Game and examples' }
+    if ($relative.StartsWith('Source/Editor/') -or $relative.StartsWith('Source/Player/') -or $relative.StartsWith('Source/Host/') -or $relative.StartsWith('Source/Sdk/')) { return 'Editor and player' }
+    if ($relative.StartsWith('Projects/')) { return 'Projects' }
+    if ($relative.StartsWith('Source/Examples/')) { return 'Examples' }
     if ($relative.StartsWith('Source/')) { return 'Other source' }
     return 'Build and scripts'
 }

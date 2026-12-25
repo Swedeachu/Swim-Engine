@@ -29,6 +29,8 @@ namespace Swim::Render
 namespace Engine
 {
 
+	struct MaterialDesc;
+
 	struct SceneViewportHandle
 	{
 		std::uint32_t Index = 0;
@@ -155,6 +157,13 @@ namespace Engine
 		// Throws std::invalid_argument for an invalid handle or a region outside the texture.
 		void Draw(SceneViewportHandle viewport, SceneViewportScene scene);
 
+		// The same with real materials, one for each item (their Texture, Tint and Lit are not
+		// used): textures, normal maps, metal and roughness, emission, cut-outs, blending and the
+		// surface kinds of MaterialDesc, lit by a photo studio that turns with the camera instead
+		// of the scene's light. A ClearColor with alpha is a backdrop, brighter in the middle. For
+		// thumbnails and previews of assets: nothing of it comes from the scene or shows in it.
+		void DrawStudio(SceneViewportHandle viewport, SceneViewportScene scene, std::vector<MaterialDesc> materials);
+
 		// The texture shows transparent black until the first draw completes.
 		SceneViewportImage GetImage(SceneViewportHandle viewport) const;
 
@@ -243,6 +252,9 @@ namespace Engine
 		struct Viewport;
 		struct Retired;
 		struct PendingCreate;
+		struct Queued;
+
+		void Enqueue(SceneViewportHandle viewport, Queued queued);
 
 		Viewport* Find(SceneViewportHandle handle);
 

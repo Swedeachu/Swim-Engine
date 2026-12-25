@@ -1,0 +1,18 @@
+{
+  "$Type": "Paint",
+  "Color": {
+    "Color": [
+      0.1599999964237213,
+      0.25999999046325684,
+      0.36000001430511475,
+      1
+    ]
+  },
+  "Finish": {
+    "Enum": "Satin"
+  },
+  "Name": "Storm Slate",
+  "Rims": {
+    "Enum": "Silver"
+  }
+}

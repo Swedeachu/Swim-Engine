@@ -1,0 +1,93 @@
+{
+  "AlphaCutoff": {
+    "Float": 0.5
+  },
+  "BaseColor": {
+    "Color": [
+      0.13474136590957642,
+      0.30454957485198975,
+      0.19504234194755554,
+      1
+    ]
+  },
+  "BaseColorTexture": {
+    "Asset": "Textures/City/ContainerBase.png"
+  },
+  "DoubleSided": false,
+  "Emissive": {
+    "Color": [
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "EmissiveStrength": {
+    "Float": 1
+  },
+  "EmissiveTexture": {
+    "Asset": ""
+  },
+  "Kind": {
+    "Enum": "Standard"
+  },
+  "LandTile": {
+    "Float": 8
+  },
+  "Metallic": {
+    "Float": 1
+  },
+  "NormalStrength": {
+    "Float": 1.600000023841858
+  },
+  "NormalTexture": {
+    "Asset": "Textures/City/ContainerNormal.png"
+  },
+  "OcclusionStrength": {
+    "Float": 1
+  },
+  "PaintEdge": {
+    "Color": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "PaintFlake": {
+    "Float": 0
+  },
+  "Pattern": {
+    "Enum": "None"
+  },
+  "PatternCells": {
+    "Int": 8
+  },
+  "PatternColor": {
+    "Color": [
+      0.20000000298023224,
+      0.20000000298023224,
+      0.20000000298023224,
+      1
+    ]
+  },
+  "Rain": {
+    "Enum": "World"
+  },
+  "Roughness": {
+    "Float": 1
+  },
+  "Sampling": {
+    "Enum": "Smooth"
+  },
+  "Surface": {
+    "Enum": "Opaque"
+  },
+  "SurfaceTexture": {
+    "Asset": "Textures/City/ContainerSurface.png"
+  },
+  "Unlit": false,
+  "WaterFlow": {
+    "Float": 0
+  }
+}

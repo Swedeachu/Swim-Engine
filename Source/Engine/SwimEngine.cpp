@@ -1,4 +1,7 @@
 #include "Engine/SwimEngine.h"
+#include "Engine/Commands/OlderSettings.h"
+#include "Engine/Platform/AtomicFile.h"
+#include "Engine/Platform/DevelopmentPaths.h"
 #include "Engine/Runtime/RuntimeConsole.h"
 #include "Engine/Runtime/LoadingScreen.h"
 #include "Engine/Runtime/RuntimeConsoleOverlay.h"
@@ -11,6 +14,7 @@
 #include "Engine/Runtime/ProcessPriority.h"
 #include "Engine/Math/VectorMath.h"
 #include "Engine/Components/Transform.h"
+#include "Engine/Runtime/UiLibrary.h"
 #include "Engine/Runtime/UiRuntime.h"
 #include "Engine/Runtime/FramePacing.h"
 #include "Engine/Systems/Audio/AudioSystem.h"
@@ -61,6 +65,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -76,18 +81,16 @@ namespace
 			return std::filesystem::path(requested);
 		}
 
-#ifdef SWIM_DEVELOPMENT_ASSET_ROOT
 		std::error_code error;
-		// The literal is UTF-8 (/utf-8 on MSVC): keep non-ASCII repository paths intact.
-		const std::string_view literal = SWIM_DEVELOPMENT_ASSET_ROOT;
+		// UTF-8 (/utf-8 on MSVC): keep non-ASCII repository paths intact.
+		const std::string_view literal = Swim::Platform::GetDevelopmentAssetRoot();
 		const std::filesystem::path development(std::u8string(literal.begin(), literal.end()));
 
-		if (std::filesystem::is_directory(development, error))
+		if (!literal.empty() && std::filesystem::is_directory(development, error))
 		{
 			return development;
 		}
 
-#endif
 		return {};
 	}
 
@@ -193,6 +196,16 @@ namespace Engine
 		// SceneSystem lives for the engine's lifetime so those registrations are kept.
 		sceneSystem = std::make_unique<SceneSystem>();
 		cameraSystem = std::make_unique<CameraSystem>();
+		uiLibrary = std::make_unique<UiLibrary>();
+		uiLibrary->SetRender(&renderServices);
+		uiLibrary->SetRunner(
+			[this](const std::string& line)
+			{
+				if (commandRegistry)
+				{
+					commandRegistry->ParseAndDispatch(line);
+				}
+			});
 
 		surfaceWidth = config.Window.Width;
 		surfaceHeight = config.Window.Height;
@@ -275,6 +288,16 @@ namespace Engine
 	int SwimEngine::Awake()
 	{
 		return MakeWindow() ? 0 : -1;
+	}
+
+	void SwimEngine::SetWindowTitle(std::string title)
+	{
+		windowTitle = std::move(title);
+
+		if (ownsWindow && engineWindow)
+		{
+			engineWindow->SetTitle(windowTitle.empty() ? GetWindowTitle() : windowTitle);
+		}
 	}
 
 	std::string SwimEngine::GetWindowTitle() const
@@ -564,7 +587,8 @@ namespace Engine
 
 		jobSystem = std::make_unique<Swim::Jobs::JobSystem>();
 		Swim::Jobs::JobSystemDesc jobDesc{};
-		jobDesc.BlockingThreads = 1;
+		// One lane for the frame's render, the others read and unpack files.
+		jobDesc.BlockingThreads = 1 + std::clamp<std::uint32_t>(std::thread::hardware_concurrency() / 3, 1, 6);
 		jobDesc.WorkerThreads = config.JobWorkers;
 		jobDesc.LowerWorkerPriority = config.LowerJobWorkerPriority;
 
@@ -678,6 +702,7 @@ namespace Engine
 			{
 				uiRuntime = std::make_unique<UiRuntime>(FindFontRoot());
 				renderServices.Ui = uiRuntime.get();
+				uiRuntime->SetLibrary(uiLibrary.get());
 				CreateConsole();
 			}
 			catch (const std::exception& error)
@@ -829,9 +854,23 @@ namespace Engine
 			gameCommands(*commandRegistry);
 		}
 
-		if (const auto path = GetUserConfigPath(); !path.empty() && commandRegistry->ExecuteFile(path))
+		const auto userConfig = GetUserConfigPath();
+
+		if (std::error_code error; !userConfig.empty() && !config.OlderSettingsFolder.empty() && !std::filesystem::exists(userConfig, error))
 		{
-			std::cout << "[Config] Loaded " << path.string() << '\n';
+			const auto older = Swim::Commands::FindOlderSettings(platformSystem->GetFileSystem().GetUserDataRoot(), config.OlderSettingsFolder);
+			const std::size_t taken = Swim::Commands::ImportOlderSettings(*commandRegistry, older, config.OlderSettingsVariables);
+
+			// Kept at once, so that it happens only this time.
+			if (taken > 0 && commandRegistry->SaveConfig(userConfig))
+			{
+				std::cout << "[Config] Took " << taken << " settings over from " << config.OlderSettingsFolder << '\n';
+			}
+		}
+
+		if (!userConfig.empty() && commandRegistry->ExecuteFile(userConfig))
+		{
+			std::cout << "[Config] Loaded " << userConfig.string() << '\n';
 		}
 
 		commandRegistry->MarkConfigSaved();
@@ -947,6 +986,11 @@ namespace Engine
 			shaderHotReload = std::make_unique<ShaderHotReload>(reloadDesc, *commandRegistry, *frameRenderer);
 		}
 
+		if (!gameShaders.empty())
+		{
+			SetGameShaders(gameShaders); // Another renderer than the one that had them.
+		}
+
 		renderServices.Renderer = frameRenderer.get();
 		renderServices.Defer = [this](std::function<void()> change)
 		{
@@ -980,6 +1024,7 @@ namespace Engine
 
 		renderServices.Bridge = renderBridge.get();
 		renderServices.Ui = uiRuntime.get();
+		uiRuntime->SetLibrary(uiLibrary.get());
 		CreateConsole();
 		return 0;
 	}
@@ -1076,7 +1121,7 @@ namespace Engine
 		switch (event.Type)
 		{
 		case WindowEventType::CloseRequested:
-			running = false;
+			running = closeRequest && !closeRequest();
 			break;
 		case WindowEventType::Minimized:
 			minimized = true;
@@ -1129,7 +1174,7 @@ namespace Engine
 	{
 		const auto& scene = sceneSystem->GetActiveScene();
 
-		if (!scene)
+		if (!scene || !cameraComponents)
 		{
 			return;
 		}
@@ -1195,6 +1240,50 @@ namespace Engine
 		}
 
 		textInputActive = wants;
+	}
+
+	void SwimEngine::SetGameShaders(const std::filesystem::path& folder)
+	{
+		gameShaders = folder;
+
+		if (!frameRenderer)
+		{
+			return;
+		}
+
+		JoinPipelinedRender();
+		const auto list = folder.empty() ? std::nullopt : Swim::Platform::ReadWholeTextFile(folder / "Shaders.txt");
+		const std::string extension(Swim::Rhi::ShaderBytecodeExtension(renderDevice->GetAdapterInfo().Api));
+
+		for (std::size_t at = 0; list && at < list->size();)
+		{
+			const std::size_t end = std::min(list->find('\n', at), list->size());
+			const std::string name = list->substr(at, std::min(list->find('\t', at), end) - at);
+			at = end + 1;
+
+			if (name.empty())
+			{
+				continue;
+			}
+
+			RuntimeShaderDesc program;
+			program.Name = name;
+			program.Bytecode = folder / "Shaders" / (name + extension);
+			program.Reflection = folder / "Shaders" / (name + ".reflection.json");
+			frameRenderer->ReplaceProgram(std::move(program),
+				[name](std::string_view error)
+				{
+					if (!error.empty())
+					{
+						std::cerr << "[Shaders] " << name << " cannot be used: " << error << '\n';
+					}
+				});
+		}
+
+		if (shaderHotReload)
+		{
+			shaderHotReload->SetGameSources(folder.empty() ? folder : folder / "Shaders.txt");
+		}
 	}
 
 	int SwimEngine::Run()
@@ -1332,12 +1421,21 @@ namespace Engine
 
 		DispatchInputActions();
 		frameArena.BeginFrame(totalFrames + 1);
+		gameHeld = frozen && !std::exchange(frozenStep, false);
 		currentFrame = clock.Advance(realDelta);
+
+		if (frozen)
+		{
+			// Also for those who count real time.
+			currentFrame.RealDelta = gameHeld ? 0.0 : clock.GetFixedDelta();
+		}
 
 		Update(realDelta);
 
 		if (engineWindow && inputSystem)
 		{
+			DriveRumble(static_cast<float>(realDelta));
+
 			// No OS call when unchanged; an image the window refuses falls back to the shape.
 			const auto& image = inputSystem->GetCursorImage();
 
@@ -1488,11 +1586,44 @@ namespace Engine
 		return realDelta;
 	}
 
+	// What the game asked of the gamepad, to the one in the person's hands.
+	void SwimEngine::DriveRumble(float seconds)
+	{
+		auto& input = gameInput ? *gameInput : *inputSystem;
+		const auto level = input.AdvanceRumble(seconds);
+		const float strength = rumbleStrength ? rumbleStrength->GetFloat() : 1.0f;
+		const auto device = input.GetGamepadInUse();
+		const bool still = gameHeld || stateMachine.Get() != EngineState::Playing || !inputSystem->HasFocus();
+		const float low = still ? 0.0f : level.Low * strength;
+		const float high = still ? 0.0f : level.High * strength;
+		const bool felt = device != 0 && (low > 0.01f || high > 0.01f);
+		auto& windows = platformSystem->GetWindowSystem();
+
+		if (rumbling != 0 && (!felt || rumbling != device))
+		{
+			windows.SetGamepadRumble(rumbling, 0.0f, 0.0f, 0);
+			rumbling = 0;
+		}
+
+		if (felt)
+		{
+			// Longer than a frame, so that it does not stutter; gone by itself should the frames stop.
+			windows.SetGamepadRumble(device, low, high, 120);
+			rumbling = device;
+		}
+	}
+
 	void SwimEngine::DispatchInputActions()
 	{
 		inputSystem->AdvanceFrame();
+
+		if (feedGameInput)
+		{
+			feedGameInput();
+		}
+
 		actionMap->SetContextActive(actionMap->GetTextContext(), textInputActive || (console && console->IsOpen()));
-		actionMap->Update(*inputSystem,
+		actionMap->Update(gameInput ? *gameInput : *inputSystem,
 			[this](std::string_view line)
 			{
 				try
@@ -1506,6 +1637,22 @@ namespace Engine
 			});
 	}
 
+	void SwimEngine::SetFrozen(bool value)
+	{
+		frozen = value;
+		frozenStep = false;
+
+		if (audioSystem)
+		{
+			audioSystem->SetHeld(value);
+		}
+	}
+
+	void SwimEngine::StepFrozen()
+	{
+		frozenStep = frozen;
+	}
+
 	void SwimEngine::UpdateFpsCounter(double realDelta)
 	{
 		fpsTimeAccumulator += realDelta;
@@ -1515,7 +1662,7 @@ namespace Engine
 		{
 			fps = static_cast<int>(static_cast<double>(fpsFrameCounter) / fpsTimeAccumulator);
 
-			if (ownsWindow && engineWindow)
+			if (ownsWindow && engineWindow && windowTitle.empty())
 			{
 				engineWindow->SetTitle(GetWindowTitle() + " | " + std::to_string(fps) + " FPS");
 			}
@@ -1542,7 +1689,7 @@ namespace Engine
 		std::optional<FrameProfiler::Scope> zone;
 		zone.emplace(profiler, "Scene begin frame");
 
-		if (loadingScreen)
+		if (loadingScreen && !gameHeld)
 		{
 			loadingScreen->Update(realDelta);
 		}
@@ -1596,9 +1743,14 @@ namespace Engine
 
 		SyncUi(scene, realDelta);
 
+		if (beforeGameplay)
+		{
+			beforeGameplay(realDelta);
+		}
+
 		zone.reset();
 		// Fixed steps: behaviours, then one physics step each (collision callbacks follow).
-		for (std::uint32_t step = 0; step < currentFrame.FixedSteps; ++step)
+		for (std::uint32_t step = 0; step < (gameHeld ? 0u : currentFrame.FixedSteps); ++step)
 		{
 			FixedUpdate(tickCounter);
 			tickCounter = tickCounter % 1000 + 1;
@@ -1612,9 +1764,19 @@ namespace Engine
 		}
 
 		zone.emplace(profiler, "Behaviours (update)");
-		sceneSystem->Update(currentFrame.ScaledDelta);
+
+		if (!gameHeld)
+		{
+			sceneSystem->Update(currentFrame.ScaledDelta);
+		}
+
 		zone.emplace(profiler, "Camera components");
 		ApplyCameraComponents();
+
+		if (afterGameplay)
+		{
+			afterGameplay();
+		}
 
 		auto& camera = cameraSystem->GetCamera();
 
@@ -1647,7 +1809,7 @@ namespace Engine
 		{
 			if (uiRuntime)
 			{
-				uiRuntime->Finish(static_cast<float>(realDelta));
+				uiRuntime->Finish(static_cast<float>(gameHeld ? 0.0 : realDelta));
 			}
 
 			return;
@@ -1682,7 +1844,10 @@ namespace Engine
 		}
 		else if (surfaceWidth && surfaceHeight)
 		{
-			camera.SetAspect(static_cast<float>(surfaceWidth) / static_cast<float>(surfaceHeight));
+			// Of the part of the window the scene is drawn in.
+			const PixelRect area = cameraSystem->GetMainViewportPixels();
+			camera.SetAspect(area.Width && area.Height ? static_cast<float>(area.Width) / static_cast<float>(area.Height)
+													   : static_cast<float>(surfaceWidth) / static_cast<float>(surfaceHeight));
 		}
 
 		UiRuntime::ViewDesc uiView;
@@ -1696,14 +1861,15 @@ namespace Engine
 		{
 			uiRuntime->Sync(scene, uiView);
 
-			if (consoleOverlay)
+			if (consoleOverlay && consoleOverlayEnabled)
 			{
-				consoleOverlay->BeforeInput(engineWindow ? inputSystem.get() : nullptr);
+				consoleOverlay->BeforeInput(engineWindow || injectedInput ? inputSystem.get() : nullptr);
 			}
 
-			uiRuntime->ApplyInput(engineWindow ? inputSystem.get() : nullptr, static_cast<float>(realDelta));
+			const auto* heard = gameInput ? gameInput : inputSystem.get();
+			uiRuntime->ApplyInput((engineWindow || injectedInput || gameInput) && !gameHeld ? heard : nullptr, static_cast<float>(realDelta));
 
-			if (consoleOverlay)
+			if (consoleOverlay && consoleOverlayEnabled)
 			{
 				consoleOverlay->AfterInput();
 			}
@@ -1739,7 +1905,7 @@ namespace Engine
 
 		if (uiRuntime)
 		{
-			ui = uiRuntime->Finish(static_cast<float>(realDelta));
+			ui = uiRuntime->Finish(static_cast<float>(gameHeld ? 0.0 : realDelta));
 			UpdateTextInput(); // A field focused during the update takes text from now on.
 		}
 
@@ -1761,7 +1927,7 @@ namespace Engine
 		render.Cut = cameraSystem->ConsumeCameraCut();
 		input.Viewport = cameraSystem->GetMainViewport();
 		input.DisplayRefreshRate = windowSettings ? windowSettings->GetRefreshRate() : 0.0f;
-		input.DeltaTime = static_cast<float>(realDelta);
+		input.DeltaTime = static_cast<float>(frozen ? currentFrame.RealDelta : realDelta);
 		input.SimulationDeltaTime = static_cast<float>(clock.GetDelta(SimulationDomain::Particles, currentFrame));
 		input.ShadowCasters = renderBridge->GetShadowCasters();
 		input.ReflectionProbes = renderBridge->GetReflectionProbes();
@@ -1971,7 +2137,8 @@ namespace Engine
 				[this]
 				{
 					SubmitRender(*renderingFrame);
-				});
+				},
+				Swim::Jobs::JobPriority::High);
 		}
 		else
 		{
@@ -2412,6 +2579,11 @@ namespace Engine
 		if (sceneSystem)
 		{
 			record("SceneSystem", sceneSystem->Exit());
+		}
+
+		if (gameEnd)
+		{
+			gameEnd();
 		}
 
 		ReleaseRenderer();

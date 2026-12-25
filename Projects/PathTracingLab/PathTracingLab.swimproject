@@ -1,0 +1,14 @@
+{
+  "Format": "swim.project",
+  "Version": 1,
+  "Name": "Path Tracing Lab",
+  "StartupScene": "Scenes/Lab.swimscene",
+  "Module": "PathTracingLab",
+  "ExportUpscaling": true,
+  "OlderSettings": {
+    "Folder": "Swim Services/Swim Engine",
+    "Variables": [
+      "demo_volume"
+    ]
+  }
+}

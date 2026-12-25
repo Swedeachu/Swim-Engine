@@ -63,6 +63,16 @@ namespace Swim::Jobs
 
 		bool IsReady() const { return running && running->Done.load(std::memory_order_acquire); }
 
+		// Tells the work that nobody wants the result any more, without waiting: once it IsReady,
+		// Stop (or the next Start) costs nothing.
+		void Cancel()
+		{
+			if (running)
+			{
+				running->Cancelled = true;
+			}
+		}
+
 		// The result, waiting for it if need be. What the work threw is thrown here.
 		T Take()
 		{

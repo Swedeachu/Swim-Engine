@@ -1,0 +1,27 @@
+{
+  "BaseColor": {
+    "Color": [
+      1.0,
+      0.871367,
+      0.715694,
+      1.0
+    ]
+  },
+  "Roughness": {
+    "Float": 1.0
+  },
+  "Metallic": {
+    "Float": 0.0
+  },
+  "Emissive": {
+    "Color": [
+      1.0,
+      0.875,
+      0.7083333333333334,
+      1.0
+    ]
+  },
+  "EmissiveStrength": {
+    "Float": 12.0
+  }
+}

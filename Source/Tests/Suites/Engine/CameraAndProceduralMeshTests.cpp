@@ -2,7 +2,6 @@
 #include "Engine/Systems/Camera/FlyCameraController.h"
 #include "Engine/Systems/Renderer/Runtime/ProceduralMeshes.h"
 #include "Engine/Systems/Renderer/Visibility/RenderViewDesc.h"
-#include "Game/Behaviors/TentacleAnimator.h"
 #include "Tests/Framework/Test.h"
 
 #include <glm/glm.hpp>
@@ -328,56 +327,6 @@ SWIM_TEST("Engine.ProceduralMeshes", "SkinnedColumnWeightsAreNormalizedAndFollow
 	};
 	SWIM_CHECK_EQUAL(dominant(column.Influences[bottom]), std::uint16_t{ 0 });
 	SWIM_CHECK_EQUAL(dominant(column.Influences[top]), std::uint16_t{ 3 });
-}
-
-SWIM_TEST("Game.TentacleAnimator", "PaletteIsARigidChainOfEqualSegments")
-{
-	constexpr std::uint32_t joints = 5;
-	constexpr float height = 2.0f;
-	constexpr float segment = height / joints;
-	const auto palette = Game::TentacleAnimator::ComputePalette(joints, height, 0.7f, 0.3f);
-	SWIM_REQUIRE_EQUAL(palette.size(), std::size_t{ joints });
-	glm::vec3 previous(0.0f);
-
-	for (std::uint32_t j = 0; j < joints; ++j)
-	{
-		const auto& m = palette[j];
-		// Row-major 3x4: the 3x3 part is a rotation (orthonormal rows).
-		for (std::size_t r = 0; r < 3; ++r)
-		{
-			SWIM_CHECK_NEAR(glm::length(glm::vec3(m[r * 4 + 0], m[r * 4 + 1], m[r * 4 + 2])), 1.0f, 1e-3f);
-		}
-
-		// Where the joint's bind origin (0, j * segment, 0) ends up.
-		const float y = segment * static_cast<float>(j);
-		const glm::vec3 origin(m[1] * y + m[3], m[5] * y + m[7], m[9] * y + m[11]);
-
-		if (j == 0)
-		{
-			SWIM_CHECK_NEAR(glm::length(origin), 0.0f, 1e-5f); // The root stays planted.
-		}
-		else
-		{
-			SWIM_CHECK_NEAR(glm::length(origin - previous), segment, 1e-4f);
-		}
-
-		previous = origin;
-	}
-
-	// The pose moves over time.
-	const auto later = Game::TentacleAnimator::ComputePalette(joints, height, 1.7f, 0.3f);
-	float difference = 0.0f;
-
-	for (std::size_t j = 0; j < palette.size(); ++j)
-	{
-		for (std::size_t k = 0; k < 12; ++k)
-		{
-			difference += std::abs(palette[j][k] - later[j][k]);
-		}
-	}
-
-	SWIM_CHECK(difference > 1e-3f);
-	SWIM_CHECK(Game::TentacleAnimator::ComputePalette(0, height, 0.0f, 0.0f).empty());
 }
 
 SWIM_TEST("Engine.FlyCamera", "WheelZoomEasesTheFieldOfViewAndMiddleClickResetsIt")

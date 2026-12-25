@@ -79,6 +79,7 @@ namespace Engine
 {
 
 	class MaterialLibrary;
+	class LiveViews;
 	class SceneViewports;
 	class MeshLibrary;
 	class RenderDevice;
@@ -257,6 +258,9 @@ namespace Engine
 
 		// Offscreen scene views shown as UI images (paper dolls, rendered icons).
 		SceneViewports& GetViewports() const;
+
+		// Scene cameras drawn into textures that materials and the UI show (LiveViews.h).
+		LiveViews& GetLiveViews() const;
 
 		// Lines, points and handles over the main view (SceneOverlay), drawn through the main
 		// camera after post and before the UI, always on top. It stays until replaced or

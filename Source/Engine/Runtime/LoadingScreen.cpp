@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 #include <utility>
 
 namespace Engine
@@ -42,6 +43,20 @@ namespace Engine
 		{
 			t = std::clamp(t, 0.0f, 1.0f);
 			return t * t * (3.0f - 2.0f * t);
+		}
+
+		// Scenes of a project go by their file: "Scenes/Main.swimscene" is shown as "Main".
+		std::string GetShownName(const std::string& scene)
+		{
+			constexpr std::string_view extension = ".swimscene";
+
+			if (!scene.ends_with(extension))
+			{
+				return scene;
+			}
+
+			const std::size_t start = scene.rfind('/') == std::string::npos ? 0 : scene.rfind('/') + 1;
+			return scene.substr(start, scene.size() - extension.size() - start);
 		}
 
 	} // namespace
@@ -127,6 +142,35 @@ namespace Engine
 		Covers().emplace_back(std::move(scene), std::move(cover));
 	}
 
+	void LoadingScreen::RemoveCoveredScene(const std::string& scene)
+	{
+		std::erase_if(Covers(),
+			[&](const auto& entry)
+			{
+				return entry.first == scene;
+			});
+	}
+
+	void LoadingScreen::Cancel()
+	{
+		if (state == State::Hidden)
+		{
+			return;
+		}
+
+		if (cover)
+		{
+			(*cover)(ui, covering, 0.0f);
+			cover = nullptr;
+		}
+
+		target.clear();
+		shown = 0.0f;
+		state = State::Hidden;
+		ui.SetOverlayVisible(overlay, false);
+		ui.SetSceneOpacity(1.0f);
+	}
+
 	const LoadingScreen::Cover* LoadingScreen::FindCover(const std::string& scene)
 	{
 		for (const auto& [name, value] : Covers())
@@ -209,7 +253,7 @@ namespace Engine
 
 		if (title.empty())
 		{
-			title = target;
+			title = GetShownName(target);
 		}
 
 		if (state == State::Covering)
@@ -247,7 +291,7 @@ namespace Engine
 					plainNext = true;
 				}
 
-				Begin(State::Loading, scenes.GetActiveSceneName());
+				Begin(State::Loading, GetShownName(scenes.GetActiveSceneName()));
 				shown = 1.0f;
 			}
 		}

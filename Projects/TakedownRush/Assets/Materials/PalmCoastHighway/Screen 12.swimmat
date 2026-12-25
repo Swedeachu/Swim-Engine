@@ -1,0 +1,93 @@
+{
+  "AlphaCutoff": {
+    "Float": 0.5
+  },
+  "BaseColor": {
+    "Color": [
+      0.029999999329447746,
+      0.029999999329447746,
+      0.029999999329447746,
+      1
+    ]
+  },
+  "BaseColorTexture": {
+    "Asset": ""
+  },
+  "DoubleSided": false,
+  "Emissive": {
+    "Color": [
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "EmissiveStrength": {
+    "Float": 3.5999999046325684
+  },
+  "EmissiveTexture": {
+    "Asset": "Textures/PalmCoastHighway/Screen 12.jpg"
+  },
+  "Kind": {
+    "Enum": "Standard"
+  },
+  "LandTile": {
+    "Float": 8
+  },
+  "Metallic": {
+    "Float": 0
+  },
+  "NormalStrength": {
+    "Float": 1
+  },
+  "NormalTexture": {
+    "Asset": ""
+  },
+  "OcclusionStrength": {
+    "Float": 1
+  },
+  "PaintEdge": {
+    "Color": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "PaintFlake": {
+    "Float": 0
+  },
+  "Pattern": {
+    "Enum": "None"
+  },
+  "PatternCells": {
+    "Int": 8
+  },
+  "PatternColor": {
+    "Color": [
+      0.20000000298023224,
+      0.20000000298023224,
+      0.20000000298023224,
+      1
+    ]
+  },
+  "Rain": {
+    "Enum": "World"
+  },
+  "Roughness": {
+    "Float": 0.4000000059604645
+  },
+  "Sampling": {
+    "Enum": "Smooth"
+  },
+  "Surface": {
+    "Enum": "Opaque"
+  },
+  "SurfaceTexture": {
+    "Asset": ""
+  },
+  "Unlit": false,
+  "WaterFlow": {
+    "Float": 0
+  }
+}
